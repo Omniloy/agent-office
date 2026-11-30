@@ -38,6 +38,9 @@ style.textContent = `
 #dr-detail .evt { font-size: 17px; font-weight: 600; line-height: 1.3; } #dr-detail .evw { font-size: 14px; }
 #dr-detail .guests { display: flex; flex-wrap: wrap; gap: 5px; } #dr-detail .guests i { font-style: normal; font-size: 12px; padding: 2px 9px; border-radius: 99px; background: rgba(255,255,255,.08); overflow-wrap: anywhere; }
 #dr-detail .guests i.accepted { background: rgba(74,222,128,.16); color: #86efac; } #dr-detail .guests i.declined { background: rgba(248,113,113,.14); color: #fca5a5; text-decoration: line-through; } #dr-detail .guests i.tentative { background: rgba(251,191,36,.14); color: #fcd34d; }
+#dr-detail .guests i.opt { outline: 1px dashed rgba(255,255,255,.28); outline-offset: -1px; } #dr-detail .guests i.opt::after { content: ' · optional'; opacity: .6; }
+#dr-detail .meetlink a, #dr-detail .ok a { color: #7dd3fc; overflow-wrap: anywhere; } #dr-detail .ok a { margin-left: 8px; }
+#dr-detail .desc .dh { display: block; margin-bottom: 4px; color: #8fa3a0; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
 #dr-cal-live { border: 1px solid rgba(255,255,255,.12); border-radius: 10px; background: rgba(255,255,255,.035); padding: 9px 12px; line-height: 1.5; flex: none; }
 #dr-cal-live .note { color: #8fa3a0; } #dr-cal-live .free { color: #5eead4; } #dr-cal-live .clash b { color: #fbbf24; font-weight: 600; display: block; margin-bottom: 2px; }
 #dr-cal-live .clash div { display: flex; gap: 10px; } #dr-cal-live .clash time { color: #8fa3a0; white-space: nowrap; min-width: 92px; } #dr-cal-live .clash em { color: #8fa3a0; font-style: normal; }
@@ -119,7 +122,10 @@ veil.innerHTML = `<section id="drafts" role="dialog" aria-label="Drafts"><header
 document.body.appendChild(veil);
 const $ = (s) => veil.querySelector(s);
 
-let signature = null, drafts = [], people = {}, cur = null, filter = 'all', sig = '', dirty = false, flash = '';
+let signature = null, drafts = [], people = {}, cur = null, filter = 'all', sig = '', dirty = false, flash = '', made = null;
+const allGuests = (x) => [...(x.guests || []), ...(x.optional || [])];
+// The "done" line, with the links of the event just created (Google Calendar and its Meet call) when there are any.
+const okHtml = () => flash ? `<div class="ok">${esc(flash)}${made && made.meetLink ? `<a href="${esc(made.meetLink)}" target="_blank" rel="noopener">Meet link: ${esc(made.meetLink.replace(/^https?:\/\//, ''))}</a>` : ''}${made && made.eventLink ? `<a href="${esc(made.eventLink)}" target="_blank" rel="noopener">Open in Calendar</a>` : ''}</div>` : '';
 const who = (slug) => people[slug] || { name: slug, color: '#8fa3a0' };
 const firstName = (slug) => who(slug).name.split(' ')[0];
 
@@ -133,7 +139,7 @@ function renderList() {
     + (list.length ? list.map((x) => {
       const q = (x.talk || []).some((t) => t.who !== '__OWNER_ID__') && (x.talk || []).at(-1).who !== '__OWNER_ID__';
       return `<div class="dr ${cur === x.id ? 'on' : ''}" data-id="${x.id}">
-        <div class="l1"><i class="chn ${esc(x.channel)}">${esc(x.channel === 'calendar' ? (x.kind === 'rsvp' ? 'Invitation' : 'Event') : APP[x.channel] || x.channel)}</i><b>${esc(x.channel === 'calendar' ? (x.kind === 'rsvp' ? `from ${x.organizer || 'the organiser'}` : x.guests.length ? `${x.guests.length} ${x.guests.length === 1 ? 'guest' : 'guests'}: ${x.guests.map((g) => g.split('@')[0]).join(', ')}` : 'No guests') : x.to)}</b><time>${ago(x.created)}</time></div>
+        <div class="l1"><i class="chn ${esc(x.channel)}">${esc(x.channel === 'calendar' ? (x.kind === 'rsvp' ? 'Invitation' : 'Event') : APP[x.channel] || x.channel)}</i><b>${esc(x.channel === 'calendar' ? (x.kind === 'rsvp' ? `from ${x.organizer || 'the organiser'}` : allGuests(x).length ? `${allGuests(x).length} ${allGuests(x).length === 1 ? 'guest' : 'guests'}: ${allGuests(x).map((g) => g.split('@')[0]).join(', ')}` : 'No guests') : x.to)}</b><time>${ago(x.created)}</time></div>
         <div class="l2">${esc(x.channel === 'calendar' ? `${x.kind === 'rsvp' ? `${RESP[x.response] || 'Answer'}: ` : ''}${x.title} · ${whenTxt(x, true)}` : x.subject || x.body.split('\n').find((l) => l.trim()) || '')}</div>
         <div class="l3"><i class="dot" style="background:${esc(who(x.from).color)}"></i>${esc(firstName(x.from))}${x.client ? ` · ${esc(x.client)}` : ''}${x.edited ? '<span class="tag">edited by you</span>' : ''}${q ? '<span class="tag q">reply for you</span>' : ''}</div></div>`;
     }).join('') : `<div class="empty">No drafts waiting.<br>When someone on the team prepares a message for you, it appears here.</div>`);
@@ -256,13 +262,26 @@ function liveHtml(x) {
 }
 function guestsHtml(x) {
   const t = live.get(x.id), att = t && t.event && t.event.exists ? t.event.attendees.filter((g) => !g.self) : null;
-  if (att) return att.length ? att.map((g) => `<i class="${esc(g.response)}" title="${esc(g.email)}${g.response && g.response !== 'needsAction' ? `: ${esc(SAID[g.response] || g.response)}` : ''}">${esc(g.name || g.email)}</i>`).join('') : 'Only you';
-  return x.guests.length ? x.guests.map((g) => `<i>${esc(g)}</i>`).join('') : '';
+  if (att) return att.length ? att.map((g) => `<i class="${esc(g.response)}${g.optional ? ' opt' : ''}" title="${esc(g.email)}${g.optional ? ' (optional)' : ''}${g.response && g.response !== 'needsAction' ? `: ${esc(SAID[g.response] || g.response)}` : ''}">${esc(g.name || g.email)}</i>`).join('') : 'Only you';
+  return [...x.guests.map((g) => `<i>${esc(g)}</i>`), ...(x.optional || []).map((g) => `<i class="opt" title="Optional: invited, but not required">${esc(g)}</i>`)].join('');
+}
+// The video call: the real Meet link once the event exists (an invitation, or one already created), else what will happen.
+function meetHtml(x) {
+  const t = live.get(x.id), link = (t && t.event && t.event.exists && t.event.meet) || x.meetLink || '';
+  if (link) return `<a href="${esc(link)}" target="_blank" rel="noopener">${esc(link.replace(/^https?:\/\//, ''))}</a>`;
+  if (x.kind === 'rsvp') return t && t.state === 'ok' ? 'No video call on this invitation' : (x.meet ? 'Google Meet' : '');
+  return x.meet ? 'Google Meet. The link is created with the event and shown here when you create it.' : 'None. Tick "Add a Google Meet link" in Edit to add one.';
+}
+function descHtml(x) {
+  const t = live.get(x.id), d = x.kind === 'rsvp' ? (t && t.event && t.event.exists ? t.event.description || '' : '') : x.body || '';
+  return d ? `<div class="desc"><span class="dh">Description${x.kind === 'rsvp' ? '' : ' the guests will read'}</span>${esc(d)}</div>` : '';
 }
 function paintLive() {
   const x = drafts.find((d) => d.id === cur); if (!x || x.channel !== 'calendar') return;
   const el = $('#dr-cal-live'); if (el) el.innerHTML = liveHtml(x);
   const g = $('#dr-guests'); if (g && x.kind === 'rsvp') g.innerHTML = guestsHtml(x);
+  const m = $('#dr-meet'); if (m) m.innerHTML = meetHtml(x);
+  const ds = $('#dr-desc'); if (ds && x.kind === 'rsvp') ds.innerHTML = descHtml(x);
 }
 async function loadLive(x, again) {
   const k = liveKey(x), t = live.get(x.id);
@@ -274,7 +293,7 @@ async function loadLive(x, again) {
 }
 function eventForm(x) {
   const v = (id) => ($(id) ? $(id).value.trim() : ''), day = v('#ev-day');
-  const e = { title: v('#ev-title'), guests: v('#ev-guests'), location: v('#ev-loc'), meet: $('#ev-meet').checked, description: v('#ev-desc') };
+  const e = { title: v('#ev-title'), guests: v('#ev-guests'), optional: v('#ev-opt'), location: v('#ev-loc'), meet: $('#ev-meet').checked, description: v('#ev-desc') };
   if (x.start.length === 10) { e.start = day; e.end = v('#ev-last') || day; }
   else {
     const a = v('#ev-from'), b = v('#ev-to'); let last = day;
@@ -284,30 +303,32 @@ function eventForm(x) {
   return e;
 }
 function renderEvent(x, box) {
-  const author = firstName(x.from), rsvp = x.kind === 'rsvp', n = x.guests.length, whole = x.start.length === 10;
-  const where = [x.location, rsvp ? (x.meet ? 'Google Meet' : '') : (x.meet ? 'a Google Meet link is added when it is created' : '')].filter(Boolean).join(' · ');
+  const author = firstName(x.from), rsvp = x.kind === 'rsvp', n = allGuests(x).length, whole = x.start.length === 10;
+  const where = x.location || '';
   const view = `
     <div class="meta"><span>${rsvp ? 'Invitation' : 'Event'}</span><div class="evt">${esc(x.title)}</div>
       <span>When</span><div class="evw">${esc(whenTxt(x))}</div>
-      ${where ? `<span>Where</span><div>${esc(where)}</div>` : ''}
+      <span>Where</span><div>${where ? esc(where) : '<i style="opacity:.6">No place set</i>'}</div>
+      <span>Video call</span><div class="meetlink" id="dr-meet">${meetHtml(x)}</div>
       ${rsvp ? `<span>Organiser</span><div>${esc(x.organizer || '')}</div>` : ''}
       <span>Guests</span><div class="guests" id="dr-guests">${guestsHtml(x) || 'Nobody. It only goes into your calendar and no email is sent.'}</div>
       <span>From</span><div>${esc(who(x.from).name)} · ${ago(x.created)}${x.client ? ` · client ${esc(x.client)}` : ''}${x.edited ? ' · edited by you' : ''}</div>
       ${x.why ? `<span>Why</span><div class="why">${esc(x.why)}</div>` : ''}</div>
     <div id="dr-cal-live">${liveHtml(x)}</div>
     ${x.thread ? `<div id="dr-inline-thread"><div id="dr-thread">${threadHtml(x)}</div></div>` : ''}
-    ${!rsvp && x.body ? `<div class="desc">${esc(x.body)}</div>` : ''}`;
+    <div id="dr-desc">${descHtml(x)}</div>`;
   const form = `<div class="evform">
       <label>Title<input id="ev-title" value="${esc(x.title)}"></label>
       <div class="row"><label>${whole ? 'First day' : 'Day'}<input type="date" id="ev-day" value="${esc(x.start.slice(0, 10))}"></label>
         ${whole ? `<label>Last day<input type="date" id="ev-last" value="${esc(x.end.slice(0, 10))}"></label>` : `<label>From<input type="time" id="ev-from" value="${esc(hm(x.start))}"></label><label>To<input type="time" id="ev-to" value="${esc(hm(x.end))}"></label>`}</div>
       <label>Guests: their email addresses, separated by commas. Leave empty to invite nobody.<textarea id="ev-guests" rows="3" spellcheck="false">${esc(x.guests.join(', '))}</textarea></label>
-      <label>Where<input id="ev-loc" value="${esc(x.location || '')}" placeholder="Room, address or link"></label>
+      <label>Optional guests: invited, but marked as not required in Google Calendar.<textarea id="ev-opt" rows="2" spellcheck="false">${esc((x.optional || []).join(', '))}</textarea></label>
+      <label>Where<input id="ev-loc" value="${esc(x.location || '')}" placeholder="Room, address or link (a Meet link is added below)"></label>
       <label class="chk"><input type="checkbox" id="ev-meet" ${x.meet ? 'checked' : ''}> Add a Google Meet link</label>
       <label>Description the guests will read<textarea id="ev-desc" rows="4">${esc(x.body || '')}</textarea></label></div>`;
   const edit = editing && !rsvp;
   box.innerHTML = `${edit ? form : view}
-    ${flash ? `<div class="ok">${esc(flash)}</div>` : ''}
+    ${okHtml()}
     <div class="acts">
       ${rsvp ? Object.keys(RESP).map((r) => `<button class="${r === x.response ? 'pri' : ''}" data-resp="${r}" title="${r === x.response ? `${esc(author)} proposes this answer. ` : ''}The organiser is told by Google.">${RESP[r]}</button>`).join('')
         : `<button class="pri" id="dr-send" ${edit ? 'hidden' : ''} title="${n ? `Creates the event in your calendar and Google emails the invitation to ${n === 1 ? 'the guest' : `the ${n} guests`} from your account` : 'Creates the event in your calendar. No email is sent.'}">${n ? `Create and invite ${n}` : 'Create event'}</button>
@@ -321,14 +342,14 @@ function renderEvent(x, box) {
     <h4>Ask ${esc(author)} about this</h4>
     ${(x.talk || []).length ? `<div class="talk">${x.talk.map((t) => `<div class="${t.who === '__OWNER_ID__' ? 'me' : ''}"><b>${t.who === '__OWNER_ID__' ? 'You' : esc(firstName(t.who))}</b>${esc(t.text)}</div>`).join('')}</div>` : ''}
     <div class="acts"><input id="dr-q" placeholder="Is this the right time? Who is missing from the guests?" aria-label="Question about this draft"><button id="dr-ask">Ask</button></div>`;
-  dirty = false; flash = '';
+  dirty = false; flash = ''; made = null;
   loadLive(x); if (x.thread) loadThread(x);
 }
 let editing = false;
 function renderDetail() {
   const x = drafts.find((d) => d.id === cur), box = $('#dr-detail');
   box.className = '';
-  if (!x) { box.innerHTML = `<div class="empty">${drafts.length ? 'Pick a draft on the left.' : ''}</div>`; return; }
+  if (!x) { box.innerHTML = `${okHtml()}<div class="empty">${drafts.length ? 'Pick a draft on the left.' : ''}</div>`; flash = ''; made = null; return; }
   if (x.channel === 'calendar') return renderEvent(x, box);
   const app = APP[x.channel] || x.channel, author = firstName(x.from);
   const stale = !x.synced, canSend = x.channel === 'gmail' && Boolean(x.draftId);
@@ -345,7 +366,7 @@ function renderDetail() {
     <textarea id="dr-body" aria-label="Message text" spellcheck="true" ${editing ? '' : 'hidden'}>${esc(x.body)}</textarea>
     ${x.channel === 'gmail' && x.draftId ? `<div id="dr-files">${draftFilesHtml(x)}</div>` : ''}
     ${stale ? `<div class="warn">${x.syncError ? `Gmail was not updated: ${esc(x.syncError)}` : `${app} still has the earlier text. Copy text gives you your version now.`}</div>` : ''}
-    ${flash ? `<div class="ok">${esc(flash)}</div>` : ''}
+    ${okHtml()}
     <div class="acts">
       ${canSend ? `<button class="pri" id="dr-send" title="Sends this email now from your Gmail, exactly as shown, with its attachments">Send</button>` : ''}
       <button id="dr-edit">${editing ? 'Preview' : 'Edit'}</button>
@@ -364,7 +385,7 @@ function renderDetail() {
     ? `<div class="seg"><button id="dr-v-reply" class="${view === 'reply' ? 'on' : ''}">Your reply</button><button id="dr-v-thread" class="${view === 'thread' ? 'on' : ''}">Thread${n ? ` · ${n}` : ''}</button></div>
        <div class="pane rp">${reply}</div><div class="pane th" id="dr-thread">${threadHtml(x)}</div>`
     : reply;
-  dirty = false; flash = '';
+  dirty = false; flash = ''; made = null;
   if (split) { loadThread(x); const last = box.querySelector('#dr-thread .mc:last-child'); if (last) last.scrollIntoView({ block: 'start' }); }
   loadFiles(x);
 }
@@ -407,7 +428,7 @@ veil.addEventListener('click', async (e) => {
   const body = $('#dr-body') ? $('#dr-body').value : '', subject = $('#dr-subject') ? $('#dr-subject').value : undefined;
   try {
     if (x.channel === 'calendar' && (b.id === 'dr-send' || b.id === 'dr-save' || b.dataset.resp)) {
-      const n = x.guests.length, r = b.dataset.resp;
+      const n = allGuests(x).length, r = b.dataset.resp;
       if (b.id === 'dr-save') { await api('/api/drafts/edit', { id: cur, event: eventForm(x) }); flash = 'Saved.'; dirty = false; editing = false; await poll(true); return renderDetail(); }
       if (b.dataset.sure !== '1') {
         const was = b.textContent; b.dataset.sure = '1';
@@ -416,7 +437,8 @@ veil.addEventListener('click', async (e) => {
       }
       b.disabled = true; b.textContent = r ? 'Answering…' : 'Creating…';
       if (r && r !== x.response) await api('/api/drafts/edit', { id: cur, event: { response: r } });
-      await api('/api/drafts/send', { id: cur }); cur = null; dirty = false; editing = false; await poll(true); if (drafts.length) cur = drafts[0].id;
+      const done = await api('/api/drafts/send', { id: cur }); cur = null; dirty = false; editing = false; await poll(true); if (drafts.length) cur = drafts[0].id;
+      made = done.made || null;
       flash = `“${x.title}”: ` + (r ? `you answered ${RESP[r].toLowerCase()} and the organiser has been told.` : n ? `created, and the ${n === 1 ? 'invitation is' : `${n} invitations are`} out.` : 'created. It is in your calendar.'); return render();
     }
     if (b.id === 'dr-edit') { if (dirty) return; editing = !editing; renderDetail(); }
