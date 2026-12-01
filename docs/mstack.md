@@ -23,14 +23,25 @@
 License notices: [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). Pins and how to bump: [ports/pstack/UPSTREAM.md](../ports/pstack/UPSTREAM.md).
 What we checked against her primary sources: [ports/pstack/DISCREPANCIES.md](../ports/pstack/DISCREPANCIES.md).
 
-The credit lives here, in `ports/pstack/`, in the Miscelaneous floor's PROTOCOL and in every skill footer. It never
-goes into product repos, commits, PR bodies or cards: those read as the owner's own work.
+The credit lives here, in `ports/pstack/`, in each floor's PROTOCOL and in every skill footer. It never goes into
+product repos, commits, PR bodies or cards: those read as the owner's own work.
 
 ## Where it runs
 
-mstack is the skill set of the **Miscelaneous floor** (`teams/misc/`, port 4322, local board `MSC`): Inés (product
-lead), Gonzalo (development), Lorena (verification) and Álvaro (infrastructure, and the gardener). The skills are
-project skills of the team folder (`~/.omniloy-misc/.claude/skills/mx-*`), so other floors never see them.
+mstack runs on **every floor**. Its source is one folder, `mstack/` (the 44 skills in `mstack/skills/`, the two
+helpers in `mstack/subagents/`); `setup/install.py` copies it into each floor's team folder as that floor's **project
+skills** (`~/.omniloy-<floor>/.claude/skills/mx-*`, helpers in `.claude/agents/`), filling in the floor's own folder in
+every path. A session sees the skills of the floor it was started in, and nothing goes to `~/.claude`.
+
+The skills name roles, not people: **the lead**, **Development**, **Verification** and **Infrastructure** (who is also
+the gardener). Each floor's PROTOCOL.md, section "How we work: mstack", says who plays each role and which parts apply.
+
+| Floor | How it uses mstack |
+|---|---|
+| **Miscelaneous** (`teams/misc/`, optional, port 4322, local board `MSC`) | The reference floor: the whole of mstack, routines included. Inés is the lead, Gonzalo Development, Lorena Verification, Álvaro Infrastructure and the gardener. A new floor starts from its pattern (`teams/admin/HANDBOOK.md`). |
+| **Dev** (`teams/dev/`, port 4317) | The same way of working, with its cards in Jira when Jira is set up (moves through `team-jira`, which runs the evidence gate) and on a local board (`DEV`) otherwise. Lucía is the lead, Daniel Development, Marta Verification, Kenji Infrastructure and the gardener. No routines. |
+| **Business** (`teams/biz/`, port 4318) | No code: the principles and the evidence rule ("nothing is done without proof": every status cites its thread, draft, event or register entry). Kits, tiers, lanes and the gardener are left out. Irene is the lead. |
+| **Admin** (`teams/admin/`) | The skills are installed; Zeus uses them when the owner's request is engineering work on the office. |
 
 ## What we kept and what we changed on purpose
 
@@ -40,13 +51,13 @@ pstack ships its own Claude Code adapter ([pstack/docs/harness/claude-code.md](h
 |---|---|---|
 | Cloud agents, one VM each | `team-lanes` worktrees passed as `cwd` to Workflow or Agent helpers; Herdr terminals for long CLI runs | her Claude Code adapter maps cloud to `isolation: "worktree"`, which fails from a team folder (not a git repo); cloud VMs take code off the Mac |
 | Cursor Automations and routines | `team-routine` plus launchd, nudging people with `hc send` | the office and the board are our control room |
-| Slack as the control room | the MSC card, `team-card`, evidence pages on :4340 | cards are the record |
+| Slack as the control room | the card (the floor's local board, or Jira), `team-card`, evidence pages on :4340 | cards are the record |
 | a Gemini (or Fable/Opus) panel seat | Codex `exec -s read-only` | Codex is our other vendor |
 | Model roles in `~/.cursor/rules` | PROTOCOL.md and `mx-mode/adapter.md` | `~/.claude/rules` would load into every floor |
 | Screenshot or video as proof | the V0 to V5 ladder, a manifest, `team-evidence check`, the board gate | "show me" becomes something a reviewer reruns and a tool can refuse |
 | Shipping and autopilot merge bottom-up | stop at `team-card approval` with the contiguous verified run; the owner merges | release = merge = the owner's |
 | Benny on Slack | `mx-triage-issue-reports` + `mx-reproduce-and-fix-issues` on cards labeled `report` and read-only GitHub issues | same stages, our board |
-| The gardener (a human role) | Álvaro plus the `smells` lever and a ledger | deterministic and auditable |
+| The gardener (a human role) | the floor's Infrastructure person plus the `smells` lever and a ledger | deterministic and auditable |
 | Dr Eggbot on Grok Bot | `mx-bot-maker`: proposals plus a Run button; only the owner adds people or routines | hard-to-undo changes are the owner's |
 | 24 principle skills | `mx-principles` with 24 references under her names | fewer skills; citing by name still works |
 | `setup-pstack` | `setup/install.py` and setup/SETUP.md | one installer for the office |
@@ -94,11 +105,11 @@ judge: V1 needs assertions too.
 
 | Lever | What it does |
 |---|---|
-| `team-evidence` | one evidence folder and manifest per card; `run` wraps every command and records argv, cwd, SHA, patch-id, exit code and files; `check` is the gate rule set; `comment`, `page`, `attach`, `rerun`, `prune`, `df` |
+| `team-evidence` | one evidence folder and manifest per card; `run` wraps every command and records argv, cwd, SHA, patch-id, exit code and files; `check` is the gate rule set; `comment`, `page`, `attach`, `link` (several cards, one folder), `rerun`, `prune`, `df` |
 | `team-verify` | the registry of per-repo verification kits; `features-for`, `formal-for`, `ready-check` (the kit rule), and the probes the routines call (`due`, `reports`, `fixes-ready`) |
 | `team-lanes` | the only way to make parallel checkouts: worktrees under the team folder with derived ports and profiles, capped, disk-checked |
 | `team-routine` | routines with manners: a cheap probe before any nudge, idle check, dedupe, the watchdog's pause switch, self-pause after two failures |
-| `team-board` (evidence gate) | with `localBoard.evidenceGate`, moves into Validation, Done and the like run `team-evidence check`; `--override` is the owner's and is logged |
+| `team-board`, `team-jira` (evidence gate) | with `localBoard.evidenceGate` (local board) or `verification.evidenceGate` (Jira), moves into Validation, Done and the like run `team-evidence check`; `--override` is the owner's and is logged |
 | `smells` | the gardener's detectors over a diff, and the ledger that turns a smell seen twice into a Rule card |
 | `mstack-vendor` | keeps the vendored pstack scripts identical to upstream plus our patches |
 | the control CLI template | `mx-create-verification-skill/templates/verify-kit/control-app.mjs`: the contract every repo kit's CLI follows |

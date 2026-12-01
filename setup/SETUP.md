@@ -54,7 +54,7 @@ Ask these in one go (use your question tool if you have one). Skip what step 1 a
 | 6 | Do they want the office on their phone? | Needs Tailscale (free for personal use; a company network needs an invite from its admin). |
 | 7 | Do they want to talk to the office by voice? | Local transcription. On Apple Silicon with 16 GB it downloads about 2 GB. |
 | 8 | Is there another computer (a server, a second Mac) whose terminals they want inside Herdr? | Needs ssh access to it already working. If that computer has its own agent office, the two can also show up to each other as buildings (step 11). |
-| 9 | Do they want the optional **Miscelaneous floor** (port 4322): a verification-first dev team on a local board, using mstack, our version of Lauren Tan's pstack? | Only with Claude Code. If yes: `"floors": ["misc"]` in the config, then the section "Miscelaneous floor (optional)" after step 11. Its people names (ines, gonzalo, lorena, alvaro) cannot be the owner id. |
+| 9 | Do they want the optional **Miscelaneous floor** (port 4322): a verification-first dev team on a local board, the reference floor for mstack (our version of Lauren Tan's pstack, which every floor runs)? | Only with Claude Code. If yes: `"floors": ["misc"]` in the config, then the section "Miscelaneous floor (optional)" after step 11. Its people names (ines, gonzalo, lorena, alvaro) cannot be the owner id. |
 
 ### Claude Code, Codex or both
 
@@ -247,6 +247,16 @@ user unit with `ExecStart=<node> %h/.omniloy-office/team-office/peer-link.mjs`, 
 `~/.local/bin` on its `PATH`. A computer whose floors are not the default two lists them in
 `~/.omniloy-team/floors.json`: `[{ "name": "Dev", "port": 4317, "dir": ".omniloy-team" }]`.
 
+## mstack on every floor
+
+Every floor works with **mstack**, our version of Lauren Tan's (@poteto) pstack (credit and license: `docs/mstack.md`,
+`THIRD_PARTY_NOTICES.md`). The installer copies its 44 `mx-*` skills and two helpers from `mstack/` into each floor's
+folder (`.claude/skills/`, `.claude/agents/`), and `install.py --check` counts them per floor. Dev uses it fully: its
+cards stay in Jira when Jira is set up (status changes through `team-jira move`, which refuses to close a card without
+evidence) and live on a local board (`team-board`, prefix `DEV`) otherwise. Business takes the principles and the
+rule that every status cites its source. The higher evidence tiers need the toolchain: `bash setup/verify-tools.sh`
+(downloads only) when the user wants Bombadil and TLA+ on Dev or Miscelaneous.
+
 ## Miscelaneous floor (optional, only if ASK 9 was yes)
 
 A fourth floor on port 4322 with Inés (product lead), Gonzalo (development), Lorena (verification) and Álvaro
@@ -254,8 +264,8 @@ A fourth floor on port 4322 with Inés (product lead), Gonzalo (development), Lo
 works with **mstack**, our version of Lauren Tan's (@poteto) pstack (credit and license: `docs/mstack.md`,
 `THIRD_PARTY_NOTICES.md`). Every claim is proved with evidence through `team-evidence`, and the board refuses to move
 a card to Validation or Done until the evidence is complete. The installer (with `"floors": ["misc"]`) already
-copied the floor's folder `~/.omniloy-misc` (team.json, protocol, routines, memory, the 44 `mx-*` skills in
-`.claude/skills/` and two helpers in `.claude/agents/`), the four people into `~/.claude/agents` (and linked into
+copied the floor's folder `~/.omniloy-misc` (team.json, protocol, routines, memory, and mstack's 44 `mx-*` skills in
+`.claude/skills/` and two helpers in `.claude/agents/`, as on every floor), the four people into `~/.claude/agents` (and linked into
 `~/.claude-personal/agents` when that account exists), and the levers into `~/.local/bin` (`team-board`,
 `team-evidence`, `team-verify`, `team-lanes`, `team-routine`, `omniloy-misc`). Then:
 
