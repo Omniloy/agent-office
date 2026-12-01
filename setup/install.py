@@ -256,7 +256,7 @@ def check():
             for s in ("mx-statechart/scripts/statechart", "mx-show-me-your-work/scripts/log.sh", "mx-mode/scripts/watch-pr/watch-pr", "mx-mode/scripts/worktree-audit.sh"):
                 f = f"{d}/.claude/skills/{s}"
                 if os.path.exists(f): line(os.access(f, os.X_OK), f"executable {s}", "" if os.access(f, os.X_OK) else f"chmod +x {f} (or rerun setup/install.py)")
-            for t in ("team-board", "team-evidence", "team-verify", "team-lanes", "team-routine"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
+            for t in ("team-board", "team-evidence", "team-verify", "team-lanes", "team-routine", "smells"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
             opt(os.path.exists(f"{LA}/com.omniloy.team-routine.plist"), "Miscelaneous routines scheduled (only after the owner's go)")
             opt(os.access(f"{BIN}/bombadil", os.X_OK), "Bombadil (V3 evidence)", "setup/verify-tools.sh")
             opt(bool(glob.glob(f"{HOME}/.local/share/tla/tla2tools-*.jar")), "TLA+ tools (V4 evidence)", "setup/verify-tools.sh")
