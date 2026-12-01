@@ -6,7 +6,7 @@
   python3 setup/install.py --check                                only check what is installed and working
 
 It copies the apps, tools, Herdr panels, skills and role instructions to their places, filling in the owner's
-name. It never overwrites a team folder that already exists (people, protocols, memory, requests): those are yours.
+name, and mstack (mstack/) into every floor's folder as that floor's own project skills. It never overwrites a team folder that already exists (people, protocols, memory, requests): those are yours.
 It does not install Herdr, Node, Claude Code, Codex or Tailscale, and it never starts agents: setup/SETUP.md
 tells the installing agent how to do those with the user's go-ahead.
 """
@@ -20,7 +20,10 @@ HERDR = f"{HOME}/.config/herdr-app"
 LA = f"{HOME}/Library/LaunchAgents"
 TEAMS = {"dev": f"{HOME}/.omniloy-team", "biz": f"{HOME}/.omniloy-biz", "admin": f"{HOME}/.omniloy-admin"}
 # Optional floors: installed only when the config lists them in "floors" (see setup/SETUP.md, "Miscelaneous floor").
+# Miscelaneous is the reference floor: the pattern a new floor starts from (teams/admin/HANDBOOK.md).
 OPTIONAL = {"misc": f"{HOME}/.omniloy-misc"}
+MSTACK = f"{REPO}/mstack"   # the shared skill set every floor runs (docs/mstack.md)
+MX_SKILLS = 44              # mx- skills in mstack/skills; --check and the tests count them on every floor
 RESERVED = {"lucia", "daniel", "marta", "kenji", "irene", "pablo", "elena", "zeus", "ines", "gonzalo", "lorena", "alvaro", "all", "team", "owner"}
 REPO_ONLY = {"tests", "mstack-vendor"}   # bin/ entries that stay in the repo (dev tools and their tests)
 STAMP = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -44,8 +47,8 @@ class Run:
         o = cfg["owner"]
         self.tokens = {"__OWNER_ID__": o["id"], "__OWNER__": o["name"], "__LANGUAGE__": cfg.get("language") or "English"}
     def say(self, s): self.done.append(s); print(("would: " if self.dry else "ok: ") + s)
-    def render(self, text):
-        for k, v in self.tokens.items(): text = text.replace(k, v)
+    def render(self, text, extra=None):
+        for k, v in {**(extra or {}), **self.tokens}.items(): text = text.replace(k, v)
         return text
     def carry_section(self, src, dst, head, what="the section on commands for the owner's terminal"):
         """One section of a protocol that is otherwise kept follows the repo: how to hand the owner a command must match
@@ -64,10 +67,11 @@ class Run:
         if not self.dry:
             shutil.copy2(dst, f"{dst}.bak-{STAMP}"); open(dst, "w", encoding="utf-8").write(out)
         self.say(f"{dst}: {what} was brought up to date (the file as it was: {os.path.basename(dst)}.bak-{STAMP})")
-    def put(self, src, dst, mode=None, keep_existing=False, backup=False):
-        """Copy one file, filling in the placeholders when it is text. Returns True when dst changed."""
+    def put(self, src, dst, mode=None, keep_existing=False, backup=False, tokens=None):
+        """Copy one file, filling in the placeholders when it is text (tokens: a floor's own, see floor_tokens).
+        Returns True when dst changed."""
         raw = open(src, "rb").read()
-        try: data = self.render(raw.decode("utf-8")).encode("utf-8")
+        try: data = self.render(raw.decode("utf-8"), tokens).encode("utf-8")
         except UnicodeDecodeError: data = raw
         if os.path.exists(dst):
             if open(dst, "rb").read() == data:
@@ -85,7 +89,7 @@ class Run:
             # keep the executable bit of scripts the skills call by path (mode None means: as in the repo)
             os.chmod(dst, mode if mode else os.stat(src).st_mode & 0o777)
         return True
-    def tree(self, src, dst, skip=(), **kw):
+    def tree(self, src, dst, skip=(), **kw):  # kw: put()'s mode, keep_existing, backup, tokens
         n = 0
         for root, dirs, files in os.walk(src):
             dirs[:] = [d for d in dirs if d not in ("node_modules", ".git") and not (root == src and d in skip)]
@@ -125,7 +129,9 @@ class Run:
             if not os.path.exists(f"{d}/team.json"):
                 t = json.loads(self.render(open(f"{src}/team.json").read()))
                 t["owner"] = c["owner"]
-                if kind != "misc" and c.get("jira") and c["jira"].get("site"): t["jira"] = {"keychainService": "herdr-jira", **c["jira"]}
+                if kind != "misc" and c.get("jira") and c["jira"].get("site"):
+                    t["jira"] = {"keychainService": "herdr-jira", **c["jira"]}
+                    t.pop("localBoard", None)   # Dev's cards live in Jira when it is set up; the local board is for no Jira
                 if kind == "dev" and c.get("projects"): t["projects"] = c["projects"]
                 if kind == "biz": t["gmailAccount"] = c.get("gmailAccount") or ""
                 if kind == "biz" and c.get("mailRound"): t["mailRound"] = c["mailRound"]
@@ -145,6 +151,7 @@ class Run:
                 m = f"{d}/memory/{p['slug']}.md"
                 body = f"# {p['name']}: memory\n\n## Open now\n\n## How things work here\n" if kind == "misc" else f"# {p['name']}: memory\n\nNotes that must survive between sessions. Newest first.\n"
                 if not os.path.exists(m) and not self.dry: open(m, "w").write(body)
+            self.mstack(kind, d)
             if kind == "misc": self.misc(src, d)
         shared = TEAMS["dev"]
         for f, body in (("requests.json", {"next": 1, "items": []}),):
@@ -160,18 +167,33 @@ class Run:
         if ts.get("host") and ts.get("logins"):
             if not self.dry: json.dump({"host": ts["host"], "logins": ts["logins"]}, open(f"{shared}/remote.json", "w"), indent=2)
             self.say(f"{shared}/remote.json written: the phone door is open for {len(ts['logins'])} Tailscale login(s)")
-    def misc(self, src, d):
-        """The Miscelaneous floor's own pieces: mstack as project skills of its folder (other floors never see them),
-        its two helpers, its routines (inert until the team-routine launchd job is loaded with the owner's go), and
-        the folders its levers write to."""
-        n = self.tree(f"{src}/skills", f"{d}/.claude/skills", backup=True)
-        n += self.tree(f"{src}/subagents", f"{d}/.claude/agents", backup=True)
+    @staticmethod
+    def floor_tokens(d):
+        """The placeholders mstack's files carry for the floor they are installed on: its folder (as ~/... for prose and
+        as $HOME/... for shell lines) and its id (the folder's suffix: team, biz, misc, admin; team-routine --team)."""
+        rel = os.path.relpath(d, HOME)
+        return {"__TEAM_DIR__": f"~/{rel}", "__TEAM_HOME__": f"$HOME/{rel}", "__TEAM_ID__": rel.split("-", 1)[-1]}
+    def mstack(self, kind, d):
+        """mstack on every floor: the shared skills and the two helpers as project skills of the team folder, so the
+        floor's sessions (started there) see them and nothing else does; each path in them points at this floor.
+        A floor whose team.json has a `verification` block (it writes code) also gets the folders the levers write to."""
+        tok = self.floor_tokens(d)
+        n = self.tree(f"{MSTACK}/skills", f"{d}/.claude/skills", backup=True, tokens=tok)
+        n += self.tree(f"{MSTACK}/subagents", f"{d}/.claude/agents", backup=True, tokens=tok)
         self.say(f"{d}: mstack skills and helpers, {n} file(s) written to .claude/")
-        if os.path.exists(f"{src}/routines.json") and self.put(f"{src}/routines.json", f"{d}/routines.json", keep_existing=True): self.say(f"{d}/routines.json written (not running: see setup/SETUP.md)")
         if self.dry: return
-        for sub in ("evidence", "verify", "work/lanes", "garden", "routines", "proposals", "handovers", "reports", "history"): os.makedirs(f"{d}/{sub}", exist_ok=True)
+        try: code = bool(json.load(open(f"{d}/team.json")).get("verification"))
+        except Exception: code = False
+        for sub in ("handovers", "reports") + (("evidence", "verify", "work/lanes", "garden", "proposals") if code else ()): os.makedirs(f"{d}/{sub}", exist_ok=True)
+        if not code: return
         if not os.path.exists(f"{d}/verify/registry.json"): json.dump({"repos": {}}, open(f"{d}/verify/registry.json", "w"))
         if not os.path.exists(f"{d}/garden/ledger.tsv"): open(f"{d}/garden/ledger.tsv", "w").write("ts\trepo\tpr\tsmell\tfile_line\tclass\tcard\n")
+    def misc(self, src, d):
+        """What only the Miscelaneous floor has besides mstack: its routines (inert until the team-routine launchd job is
+        loaded with the owner's go) and the folders they write to."""
+        if os.path.exists(f"{src}/routines.json") and self.put(f"{src}/routines.json", f"{d}/routines.json", keep_existing=True): self.say(f"{d}/routines.json written (not running: see setup/SETUP.md)")
+        if self.dry: return
+        for sub in ("routines", "history"): os.makedirs(f"{d}/{sub}", exist_ok=True)
     def people(self):
         n = 0; linked = 0
         personal = f"{HOME}/.claude-personal/agents"
@@ -248,15 +270,20 @@ def check():
     line(bool(cl or cx), "an agent CLI", ", ".join(x for x in (cl and "claude", cx and "codex") if x) or "install Claude Code or Codex")
     for name in ("team-office", "biz-office", "artifacts"): line(os.path.exists(f"{APPS}/{name}/server.mjs") and os.path.isdir(f"{APPS}/{name}/node_modules"), f"app {name}")
     line(os.path.exists(f"{APPS}/team-office/floor-off.mjs"), "stand-in for floors turned off (office-floor)")
-    for t in ("team-ask", "team-card", "team-person", "team-peer", "omniloy-team", "office-restart", "office-up", "office-floor", "team-artifact", "team-memory", "team-names"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
+    for t in ("team-ask", "team-card", "team-person", "team-peer", "omniloy-team", "office-restart", "office-up", "office-floor", "team-artifact", "team-memory", "team-names",
+              "team-board", "team-evidence", "team-verify", "team-lanes", "smells"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
     for kind, d in TEAMS.items(): line(os.path.exists(f"{d}/team.json"), f"team folder {d}")
+    for kind, d in {**TEAMS, **OPTIONAL}.items():   # mstack on every floor that is installed
+        if not os.path.exists(f"{d}/team.json"): continue
+        n = len(glob.glob(f"{d}/.claude/skills/mx-*/SKILL.md"))
+        line(n == MX_SKILLS, f"{d}: the {MX_SKILLS} mstack skills", "" if n == MX_SKILLS else f"{n} found; rerun setup/install.py")
+        line(os.path.exists(f"{d}/.claude/agents/mx-worker.md"), f"{d}: mstack helpers (mx-worker, mx-comment-sicko)")
+        for s in ("mx-statechart/scripts/statechart", "mx-show-me-your-work/scripts/log.sh", "mx-mode/scripts/watch-pr/watch-pr", "mx-mode/scripts/worktree-audit.sh"):
+            f = f"{d}/.claude/skills/{s}"
+            if os.path.exists(f) and not os.access(f, os.X_OK): line(False, f"executable {f}", f"chmod +x {f} (or rerun setup/install.py)")
     for kind, d in OPTIONAL.items():
         if os.path.exists(f"{d}/team.json"):
-            line(len(glob.glob(f"{d}/.claude/skills/mx-*/SKILL.md")) == 44, f"optional floor {d}: the 44 mstack skills")
-            for s in ("mx-statechart/scripts/statechart", "mx-show-me-your-work/scripts/log.sh", "mx-mode/scripts/watch-pr/watch-pr", "mx-mode/scripts/worktree-audit.sh"):
-                f = f"{d}/.claude/skills/{s}"
-                if os.path.exists(f): line(os.access(f, os.X_OK), f"executable {s}", "" if os.access(f, os.X_OK) else f"chmod +x {f} (or rerun setup/install.py)")
-            for t in ("team-board", "team-evidence", "team-verify", "team-lanes", "team-routine", "smells"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
+            line(os.access(f"{BIN}/team-routine", os.X_OK), "tool team-routine")
             opt(os.path.exists(f"{LA}/com.omniloy.team-routine.plist"), "Miscelaneous routines scheduled (only after the owner's go)")
             opt(os.access(f"{BIN}/bombadil", os.X_OK), "Bombadil (V3 evidence)", "setup/verify-tools.sh")
             opt(bool(glob.glob(f"{HOME}/.local/share/tla/tla2tools-*.jar")), "TLA+ tools (V4 evidence)", "setup/verify-tools.sh")

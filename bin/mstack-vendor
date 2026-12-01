@@ -20,7 +20,7 @@ import sys, os, json, hashlib, shutil, subprocess, argparse, tempfile
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORTS = f"{REPO}/ports/pstack"
 TSV = f"{PORTS}/vendored.tsv"
-SK = "teams/misc/skills"
+SK = "mstack/skills"
 # local folder or file -> upstream folder or file (inside the cursor/plugins clone)
 MAP = [
     (f"{SK}/mx-statechart/scripts", "pstack/skills/statechart/scripts"),

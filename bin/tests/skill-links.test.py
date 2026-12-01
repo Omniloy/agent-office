@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Every relative Markdown link under teams/misc/skills must resolve to a file that exists."""
+"""Every relative Markdown link under mstack/skills must resolve to a file that exists."""
 import os, re, sys
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-BASE = os.path.join(ROOT, "teams", "misc", "skills")
+BASE = os.path.join(ROOT, "mstack", "skills")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 CODE = re.compile(r"```.*?```", re.S)
 bad = []

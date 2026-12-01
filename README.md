@@ -15,14 +15,18 @@ answers to the questions they ask you.
 ## What you get
 
 - **A Dev floor** (port 4317): Lucía (product lead), Daniel (development), Marta (verification), Kenji
-  (infrastructure). They plan, build, review and verify work through cards, with strict guardrails: no merge,
-  deploy or production change without you.
+  (infrastructure and gardener). They plan, build, review and verify work through cards (in your Jira, or on a local
+  board), the mstack way: a claim is done only when its evidence says so, and the board refuses to close a card
+  without it. Strict guardrails: no merge, deploy or production change without you.
 - **A Business floor** (port 4318): Irene (coordinator, triages your inbox), Pablo (clients), Elena (partners and
   proposals). Irene runs an email round on a schedule (every 2 hours by default); they prepare drafts in your voice and never send anything.
+  Every status they give you cites its source: the thread, the draft, the event or the client register.
 - **A Miscelaneous floor** (optional, port 4322): Inés (product lead), Gonzalo (development), Lorena (verification),
-  Álvaro (infrastructure and gardener), on a local board, working with **mstack**: verification-first skills,
-  CLIs instead of checklists, an evidence ladder from tests and video up to Bombadil, TLA+ and Lean, and a board that
-  refuses to close a card without evidence. Credit below.
+  Álvaro (infrastructure and gardener), on a local board. It is the **reference floor**: the most complete use of
+  mstack, routines included, and the pattern every new floor starts from.
+- **mstack on every floor**: verification-first skills, CLIs instead of checklists, an evidence ladder from tests and
+  video up to Bombadil, TLA+ and Lean, and a board that refuses to close a card without evidence. Each floor takes the
+  parts that fit its work. Credit below.
 - **Zeus**, your own assistant above the building: he does anything you ask from the chat, like Claude Code at your
   own terminal, and he is the one who changes the office system itself: new floors, new people, how things look and work.
 - **Chat with every agent**, with markdown, tables, links to PRs and tickets, image attachments and dictation.
@@ -87,7 +91,8 @@ Everything travels inside ssh tunnels between 127.0.0.1 ports; no new port is op
 | `services/artifacts` | `~/.omniloy-office/artifacts` | Local pages server (port 4340) |
 | `bin/` | `~/.local/bin/` | `team-ask`, `team-card`, `team-person`, `team-peer`, `omniloy-team`, `office-restart`, `office-up` (recover after a reboot), `office-floor` (turn a floor off and on), `team-memory` and friends |
 | `teams/dev`, `teams/biz`, `teams/admin` | `~/.omniloy-team`, `~/.omniloy-biz`, `~/.omniloy-admin` | Team definition, protocol, memory |
-| `teams/misc` (optional) | `~/.omniloy-misc` | The Miscelaneous floor: team, protocol, routines, mstack skills in `.claude/skills/` |
+| `mstack/` | each floor's `.claude/skills/` and `.claude/agents/` | mstack: the 44 `mx-` skills and two helpers, project skills of every team folder |
+| `teams/misc` (optional) | `~/.omniloy-misc` | The Miscelaneous floor, the reference pattern: team, protocol, routines |
 | `ports/pstack/`, `THIRD_PARTY_NOTICES.md`, `docs/mstack.md` | not installed | Provenance, licenses and credit for mstack |
 | `services/launchd/` | `~/Library/LaunchAgents/` (by hand, with the owner's go) | The Miscelaneous floor's routine job |
 | `teams/*/agents` | `~/.claude/agents/` | Each person's instructions |
@@ -163,7 +168,8 @@ calls with the sign-in the Google Workspace connector already holds (it needs th
 
 ## Credits
 
-The Miscelaneous floor's way of working, **mstack**, is our version of **pstack by Lauren Tan (@poteto)**: verification
+The office's way of working, **mstack** (every floor runs it; Miscelaneous is the reference floor), is our version of
+**pstack by Lauren Tan (@poteto)**: verification
 is all you need, per-repo verification skills with Feature Maps as materialized memory, "Build the Lever" (give agents
 CLIs, not markdown), stop-the-line loops, routines that reproduce user reports, the gardener and the bot-maker are her
 ideas. We moved, renamed and adapted her skills, and her Claude Code adapter, to Codex, Herdr, the Workflow tool and this

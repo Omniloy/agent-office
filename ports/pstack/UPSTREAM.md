@@ -1,6 +1,6 @@
 # Upstream pins for mstack
 
-mstack (the skills of the Miscelaneous floor, `teams/misc/skills/mx-*`) is our version of
+mstack (the skill set every floor of the office runs, `mstack/skills/mx-*`) is our version of
 [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan (@poteto). This file records which
 upstream text we read, so a later bump is a reviewable list and not a guess.
 

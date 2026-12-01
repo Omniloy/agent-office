@@ -68,13 +68,27 @@ label in the building view does the same (`POST /api/floors/power`). `office-flo
 floor's lead: tell the lead, or use `ask-remove`; do not delete people yourself unless __OWNER__ says so explicitly.
 Start a new person with the team's launcher: `omniloy-<team> start <herdrName>`.
 
-**Create a floor.** There is no wizard yet; do these steps and test each:
-1. Pick a free port (next is 4319) and a team folder `~/.omniloy-<name>`; write `team.json` (copy the shape of
-   `~/.omniloy-team/team.json`), `PROTOCOL.md`, `memory/`.
-2. Write each person's instructions in `~/.claude/agents/<slug>.md` (`team-person add` does this).
-3. Add a launcher wrapper `~/.local/bin/omniloy-<name>` (copy `omniloy-biz`). A second dev floor runs the same
+**Create a floor.** Every floor works with **mstack**, and a new floor **starts from the Miscelaneous floor's
+pattern** (`teams/misc/` in Omniloy/agent-office: the most correct one, even where Miscelaneous itself is not
+installed). There is no wizard yet; do these steps and test each:
+1. Pick a free port (next is 4319) and a team folder `~/.omniloy-<name>`; write `team.json` from
+   `teams/misc/team.json` (its `localBoard` with `evidenceGate: true` and a prefix of its own, unless the floor's
+   cards live in Jira, then `jira` plus `verification.evidenceGate: true` as on Dev; the `verification` block, with
+   `kitOwner` set to the floor's Verification person, if it writes code), `PROTOCOL.md` from `teams/misc/PROTOCOL.md`
+   (keep "How we work: mstack" and say who plays the lead, Development, Verification and Infrastructure, and which
+   parts apply: a floor that writes no code keeps the principles and the evidence rule, as Business does), `memory/`.
+2. Give it mstack: the 44 `mx-` skills and the two helpers as project skills of the folder. Best: add the floor to
+   the repo (`teams/<name>/` and an entry in `OPTIONAL` in `setup/install.py`) and run the installer, which fills in the
+   floor's own folder in every path. By hand: `cp -R ~/.omniloy-team/.claude ~/.omniloy-<name>/`, then replace
+   `.omniloy-team` with `.omniloy-<name>`, `team-run-` with `<name>-run-` and `"team": "team"` with `"team": "<name>"`
+   in the copied files (`grep -rl` + `sed -i ''`). `python3 setup/install.py --check` counts the skills per floor.
+   Floors that write code also get `evidence/`, `verify/registry.json`, `work/lanes/`, `garden/ledger.tsv`,
+   `handovers/`, `reports/`.
+3. Write each person's instructions in `~/.claude/agents/<slug>.md` (`team-person add` does this), from the
+   Miscelaneous role files: "How you work" (mx-mode), "Your skills: which, when, how", levers, sweep, rules.
+4. Add a launcher wrapper `~/.local/bin/omniloy-<name>` (copy `omniloy-biz`). A second dev floor runs the same
    `team-office` app with `TEAM_DIR=<team folder> PORT=<port>`.
-4. Register the floor everywhere it is listed: `OFFICES` in `hub.mjs`; `FLOORS` in `public/js/floors.js`;
+5. Register the floor everywhere it is listed: `OFFICES` in `hub.mjs`; `FLOORS` in `public/js/floors.js`;
    `OFFICES` in `public/js/phone.js`; `PORTS` in `public/js/attention.js`; `TEAMS` in `~/.local/bin/team-person`;
    `FLOORS` in `~/.local/bin/office-restart`; `DIRS` in `~/.local/bin/office-up` and `DEFAULT` in `~/.local/bin/office-floor`
    (`office-floor` also follows `~/.omniloy-team/floors.json` when there is one, like `hub.mjs`). Copy the shared files to both apps. Also add the team folder to the
@@ -82,16 +96,18 @@ Start a new person with the team's launcher: `omniloy-<team> start <herdrName>`.
    the extra-teams loop in `team-board/main.js`, the people list in `team-drafts/main.js`, `people()` in
    `~/.local/bin/team-draft`, and the `keyRe` folder list in `team-office/server.mjs` (a local board's prefix is read
    from its `localBoard.prefix`).
-5. Start the server (`office-restart <port>` starts it when it is not running), open the phone door
+6. Start the server (`office-restart <port>` starts it when it is not running), open the phone door
    (`Tailscale serve --bg --https=<port> http://127.0.0.1:<port>`), restart the other floors so they know the new one.
-6. Start the people (`omniloy-<name> start`), and tell __OWNER__ the address.
+7. Start the people (`omniloy-<name> start`), and tell __OWNER__ the address.
 A good first improvement to propose to __OWNER__: move those lists into one shared file so a floor is one entry.
 
 The optional Miscelaneous floor (4322) is registered in all of those lists already (in the repo copies; a floor
 folder that does not exist is left out of the menus and of `office-restart`), plus `LOOK` in `peers.mjs` and the
 Herdr Requests panel. Its cards live on a local board (`team-board`, prefix `MSC`, with `localBoard.evidenceGate` on:
-`team-evidence check` must pass before a card moves to Validation or Done). Its skills (mstack, our version of Lauren
-Tan's pstack) are project skills of `~/.omniloy-misc/.claude/skills`, so no other floor sees them. Its routines run from
+`team-evidence check` must pass before a card moves to Validation or Done). It is the reference floor for mstack (our version of
+Lauren Tan's pstack), which every floor runs as project skills of its own folder (`~/.omniloy-<floor>/.claude/skills`).
+Dev follows it with its cards in Jira (moves through `team-jira`, which runs the same gate) or on its local board
+`DEV`; Business takes the principles and the evidence rule only. Its routines run from
 `team-routine` (launchd `com.omniloy.team-routine`, loaded only with __OWNER__'s go). Credit: `docs/mstack.md` in the repo.
 
 **Test before saying it works.** Playwright may not be installed: `cd ~ && npm i playwright && npx playwright install chromium` once, then a script

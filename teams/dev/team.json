@@ -4,6 +4,11 @@
   "space": "Dev Team",
   "tabPrefix": "team-",
   "jira": {},
+  "localBoard": {
+    "prefix": "DEV",
+    "name": "Dev local board (when Jira is not set up)",
+    "evidenceGate": true
+  },
   "projects": [
     {
       "id": "example",
@@ -14,6 +19,33 @@
       "repos": []
     }
   ],
+  "verification": {
+    "registry": "verify/registry.json",
+    "evidenceDir": "evidence",
+    "maintainEvery": "24h",
+    "maxLanes": 4,
+    "laneCap": 8,
+    "laneDir": "work/lanes",
+    "retentionDays": 14,
+    "diskAlarmGiB": 20,
+    "kitAfterProbeCards": 3,
+    "tools": {
+      "bombadil": {
+        "version": "0.8.0",
+        "path": "~/.local/bin/bombadil"
+      },
+      "tla2tools": {
+        "version": "1.7.4",
+        "path": "~/.local/share/tla/tla2tools-1.7.4.jar",
+        "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+      },
+      "java": "/usr/bin/java",
+      "playwright": "~/node_modules/playwright"
+    },
+    "secondVendor": "codex",
+    "kitOwner": "marta",
+    "evidenceGate": true
+  },
   "personas": [
     {
       "slug": "lucia-product",

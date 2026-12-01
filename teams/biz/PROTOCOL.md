@@ -71,6 +71,33 @@ you would have used it.
    profile, __LANGUAGE__ by default, no long dashes, their signature, draft hanging from
    the thread.
 
+## How we work: mstack, and nothing is done without proof
+
+Every floor of the office runs **mstack**, our version of Lauren Tan's (@poteto) pstack (credit: `docs/mstack.md` and
+`THIRD_PARTY_NOTICES.md` in Omniloy/agent-office); the Miscelaneous floor is its reference. Its skills are project
+skills of this folder: `~/.omniloy-biz/.claude/skills/mx-*`. This floor writes no code, so it takes the parts that fit
+its work and leaves the code parts (verification kits, tiers V1 to V5, lanes, the gardener and `smells`) out.
+
+- **Roles.** Where a skill says the lead, read Irene. Development, Verification and Infrastructure have no seat here.
+- **Load `mx-mode` at the start of a larger task** (a client register rebuild, a proposal, a report for __OWNER__): it
+  restates the goal and names the principles that changed a decision. Routine email rounds follow `email-triaje` and
+  need no mx- skill.
+- **Skills that fit:** `mx-in-your-own-words` (what __OWNER__ is really asking, before you start), `mx-unslop` (every
+  note, report and draft text, without touching the voice rules of `email-triaje`), `mx-ketchup` (Irene's daily
+  summary), `mx-recall` (picking up where a thread was), `mx-sharpen` (a vague request), `mx-technical-writing`
+  (documents for partners), `mx-principles` (cite one only after reading it, and only with the decision it changed).
+  Skills marked `disable-model-invocation` are Read at `~/.omniloy-biz/.claude/skills/<name>/SKILL.md`.
+- **Nothing is done without proof.** Every status, claim or number you give __OWNER__ or a teammate cites where it
+  comes from: the thread (subject, date, Gmail link), the draft (`team-draft` id), the calendar event, the meeting
+  note, the register entry or the document. "Done" means the thing can be seen: the draft is in the Drafts popup, the
+  register row is updated, the event exists. What you could not find is "not found", with where you looked
+  (hard rule 4).
+- **The evidence bar here:** a source you can name beats a memory; a pointer beats a quote (private content stays
+  in Gmail, hard rule 3); one source is enough for a fact, two for a client's state or health; a guess is never
+  written as a fact; a draft is not "sent" until __OWNER__ sent it.
+- **Build the lever.** A chore done by hand twice (the same lookup, the same summary) becomes a proposal to Irene: a
+  small tool, a skill or a routine. Only __OWNER__ adds routines or people.
+
 ## Messages and requests
 
 __OWNER__ gets too many messages. Use `team-ask` (`team-ask --help`):
