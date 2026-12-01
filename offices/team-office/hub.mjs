@@ -8,11 +8,11 @@
 //               subscription is kept in ~/.omniloy-team/push/subs.json, and a new item is sent once (whichever
 //               office sees it first claims it). The text is encrypted for the phone; Apple/Google only relay it.
 import fs from 'node:fs/promises';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, openSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createPeers } from './peers.mjs';
 import { draftsRoute } from './drafts-api.mjs';
@@ -28,6 +28,7 @@ const DEFAULT_OFFICES = [
 // An optional floor (Miscelaneous) is listed only where its team folder exists, so no menu leads to a dead port.
 const PRESENT = (() => { const l = DEFAULT_OFFICES.filter((o) => existsSync(path.join(HOME, o.dir, 'team.json'))); return l.length ? l : DEFAULT_OFFICES.slice(0, 1); })();
 export const OFFICES = (() => { try { const l = JSON.parse(readFileSync(path.join(SHARED, 'floors.json'), 'utf8')); return Array.isArray(l) && l.length ? l : PRESENT; } catch { return PRESENT; } })();
+const readFileSafe = (f) => { try { return Date.now() - JSON.parse(readFileSync(f, 'utf8')).ts < 30_000; } catch { return false; } }; // another floor is alive: it wrote its report lately
 const readJson = async (f, dflt) => { try { return JSON.parse(await fs.readFile(f, 'utf8')); } catch { return dflt; } };
 const writeJson = async (f, v) => { await fs.mkdir(path.dirname(f), { recursive: true, mode: 0o700 }); const t = `${f}.${process.pid}.tmp`; await fs.writeFile(t, JSON.stringify(v), { mode: 0o600 }); await fs.rename(t, f); };
 const clip = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
@@ -370,14 +371,27 @@ export function createHub({ port, stuck, agents }) {
     if (p === '/api/buildings' || p === '/api/visits' || p.startsWith('/api/peers/')) return peers.route(req, res, p);
     if (p === '/api/attention') {
       const items = await attention();
-      const offices = [];
+      const offices = [], off = await readJson(path.join(SHARED, 'floors-off.json'), {});
       for (const o of OFFICES) { // how many people each floor has and how many are working, as each office last reported it
         const d = await readJson(path.join(PUSH, `local-${o.port}.json`), null), fresh = d && Date.now() - d.ts < 30_000 && d.people != null;
         let people = fresh ? d.people : null;
         if (people == null) { const t = await readJson(path.join(HOME, o.dir, 'team.json'), null), tm = await readJson(path.join(HOME, o.dir, 'temps.json'), []); people = t ? (t.personas || []).length + (Array.isArray(tm) ? tm.length : 0) : 0; }
-        offices.push({ name: o.name, port: o.port, count: items.filter((x) => x.port === o.port).length, people, working: fresh ? d.working : null });
+        offices.push({ name: o.name, port: o.port, count: items.filter((x) => x.port === o.port).length, people, working: fresh ? d.working : null, off: !!off[o.port], since: off[o.port] ? off[o.port].at : null });
       }
       json(res, 200, { here: port, items, offices });
+      return true;
+    }
+    if (p === '/api/floors/power') { // turn a whole floor off (its people and its server stop, conversations kept) or on again: `office-floor` does the work
+      const b = await readBody(req).catch(() => ({}));
+      const fl = OFFICES.find((o) => String(o.port) === String(b.port));
+      if (req.method !== 'POST' || !fl || typeof b.on !== 'boolean') { json(res, 400, { error: 'port and on are needed' }); return true; }
+      if (!b.on && !OFFICES.some((o) => o.port !== fl.port && readFileSafe(path.join(PUSH, `local-${o.port}.json`)))) { json(res, 409, { error: 'This is the last floor running: turn another one on first.' }); return true; }
+      const logs = path.join(SHARED, 'logs'); mkdirSync(logs, { recursive: true });
+      const fd = openSync(path.join(logs, 'office-floor.log'), 'a');
+      // detached: turning off the floor that serves this page stops this server, and the command must outlive it
+      const ch = spawn(path.join(HOME, '.local', 'bin', 'office-floor'), [b.on ? 'on' : 'off', String(fl.port)], { detached: true, stdio: ['ignore', fd, fd], env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !['PORT', 'TEAM_DIR', 'OFFICE_TOKEN'].includes(k))) }); // not this floor's settings
+      ch.unref();
+      json(res, 200, { ok: true, port: fl.port, on: b.on });
       return true;
     }
     if (p === '/api/people' || p.startsWith('/api/people/')) { // who is on every team and what they are told: `team-person` does the work

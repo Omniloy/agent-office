@@ -18,6 +18,7 @@ step "T1 every relative link in the skills resolves" python3 bin/tests/skill-lin
 step "kit templates name no office tool or path" bash -c '! grep -rnE "mstack|mx-|omniloy-misc|MSC-|team-evidence" '"$S"'/mx-create-verification-skill/templates'
 step "install.py: misc scripts stay executable, no jira block, runtime fallback" python3 bin/tests/install-misc.test.py
 step "T10b team-office on a floor with a local board and no jira" bash bin/tests/team-office-misc.test.sh
+step "office-floor: status, stand-ins, refusals (fake HOME, free ports)" bash bin/tests/office-floor.test.sh
 if [ "${MSTACK_LIVE_CODEX:-}" = 1 ]; then
   step "T13 Codex seat in a non-git folder" bash -c 'd=$(mktemp -d); codex exec -s read-only --skip-git-repo-check -C "$d" "Reply with the single word OK." < /dev/null > "$d/out" 2>/dev/null && grep -q OK "$d/out"'
 fi
