@@ -103,7 +103,8 @@ Read the `NOTE:` lines the installer prints and act on them. The check will stil
 until step 6; everything above that should be ok.
 
 What the installer did (so you can tell the user): apps in `~/.omniloy-office`, tools in `~/.local/bin`, the three
-team folders, role instructions in `~/.claude/agents`, skills, Herdr panels and layout, and two background
+team folders, the floor registry `~/.omniloy-team/floors.json` (the one list of floors every app and tool reads; on a
+computer that already runs floors the repo does not know, it is not written and a `NOTE:` says how to write it), role instructions in `~/.claude/agents`, skills, Herdr panels and layout, and two background
 services (`com.omniloy.artifacts`, and `com.omniloy.office-up` which runs `office-up` at login: it starts the floors and the watchdog, and brings back the
 people who were running when the Mac went down, each in their own previous conversation, so they pick up where they were).
 
@@ -244,8 +245,8 @@ The installer and its services are for macOS. On a Linux computer the same files
 them running yourself: the floors (`PORT=4317 node server.mjs` in the app folder) under a service, and, only if
 that computer is the one whose Herdr lists the other machine, `node peer-link.mjs` too, for example as a systemd
 user unit with `ExecStart=<node> %h/.omniloy-office/team-office/peer-link.mjs`, `Restart=always` and
-`~/.local/bin` on its `PATH`. A computer whose floors are not the default two lists them in
-`~/.omniloy-team/floors.json`: `[{ "name": "Dev", "port": 4317, "dir": ".omniloy-team" }]`.
+`~/.local/bin` on its `PATH`. The floors are the ones in the floor registry, `~/.omniloy-team/floors.json`
+(`office-floors ls`; the installer writes it, `office-floors --help` documents it).
 
 ## mstack on every floor
 

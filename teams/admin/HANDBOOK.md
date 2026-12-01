@@ -14,6 +14,16 @@ name or number is unclear). Answer in __LANGUAGE__, short, outcome first, in pla
 | Business | 4318 | `~/.omniloy-office/biz-office` | `~/.omniloy-biz` | `omniloy-biz` |
 | Miscelaneous (optional) | 4322 | `~/.omniloy-office/team-office` | `~/.omniloy-misc` | `omniloy-misc` |
 
+That table is the built-in list. **The floors of this computer are the floor registry**, `~/.omniloy-team/floors.json`
+(`office-floors ls` shows it, `office-floors --help` documents it): one entry per floor, `{"id", "name", "port",
+"dir", "app": "team-office"|"biz-office", "kind", "color", "optional", "purpose", "vibe"}` (only name, port and dir are
+required; `appDir` when the app is not in `~/.omniloy-office/<app>`; `look` `{floor, wall, line}` when the colours
+derived from `color` are not wanted). Every place that lists floors reads it: `hub.mjs` (`OFFICES`, and the page's
+`window.__FLOOR_LIST__` that `floors.js`, `phone.js` and `attention.js` draw from), `peers.mjs`, `server.mjs`,
+`office-restart`, `office-up`, `office-floor`, `team-person`, `team-card`, `team-temp`, `team-watch`, `team-ask`,
+`team-artifact`, `team-draft`, the Herdr panels and `setup/install.py` (which writes it on install and checks every
+floor in it). Without the file the built-in floors are used (Miscelaneous only where its team folder exists).
+
 You are not a floor. Your folder `~/.omniloy-admin` exists only so the launcher (`omniloy-admin start|stop`) can run
 you; your chat is served by every floor through `hub.mjs` (routes `/api/chat`, `/api/chat/send`, `/api/chat/stop`,
 `/api/chat/status`), which reads your Claude Code session log.
@@ -21,12 +31,13 @@ you; your chat is served by every floor through `hub.mjs` (routes `/api/chat`, `
 - **Two apps, one per kind of floor** (a dev floor and a business floor). Each is a plain Node server (`server.mjs`, no dependencies) plus static files
   in `public/`. An app serves a different team when started with `TEAM_DIR=<team folder> PORT=<port>`.
 - **Shared files.** These are identical in both apps. Edit them in `team-office` and copy them to `biz-office`:
-  `hub.mjs`, `public/phone.css`, `public/sw.js`, `public/js/{phone,attention,floors,people,voice,chat,compose}.js`, `voice/`.
+  `hub.mjs`, `peers.mjs`, `public/phone.css`, `public/sw.js`, `public/js/{phone,attention,floors,people,voice,chat,compose}.js`, `voice/`.
   Check with `cmp` afterwards.
 - **Not shared** (each app has its own, similar but different): `server.mjs`, `public/index.html`,
   `public/js/main.js`, `public/js/world.js` (the 3D room), `requests.js`, and `inbox.js`/`drafts.js` where present.
 - **What each shared file does.** `hub.mjs`: everything that crosses floors (waiting items, phone notifications,
-  people editor routes, voice routes, your chat, the list of floors `OFFICES`). `phone.js` + `phone.css`: the phone
+  people editor routes, voice routes, your chat, the list of floors `OFFICES` read from the floor registry, and
+  `withFloors()` that puts it in the page). `phone.js` + `phone.css`: the phone
   layout and the More menu. `attention.js`: "waiting for you" across floors and deep links. `floors.js`: the 3D
   building seen when zooming all the way out, with you as a small figure pinned to the top right corner of the
   screen (size `godPx`, position `godTop` in `size()`; not part of the tower). `people.js`: Roles & people.
@@ -88,22 +99,16 @@ installed). There is no wizard yet; do these steps and test each:
    Miscelaneous role files: "How you work" (mx-mode), "Your skills: which, when, how", levers, sweep, rules.
 4. Add a launcher wrapper `~/.local/bin/omniloy-<name>` (copy `omniloy-biz`). A second dev floor runs the same
    `team-office` app with `TEAM_DIR=<team folder> PORT=<port>`.
-5. Register the floor everywhere it is listed: `OFFICES` in `hub.mjs`; `FLOORS` in `public/js/floors.js`;
-   `OFFICES` in `public/js/phone.js`; `PORTS` in `public/js/attention.js`; `TEAMS` in `~/.local/bin/team-person`;
-   `FLOORS` in `~/.local/bin/office-restart`; `DIRS` in `~/.local/bin/office-up` and `DEFAULT` in `~/.local/bin/office-floor`
-   (`office-floor` also follows `~/.omniloy-team/floors.json` when there is one, like `hub.mjs`). Copy the shared files to both apps. Also add the team folder to the
-   `DIRS` lists in `team-card`, `team-temp`, `team-watch`, `team-ask`, `team-artifact` and the Herdr mods in `~/.config/herdr-app/mods/team-*`:
-   the extra-teams loop in `team-board/main.js`, the people list in `team-drafts/main.js`, `people()` in
-   `~/.local/bin/team-draft`, and the `keyRe` folder list in `team-office/server.mjs` (a local board's prefix is read
-   from its `localBoard.prefix`).
+5. Register the floor: one entry in the floor registry, `office-floors add '{"name": "<Name>", "port": <port>,
+   "dir": ".omniloy-<name>", "app": "team-office", "kind": "engineering", "color": "#7c3aed"}'` (it writes
+   `~/.omniloy-team/floors.json` from the floors already running when there is none, and refuses a port, id or folder
+   already listed). Every app, tool and panel reads that list; nothing else is edited.
 6. Start the server (`office-restart <port>` starts it when it is not running), open the phone door
    (`Tailscale serve --bg --https=<port> http://127.0.0.1:<port>`), restart the other floors so they know the new one.
 7. Start the people (`omniloy-<name> start`), and tell __OWNER__ the address.
-A good first improvement to propose to __OWNER__: move those lists into one shared file so a floor is one entry.
 
-The optional Miscelaneous floor (4322) is registered in all of those lists already (in the repo copies; a floor
-folder that does not exist is left out of the menus and of `office-restart`), plus `LOOK` in `peers.mjs` and the
-Herdr Requests panel. Its cards live on a local board (`team-board`, prefix `MSC`, with `localBoard.evidenceGate` on:
+The optional Miscelaneous floor (4322) is one of the built-in floors (a floor folder that does not exist is left out
+of the menus and of `office-restart`). Its cards live on a local board (`team-board`, prefix `MSC`, with `localBoard.evidenceGate` on:
 `team-evidence check` must pass before a card moves to Validation or Done). It is the reference floor for mstack (our version of
 Lauren Tan's pstack), which every floor runs as project skills of its own folder (`~/.omniloy-<floor>/.claude/skills`).
 Dev follows it with its cards in Jira (moves through `team-jira`, which runs the same gate) or on its local board
@@ -178,8 +183,7 @@ in the city view (zoom out past the building view), and their floors can be visi
   `~/.omniloy-team`: `peers.json` (who we know, status none/out/in/on/paused, per-floor switches `on` and `share`;
   it holds the keys the buildings recognise each other by, so never print, copy or publish it),
   `peers-seen.json` (their floors and ports), `building.json` (our name card), `visits.json` (teleports to draw),
-  `floors.json` (optional: this computer's own list of floors `[{ "name", "port", "dir" }]`, replaces the default
-  list in `hub.mjs`).
+  `floors.json` (the floor registry, see "What exists": this computer's own list of floors, replaces the built-in one).
 - **Messages.** A person visiting writes to the lead; an agent uses `team-peer send <building> <floor> "..." --from
   <name>` (needs status `on` and both floors switched on). Either becomes a request for that lead
   (`team-ask external`), and the lead's `team-ask answer` travels back (`team-peer answered`).
