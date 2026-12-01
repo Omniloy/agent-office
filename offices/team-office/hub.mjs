@@ -172,7 +172,8 @@ function menuOf(screen) {
   const lines = String(screen || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split('\n').map((l) => l.replace(/\s+$/, ''));
   const opt = /^\s*(❯\s*)?(\d)\.\s+(\S.*)$/, rule = /^\s*[─╌━-]{20,}/;
   let last = -1; for (let i = lines.length - 1; i >= 0; i--) if (opt.test(lines[i])) { last = i; break; }
-  if (last < 0 || lines.slice(last + 1).filter((l) => l.trim() && !rule.test(l)).length > 3) return null;
+  if (last < 0) return navMenuOf(lines, rule);
+  if (lines.slice(last + 1).filter((l) => l.trim() && !rule.test(l)).length > 3) return null;
   const options = []; let i = last, cursor = false, tail = '';
   for (; i >= 0 && lines[i].trim(); i--) {
     if (options.length && options[0].n === 1) break; // above the first option: the question itself
@@ -187,6 +188,28 @@ function menuOf(screen) {
   const head = lines.slice(top + 1, i).filter((l) => l.trim()), title = head.length && !rule.test(head[0]) ? head[0].trim().slice(0, 120) : '';
   const d = head.findIndex((l) => rule.test(l)), detail = d >= 0 && head[d + 1] && !rule.test(head[d + 1]) ? head[d + 1].trim().slice(0, 300) : '';
   return { title, detail, question, options, sig: crypto.createHash('sha1').update(JSON.stringify([title, detail, question, options])).digest('hex').slice(0, 12) };
+}
+// The same, for a menu without numbers (Claude Code's "trust this folder" question): "› No, exit" with the cursor,
+// the other options under it at the same column, and at most a hint line ("Enter to confirm · Esc to cancel") below.
+// Its options are picked with the arrow keys and Enter, so the menu says where the cursor is (`nav`).
+function navMenuOf(lines, rule) {
+  const cur = /^(\s*)[❯›]\s+(\S.*)$/;
+  let c = -1; for (let i = lines.length - 1; i >= 0; i--) if (cur.test(lines[i])) { c = i; break; }
+  if (c < 0) return null;
+  const col = (() => { const m = cur.exec(lines[c]); return lines[c].length - m[2].length; })();
+  const isOpt = (l) => !!l.trim() && !rule.test(l) && (cur.test(l) || (l.length - l.trimStart().length === col));
+  let top = c, bot = c;
+  while (top > 0 && isOpt(lines[top - 1])) top--;
+  while (bot < lines.length - 1 && isOpt(lines[bot + 1])) bot++;
+  if (lines.slice(bot + 1).filter((l) => l.trim() && !rule.test(l)).length > 3) return null; // not the last thing on the screen
+  if (rule.test(lines[top - 1] || '') || rule.test(lines[bot + 1] || '')) return null; // between two rules: their own input box, not a menu
+  const options = lines.slice(top, bot + 1).map((l, k) => ({ n: k + 1, text: (cur.exec(l) ? cur.exec(l)[2] : l.trim()).slice(0, 200) }));
+  if (options.length < 2 || options.length > 9) return null;
+  let i = top - 1; while (i >= 0 && !lines[i].trim()) i--;
+  const above = []; for (let j = i; j >= 0 && j > i - 25 && !rule.test(lines[j]); j--) above.unshift(lines[j]);
+  const q = above.findIndex((l) => l.includes('?')), question = (q >= 0 ? above.slice(q, q + 2).map((l) => l.trim()).join(' ') : (lines[i] || '').trim()).slice(0, 200);
+  const nonEmpty = above.filter((l) => l.trim()).map((l) => l.trim()), title = (nonEmpty[0] || '').slice(0, 120), detail = nonEmpty[0] && /:$/.test(nonEmpty[0]) && nonEmpty[1] ? nonEmpty[1].slice(0, 300) : '';
+  return { title, detail, question, options, nav: c - top + 1, sig: crypto.createHash('sha1').update(JSON.stringify([title, detail, question, options, c - top])).digest('hex').slice(0, 12) };
 }
 const promptOf = async (name) => menuOf(await hcOut(['read', name, '--lines', '45']));
 async function chatLog(name, pos, known, worker) {
@@ -444,7 +467,8 @@ export function createHub({ port, stuck, agents }) {
       else if (p === '/api/chat/prompt') { // the owner picked one of the options the terminal is showing: press that number, if the same menu is still up
         const m = await promptOf(me.herdrName), n = Number(body.n);
         if (!m || m.sig !== String(body.sig || '') || !m.options.some((o) => o.n === n)) json(res, 409, { error: 'that question is no longer on their screen' });
-        else { const ok = await hcDo(['keys', me.herdrName, String(n)]); json(res, ok ? 200 : 502, ok ? { ok: true } : { error: 'could not press the key' }); }
+        else { const keys = m.nav ? [...Array(Math.abs(n - m.nav)).fill(n > m.nav ? 'down' : 'up'), 'enter'] : [String(n)]; // no numbers: walk the cursor there and confirm
+          const ok = await hcDo(['keys', me.herdrName, ...keys]); json(res, ok ? 200 : 502, ok ? { ok: true } : { error: 'could not press the key' }); }
       }
       else json(res, 404, { error: 'not found' });
       return true;

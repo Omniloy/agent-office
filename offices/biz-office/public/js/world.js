@@ -1263,9 +1263,15 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format }) {
   const wake = () => { busyUntil = performance.now() + 2500; };
   for (const ev of ['pointerdown', 'wheel', 'keydown', 'touchmove']) addEventListener(ev, wake, { passive: true, capture: true });
   addEventListener('pointermove', (e) => { if (e.buttons) wake(); }, { passive: true, capture: true });
+  // Window not in front (another app or window clicked): the room still moves, but at about 8 pictures a second.
+  // Tab hidden or minimised: no drawing at all until it comes back.
+  let focused = document.hasFocus(), held = false;
+  addEventListener('focus', () => { focused = true; }); addEventListener('blur', () => { focused = false; });
+  const loop = () => renderer.setAnimationLoop(held || document.hidden ? null : frame);
+  document.addEventListener('visibilitychange', () => { clock.getDelta(); loop(); });
   const frame = () => {
     const nowMs = performance.now();
-    if (nowMs - lastDraw < (nowMs < busyUntil ? 15 : 31)) return;
+    if (nowMs - lastDraw < (nowMs < busyUntil ? 15 : focused ? 31 : 120)) return;
     lastDraw = nowMs;
     if (++shadowTick % 3 === 0) renderer.shadowMap.needsUpdate = true; // shadows are half the drawing: they are worked out again 10 to 20 times a second, not every picture
     const dt = Math.min(0.05, clock.getDelta()), t = performance.now() / 1000;
@@ -1666,7 +1672,7 @@ html.phone .holo { font-size: 11px; max-width: 170px; padding: 4px 9px 5px; }
     setLight(mode) { lightMode = mode; dayNow = -1; applyLight(); },
     order: () => order,
     // Stops drawing entirely (used when the Herdr tab showing the office is not on screen).
-    setPaused(paused) { renderer.setAnimationLoop(paused ? null : frame); },
+    setPaused(paused) { held = !!paused; loop(); },
     setBottomInset(px) { px = Math.max(0, Math.round(px || 0)); if (px !== inset) { inset = px; resize(); } },
     view(pos, target) { flyTo(new THREE.Vector3(...pos), new THREE.Vector3(...target)); },
     zoom() { return camera.position.distanceTo(controls.target) / controls.maxDistance; }, // 1 = as far out as it goes (floors.js shows the building there)

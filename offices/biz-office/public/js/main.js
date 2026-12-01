@@ -95,7 +95,18 @@ let state = null, selected = null, tab = 'overview', booted = false, termTimer =
 const seenFeed = new Set();
 const talking = new Map();
 const openFeed = new Set(); // feed messages the reader expanded
-const world = createWorld($('#scene'), $('#labels'), { onSelect: (slug) => select(slug), format: (t) => rich(t) });
+// When the browser cannot give the page a 3D context (Chrome turns WebGL off after its GPU process crashes a few times,
+// e.g. while another tab runs a heavy game), the office still works without the room: panels, board, chat, live state.
+function startWorld(make) {
+  try { return make(); } catch (e) {
+    console.error('3D view unavailable:', e);
+    const el = document.querySelector('#scene');
+    if (el) el.innerHTML = `<div style="position:absolute;inset:0;display:grid;place-items:center;padding:16px;text-align:center;color:#9aa4bd;font:15px/1.5 system-ui,sans-serif"><div><p style="color:#e8eaf2;font-size:18px;font-weight:600;margin:0 0 6px">The 3D room can't start in this browser</p><p style="margin:0">The browser has 3D graphics turned off right now (usually after its graphics process crashed).<br>Restart the browser (in Chrome: open <code>chrome://restart</code>) and reload. Everything else on this page still works.</p></div></div>`;
+    const stub = new Proxy(function () {}, { get: (_, k) => (k === 'then' || typeof k === 'symbol' ? undefined : stub), apply: () => undefined });
+    return stub;
+  }
+}
+const world = startWorld(() => createWorld($('#scene'), $('#labels'), { onSelect: (slug) => select(slug), format: (t) => rich(t) }));
 const EMBED = new URLSearchParams(location.search).has('embed'); // rendered for the Herdr tab: scene only
 if (EMBED) document.body.classList.add('embed');
 window.office = { world, ready: false, focus: (slug) => world.focus(slug || null, true), pause: (p) => world.setPaused(!!p) };
