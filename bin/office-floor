@@ -12,19 +12,17 @@ While off, a stand-in (~/.omniloy-office/team-office/floor-off.mjs, a few MB) an
 opens the floor to the building view of a running floor. `office-floor stand-ins` starts missing ones (office-up does).
 State: ~/.omniloy-team/floors-off.json. While a floor is off, office-up (the login job) and `office-restart all`
 leave it off. The building view does the same with the ⏻ on each floor's label (POST /api/floors/power).
-Floors: Dev 4317, Business 4318 and Miscelaneous 4322 where its team folder has team.json, or the list in
-~/.omniloy-team/floors.json ([{"name", "port", "dir"}]) when there is one, the same list the office apps show."""
+Floors: the floor registry (office-floors ls), the same list the office apps show: ~/.omniloy-team/floors.json, else
+Dev 4317, Business 4318 and Miscelaneous 4322 where its team folder has team.json."""
 import json, os, re, sys, time, glob, signal, subprocess
 HOME = os.path.expanduser("~"); BIN = f"{HOME}/.local/bin"; HC = f"{BIN}/hc"
 STATE = f"{HOME}/.omniloy-team/floors-off.json"
-DEFAULT = [('4317', 'Dev', '.omniloy-team'), ('4318', 'Business', '.omniloy-biz'), ('4322', 'Miscelaneous', '.omniloy-misc')]
-def floors():  # the same list as the office apps (hub.mjs OFFICES): floors.json, else the default floors that are set up
-    try:
-        l = json.load(open(f"{HOME}/.omniloy-team/floors.json"))
-        if isinstance(l, list) and l: return {str(o["port"]): (o["name"], o["dir"]) for o in l}
-    except Exception: pass
-    have = {p: (n, d) for p, n, d in DEFAULT if os.path.exists(f"{HOME}/{d}/team.json")}
-    return have or {DEFAULT[0][0]: DEFAULT[0][1:]}
+def _registry():  # the one list of floors (office-floors, next to this tool)
+    import importlib.machinery, importlib.util
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "office-floors")
+    l = importlib.machinery.SourceFileLoader("office_floors", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
+def floors():  # the same list as the office apps (hub.mjs OFFICES): the floor registry
+    return {str(f["port"]): (f["name"], f["dir"]) for f in _registry().load()}
 FLOORS = floors()
 NEVER = {'watchdog'}  # shared machinery that only happens to live in a floor's folder
 NOTE = ("__OWNER__ shut this floor down for a while to free the computer, and has just turned it on again; this conversation "

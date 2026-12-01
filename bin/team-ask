@@ -28,7 +28,12 @@ A page he must open: the full https:// address."""
 import sys, os, json, time, fcntl, subprocess, datetime, re
 TEAM = os.path.expanduser("~/.omniloy-team"); STORE = f"{TEAM}/requests.json"
 NAMES, LEAD = {}, {}   # every persona of every team, and each one's team lead
-for d in ("~/.omniloy-team", "~/.omniloy-biz", "~/.omniloy-misc"):
+def _registry():  # the one list of floors (office-floors, next to this tool)
+    import importlib.machinery, importlib.util
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "office-floors")
+    l = importlib.machinery.SourceFileLoader("office_floors", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
+for d in _registry().load():   # every floor in the registry
+    d = d["teamDir"]
     try: tj = json.load(open(os.path.expanduser(d + "/team.json")))
     except Exception: continue
     try: tj["personas"] = tj["personas"] + json.load(open(os.path.expanduser(d + "/temps.json")))   # temps hired with team-temp

@@ -10,7 +10,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createHub, OFFICES } from './hub.mjs';
+import { createHub, OFFICES, withFloors } from './hub.mjs';
 
 const HOME = os.homedir();
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -576,7 +576,7 @@ let KEY_RE = null;
 async function keyRe() {
   if (KEY_RE) return KEY_RE;
   const pre = new Set();
-  const dirs = ['.omniloy-team', '.omniloy-misc'];
+  const dirs = OFFICES.map((o) => o.dir); // every floor's Jira project and local board prefix (the floor registry)
   for (const d of dirs) for (const p of ((await readJsonOr(path.join(HOME, d, 'team.json'), {})).projects || [])) if (p.jiraProject) pre.add(p.jiraProject);
   for (const d of dirs) { const lb = (await readJsonOr(path.join(HOME, d, 'team.json'), {})).localBoard; if (lb && lb.prefix) pre.add(lb.prefix); }
   KEY_RE = new RegExp(`\\b(?:${[...pre].join('|') || 'NOKEY'})-\\d+\\b`, 'g');
@@ -768,7 +768,7 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
   try {
     if (p === '/' || p === '/index.html') {
-      const html = (await fs.readFile(path.join(ROOT, 'public', 'index.html'), 'utf8')).replace('%%OFFICE_TOKEN%%', TOKEN).replace('%%OFFICE_FLOORS%%', JSON.stringify(OFFICES.map((o) => String(o.port))));
+      const html = withFloors(await fs.readFile(path.join(ROOT, 'public', 'index.html'), 'utf8')).replace('%%OFFICE_TOKEN%%', TOKEN);
       res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-store' });
       return res.end(html);
     }

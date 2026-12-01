@@ -19,15 +19,47 @@ import { draftsRoute } from './drafts-api.mjs';
 
 const APP = path.dirname(fileURLToPath(import.meta.url)); // this office app's folder
 const HOME = os.homedir(), SHARED = path.join(HOME, '.omniloy-team'), PUSH = path.join(SHARED, 'push');
+// The floors of this computer: the floor registry ~/.omniloy-team/floors.json (`office-floors`, which also documents
+// the format: [{ "name", "port", "dir", "app", "kind", "color", "look", "optional", ... }]). Without it, the built-in
+// floors below, an optional one (Miscelaneous) only where its team folder exists, so no menu leads to a dead port.
+// Keep DEFAULT_OFFICES and normalize() in step with bin/office-floors (bin/tests/floor-registry.test.sh compares them).
 const DEFAULT_OFFICES = [
-  { name: 'Dev', port: 4317, dir: '.omniloy-team' },
-  { name: 'Business', port: 4318, dir: '.omniloy-biz' },
-  { name: 'Miscelaneous', port: 4322, dir: '.omniloy-misc' },
+  { id: 'team', name: 'Dev', port: 4317, dir: '.omniloy-team', app: 'team-office', kind: 'engineering', color: '#5b6ee1', look: { floor: '#ead7b4', wall: '#f3efe6', line: '#5b6ee1' } },
+  { id: 'biz', name: 'Business', port: 4318, dir: '.omniloy-biz', app: 'biz-office', kind: 'business', color: '#fb923c', look: { floor: '#3f8f88', wall: '#e9f1ee', line: '#fb923c' } },
+  { id: 'misc', name: 'Miscelaneous', port: 4322, dir: '.omniloy-misc', app: 'team-office', kind: 'engineering', color: '#0d9488', look: { floor: '#d8e6dc', wall: '#f0f5f1', line: '#0d9488' }, optional: true },
 ];
-// A computer with other floors says so in ~/.omniloy-team/floors.json: [{ "name", "port", "dir" }]
-// An optional floor (Miscelaneous) is listed only where its team folder exists, so no menu leads to a dead port.
-const PRESENT = (() => { const l = DEFAULT_OFFICES.filter((o) => existsSync(path.join(HOME, o.dir, 'team.json'))); return l.length ? l : DEFAULT_OFFICES.slice(0, 1); })();
-export const OFFICES = (() => { try { const l = JSON.parse(readFileSync(path.join(SHARED, 'floors.json'), 'utf8')); return Array.isArray(l) && l.length ? l : PRESENT; } catch { return PRESENT; } })();
+const HEX = /^#[0-9a-fA-F]{6}$/;
+const mix = (c, t) => '#' + [1, 3, 5].map((i) => { const x = parseInt(c.slice(i, i + 2), 16); return Math.round(x + (255 - x) * t).toString(16).padStart(2, '0'); }).join('');
+const lookOf = (c) => ({ floor: mix(c, 0.78), wall: mix(c, 0.92), line: c.toLowerCase() });
+function normalize(e) { // one registry entry with every field filled in (a built-in floor gives its own values first)
+  const port = Number(e.port), dir = String(e.dir);
+  const base = DEFAULT_OFFICES.find((d) => d.port === port && d.dir === dir) || DEFAULT_OFFICES.find((d) => d.dir === dir) || {};
+  const o = { ...base, ...Object.fromEntries(Object.entries(e).filter(([, v]) => v != null && v !== '')), port, dir };
+  o.id = o.id || (dir.includes('-') ? dir.split('-').slice(1).join('-') : dir.replace(/^\./, ''));
+  if (!['team-office', 'biz-office'].includes(o.app)) o.app = o.kind === 'business' ? 'biz-office' : 'team-office';
+  if (!['engineering', 'business', 'research', 'custom'].includes(o.kind)) o.kind = o.app === 'biz-office' ? 'business' : 'engineering';
+  o.color = (HEX.test(o.color || '') ? o.color : (o.look && o.look.line) || '#5b6ee1').toLowerCase();
+  if (!o.look || !['floor', 'wall', 'line'].every((k) => HEX.test(o.look[k] || ''))) o.look = lookOf(o.color);
+  o.optional = !!o.optional; o.purpose = o.purpose || ''; o.vibe = o.vibe || '';
+  return o;
+}
+const present = (o) => existsSync(path.join(HOME, o.dir, 'team.json'));
+export const OFFICES = (() => {
+  let l = null; try { l = JSON.parse(readFileSync(path.join(SHARED, 'floors.json'), 'utf8')); } catch { /* no registry */ }
+  if (Array.isArray(l) && l.length && l.every((x) => x && x.port && x.dir)) return l.map(normalize).filter((o) => !o.optional || present(o));
+  const have = DEFAULT_OFFICES.map(normalize).filter(present); return have.length ? have : [normalize(DEFAULT_OFFICES[0])];
+})();
+// What the page needs to draw the building and list the floors (index.html: window.__FLOOR_LIST__). Desks: the
+// floor's people, read when the page is served so a new person shows without a restart.
+const num = (h) => parseInt(String(h).slice(1), 16);
+export function floorList() {
+  return OFFICES.map((o) => {
+    let n = 4; try { n = (JSON.parse(readFileSync(path.join(HOME, o.dir, 'team.json'), 'utf8')).personas || []).length || 4; } catch { /* not readable: the usual four */ }
+    return { name: o.name, port: String(o.port), kind: o.kind, floor: num(o.look.floor), wall: num(o.look.wall), line: num(o.look.line), desks: Math.max(1, Math.min(8, n)) };
+  });
+}
+// Fill in the page's floor placeholders (server.mjs of both apps, and the guest page in peers.mjs).
+export const withFloors = (html) => html.replace('%%OFFICE_FLOORS%%', JSON.stringify(OFFICES.map((o) => String(o.port)))).replace('%%OFFICE_FLOOR_LIST%%', JSON.stringify(floorList()));
 const readFileSafe = (f) => { try { return Date.now() - JSON.parse(readFileSync(f, 'utf8')).ts < 30_000; } catch { return false; } }; // another floor is alive: it wrote its report lately
 const readJson = async (f, dflt) => { try { return JSON.parse(await fs.readFile(f, 'utf8')); } catch { return dflt; } };
 const writeJson = async (f, v) => { await fs.mkdir(path.dirname(f), { recursive: true, mode: 0o700 }); const t = `${f}.${process.pid}.tmp`; await fs.writeFile(t, JSON.stringify(v), { mode: 0o600 }); await fs.rename(t, f); };
@@ -365,7 +397,7 @@ export function createHub({ port, stuck, agents }) {
   // ---------------------------------------------------------------- routes (the caller has already checked the office token)
   const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
   const readBody = (req, max = 16_000) => new Promise((resolve, reject) => { let s = ''; req.on('data', (c) => { s += c; if (s.length > max) { reject(new Error('too large')); req.destroy(); } }); req.on('end', () => { try { resolve(JSON.parse(s || '{}')); } catch (e) { reject(e); } }); req.on('error', reject); });
-  const peers = createPeers({ port, agents, OFFICES, APP, chatLog }); // other buildings: guest listener and connections
+  const peers = createPeers({ port, agents, OFFICES, APP, chatLog, withFloors }); // other buildings: guest listener and connections
   async function route(req, res, p) {
     if (p.startsWith('/api/drafts')) return draftsRoute(req, res, p); // every floor opens and edits drafts (drafts-api.mjs)
     if (p === '/api/buildings' || p === '/api/visits' || p.startsWith('/api/peers/')) return peers.route(req, res, p);

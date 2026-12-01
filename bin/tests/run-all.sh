@@ -20,6 +20,7 @@ step "install.py: mstack on every floor (Dev and Business included), scripts exe
 step "team-jira: the evidence gate on Jira moves; team-evidence uses team-jira on a Jira floor" python3 bin/tests/team-jira-gate.test.py
 step "T10b team-office on a floor with a local board and no jira" bash bin/tests/team-office-misc.test.sh
 step "office-floor: status, stand-ins, refusals (fake HOME, free ports)" bash bin/tests/office-floor.test.sh
+step "floor registry: one list for the apps and the tools; a registry-only floor is listed, restarted, off and on" bash bin/tests/floor-registry.test.sh
 if [ "${MSTACK_LIVE_CODEX:-}" = 1 ]; then
   step "T13 Codex seat in a non-git folder" bash -c 'd=$(mktemp -d); codex exec -s read-only --skip-git-repo-check -C "$d" "Reply with the single word OK." < /dev/null > "$d/out" 2>/dev/null && grep -q OK "$d/out"'
 fi
