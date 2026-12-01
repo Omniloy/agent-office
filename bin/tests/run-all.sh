@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs every mstack lever test (T1, T3 to T10b). MSTACK_LIVE_CODEX=1 also runs the Codex seat once (spends tokens). Nothing here touches the live boards, team folders or ~/.local/bin.
 cd "$(dirname "$0")/../.." || exit 1
-S=teams/misc/skills; rc=0
+S=mstack/skills; rc=0
 step() { echo "== $1"; shift; "$@" || { echo "FAILED: $*"; rc=1; }; }
 step "T1 vendored scripts" bin/mstack-vendor check
 step "T1 license byte for byte" cmp ports/pstack/LICENSE "$S/mx-statechart/LICENSE-pstack"
@@ -15,8 +15,8 @@ step "T8 team-routine" python3 bin/tests/team-routine.test.py
 step "T9 smells" node --test "$S/mx-gardener/scripts/smells/smells.test.mjs"
 step "verify-kit template" node --test "$S/mx-create-verification-skill/templates/verify-kit/control-app.test.mjs"
 step "T1 every relative link in the skills resolves" python3 bin/tests/skill-links.test.py
-step "kit templates name no office tool or path" bash -c '! grep -rnE "mstack|mx-|omniloy-misc|MSC-|team-evidence" '"$S"'/mx-create-verification-skill/templates'
-step "install.py: misc scripts stay executable, no jira block, runtime fallback" python3 bin/tests/install-misc.test.py
+step "kit templates name no office tool or path" bash -c '! grep -rnE "mstack|mx-|omniloy-|__TEAM_|MSC-|team-evidence" '"$S"'/mx-create-verification-skill/templates'
+step "install.py: mstack on every floor (Dev and Business included), scripts executable, Dev board follows Jira, runtime fallback" python3 bin/tests/install-misc.test.py
 step "T10b team-office on a floor with a local board and no jira" bash bin/tests/team-office-misc.test.sh
 step "office-floor: status, stand-ins, refusals (fake HOME, free ports)" bash bin/tests/office-floor.test.sh
 if [ "${MSTACK_LIVE_CODEX:-}" = 1 ]; then

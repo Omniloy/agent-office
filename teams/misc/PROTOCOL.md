@@ -90,9 +90,12 @@ The review bot loop: `/review-pr` until Greptile 5/5 and CI green.
 
 ## How we work: mstack
 
-mstack is our version of Lauren Tan's (@poteto) pstack (credit: section "Credits"). Its skills are project skills of
-this folder: `~/.omniloy-misc/.claude/skills/mx-*`, helpers in `~/.omniloy-misc/.claude/agents/`.
+mstack is our version of Lauren Tan's (@poteto) pstack (credit: section "Credits"). Every floor of the office runs
+it; this floor is its reference: the way of working a new floor starts from. Its skills are project skills of this
+folder: `~/.omniloy-misc/.claude/skills/mx-*`, helpers in `~/.omniloy-misc/.claude/agents/`.
 
+- **Who plays which role.** The skills name roles, not people: the lead is Inés, Development is Gonzalo,
+  Verification is Lorena, Infrastructure and the gardener is Álvaro.
 - **Load `mx-mode` with the Skill tool at the start of every task.** It restates the goal, picks a playbook, and
   routes to the other skills. Its `adapter.md` maps every pstack tool word to ours.
 - 22 skills load with the Skill tool. The other 22 keep `disable-model-invocation: true`: Read them at
