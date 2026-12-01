@@ -12,7 +12,7 @@ def get(port, path): return urllib.request.urlopen(f'http://127.0.0.1:{port}{pat
 def up(port):
     try: return '"ok":true' in get(port, '/health')
     except Exception: return False
-def listener(port): return subprocess.run(['lsof', '-nP', f'-iTCP@127.0.0.1:{port}', '-sTCP:LISTEN', '-Fp'], capture_output=True, text=True).stdout.split('\n')[0].lstrip('p')
+def listener(port): return subprocess.run(['/usr/sbin/lsof', '-nP', f'-iTCP@127.0.0.1:{port}', '-sTCP:LISTEN', '-Fp'], capture_output=True, text=True).stdout.split('\n')[0].lstrip('p')
 def node():
     import glob, shutil
     for c in [shutil.which('node') or '', '/opt/homebrew/bin/node', '/usr/local/bin/node', *sorted(glob.glob(H('~/.nvm/versions/node/*/bin/node')), reverse=True)]:

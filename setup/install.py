@@ -195,7 +195,7 @@ class Run:
     def services(self):
         nd = node()
         if not nd: self.warn.append("node was not found: the artifacts server and the offices cannot start until Node is installed"); return
-        path = f"{os.path.dirname(nd)}:{BIN}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        path = f"{os.path.dirname(nd)}:{BIN}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"  # /usr/sbin: lsof (port checks after a reboot)
         def plist(label, args, cwd, log, keep):
             a = "".join(f"<string>{x}</string>" for x in args)
             return (f'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n'
