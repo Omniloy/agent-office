@@ -410,6 +410,13 @@ async function assignPrs(agents) {
 let state = { ts: 0, agents: [], feed: [], trace: [], hcOk: true };
 let stateJson = '';
 const clients = new Set();
+// A page that stops reading (a phone asleep, a stalled Tailscale link) keeps its connection open, and everything sent to it
+// waits in memory: hours of state updates grew the heap to 4 GB and the floor crashed. Past 4 MB queued it is cut off; the
+// page reconnects by itself (EventSource) when it wakes up and gets the current state.
+function send(res, msg) {
+  if (res.writableLength > 4_000_000 || res.destroyed) { clients.delete(res); res.destroy(); return; }
+  res.write(msg);
+}
 const lastStatus = new Map();
 const statusEvents = [];
 const youEvents = [];
@@ -648,7 +655,7 @@ async function refresh() {
       stateJson = json;
       state = { ts: now, ...next };
       const msg = `event: state\ndata: ${JSON.stringify(state)}\n\n`;
-      for (const res of clients) res.write(msg);
+      for (const res of clients) send(res, msg);
     }
   } catch (e) {
     console.error('refresh failed:', e.message);
@@ -852,7 +859,7 @@ const server = http.createServer(async (req, res) => {
 
 await refresh();
 setInterval(refresh, 2500).unref();
-setInterval(() => { for (const res of clients) res.write(': ping\n\n'); }, 20000).unref();
+setInterval(() => { for (const res of clients) send(res, ': ping\n\n'); }, 20000).unref();
 // A second copy must not touch anything (above all the token file the Herdr tab reads).
 server.on('error', (e) => {
   if (e.code === 'EADDRINUSE') { console.log(`Port ${PORT} is already serving the office; this copy is exiting.`); process.exit(0); }

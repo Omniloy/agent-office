@@ -42,6 +42,16 @@ def team_dir():
                 if json.load(open(f"{HOME}/{n}/team.json")).get("localBoard"): have.append(f"{HOME}/{n}")
             except Exception: pass
     if len(have) == 1: return have[0]
+    # several boards: the agent's own process was started in its team folder (Herdr --cwd), even if this shell is elsewhere
+    pid = os.getppid()
+    for _ in range(12):
+        if pid <= 1: break
+        try:
+            cwd = subprocess.run(["/usr/sbin/lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=3).stdout
+            cwd = next((l[1:] for l in cwd.splitlines() if l.startswith("n")), "")
+            if cwd in have: return cwd
+            pid = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=3).stdout.strip() or 0)
+        except Exception: break
     sys.exit("no local board here: run it from a team folder whose team.json has `localBoard`, or set TEAM_DIR" if not have else f"several teams have a local board ({', '.join(have)}): run it from your team folder or set TEAM_DIR")
 TD = team_dir(); CFG = json.load(open(f"{TD}/team.json"))["localBoard"]; PRE = CFG["prefix"]
 DIR = f"{TD}/board"; STORE = f"{DIR}/board.json"

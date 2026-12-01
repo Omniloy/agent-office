@@ -85,7 +85,7 @@ Everything travels inside ssh tunnels between 127.0.0.1 ports; no new port is op
 |---|---|---|
 | `offices/team-office`, `offices/biz-office` | `~/.omniloy-office/` | The office web apps (Node, no build step) |
 | `services/artifacts` | `~/.omniloy-office/artifacts` | Local pages server (port 4340) |
-| `bin/` | `~/.local/bin/` | `team-ask`, `team-card`, `team-person`, `team-peer`, `omniloy-team`, `office-restart`, `office-up` (recover after a reboot), `team-memory` and friends |
+| `bin/` | `~/.local/bin/` | `team-ask`, `team-card`, `team-person`, `team-peer`, `omniloy-team`, `office-restart`, `office-up` (recover after a reboot), `office-floor` (turn a floor off and on), `team-memory` and friends |
 | `teams/dev`, `teams/biz`, `teams/admin` | `~/.omniloy-team`, `~/.omniloy-biz`, `~/.omniloy-admin` | Team definition, protocol, memory |
 | `teams/misc` (optional) | `~/.omniloy-misc` | The Miscelaneous floor: team, protocol, routines, mstack skills in `.claude/skills/` |
 | `ports/pstack/`, `THIRD_PARTY_NOTICES.md`, `docs/mstack.md` | not installed | Provenance, licenses and credit for mstack |
@@ -125,6 +125,18 @@ visitors from other buildings. Needs `python3` on the computer that runs the off
 It does not depend on the agent remembering: a command in a plain code span or a ```` ```bash ```` block becomes a Run
 button too, an address written without `https://` becomes a link, and `team-ask` refuses a request to the owner that
 asks for something to be run and carries no Run button (the refusal says how to write it).
+
+## Turning a floor off
+
+A floor you are not using can be turned off to free the computer: in the building view press ⏻ on its label (twice:
+the first press asks), or run `office-floor off 4318`. Everyone on it stops, and so do other named terminals working in
+its folder; each person's exact conversation is written down first, and the floor's server stops. `office-floor on 4318`
+(or ⏻ again) starts the server and resumes every person in their own conversation with a note that the floor was shut
+down. While it is off, a small stand-in answers on the port and sends whoever opens it (a bookmark, the phone) to the
+building view of a running floor. The last running floor cannot be turned off.
+
+The state is kept in `~/.omniloy-team/floors-off.json`; `office-up` (the login job) and `office-restart all` leave
+those floors off and start their stand-ins again after a reboot. `office-floor status` lists every floor.
 
 ## Calendar drafts
 

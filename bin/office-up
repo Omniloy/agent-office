@@ -14,6 +14,11 @@
               was started after the crash and you want the conversation from before it, e.g. --before 19:28
   --say NAME=TEXT  add TEXT to the resume message for NAME (e.g. an instruction that was lost in the crash)
   --wait S    wait up to S seconds for Herdr to answer first (default 0; the login job uses 600)
+  --team DIR  only this team folder's people, no floors and no watchdog (office-floor on uses it)
+  --revive N1,N2  start these people again even if they were stopped on purpose (their floor was turned off)
+  --note TEXT the message they are resumed with, instead of the one about a restart
+Floors turned off on purpose (office-floor off, ~/.omniloy-team/floors-off.json) are left off, their people too;
+their stand-ins are started again (office-floor stand-ins) so the port still sends visitors to a running floor.
 Safe to run any time: what is already running is not touched. Log of the login job: ~/.omniloy-team/logs/office-up.log"""
 import json, os, sys, glob, re, subprocess, time, datetime
 HOME = os.path.expanduser("~"); BIN = f"{HOME}/.local/bin"; HC = f"{BIN}/hc"
@@ -28,6 +33,9 @@ def opt(k, d):
     return a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else d
 if "-h" in a or "--help" in a: print(__doc__); sys.exit(0)
 WAIT = int(opt("--wait", "0"))
+ONLY = os.path.realpath(os.path.expanduser(opt("--team", ""))) if "--team" in a else ""  # office-floor on: just this team
+REVIVE = {n for n in opt("--revive", "").split(",") if n}  # these come back even if stopped on purpose (their floor was turned off)
+NOTE = opt("--note", NOTE)
 SAY = dict(v.split("=", 1) for i, v in enumerate(a) if i and a[i - 1] == "--say" and "=" in v)
 b = opt("--before", "")
 if b:
@@ -38,10 +46,19 @@ def log(s): print(("would: " if DRY else "") + s, flush=True)
 def sh(*c, **k): return subprocess.run(c, capture_output=True, text=True, **k)
 
 # 1. floors (they do not need Herdr)
-st = sh("/usr/bin/python3", f"{BIN}/office-restart", "status").stdout
+st = "" if ONLY else sh("/usr/bin/python3", f"{BIN}/office-restart", "status").stdout
+try: OFF = json.load(open(f"{HOME}/.omniloy-team/floors-off.json"))  # floors turned off on purpose (office-floor off)
+except Exception: OFF = {}
+DIRS = {"4317": ".omniloy-team", "4318": ".omniloy-biz", "4322": ".omniloy-misc"}  # office-floor records the folder; these are the defaults
+OFFDIRS = {(v or {}).get("dir") or DIRS.get(p) for p, v in OFF.items()} - {None}
 for name, port in re.findall(r"^(.+?) \((\d+)\): DOWN", st, re.M):
+    if port in OFF: log(f"floor {name} ({port}) is turned off: left off"); continue
     log(f"floor {name} ({port}) is down: starting it")
     if not DRY: print("  " + sh("/usr/bin/python3", f"{BIN}/office-restart", port).stdout.strip())
+
+if OFF and not ONLY and not DRY:  # off floors still answer (a stand-in redirects to the building view)
+    r = sh("/usr/bin/python3", f"{BIN}/office-floor", "stand-ins")
+    print("  " + (r.stdout.strip() or "every off floor already has its stand-in") + ("" if r.returncode == 0 else f"\n  stand-ins FAILED: {r.stderr.strip()[-300:]}"), flush=True)
 
 # Herdr must answer before terminals can be started
 def terminals():
@@ -71,7 +88,7 @@ def dead(x):
     return time.time() * 1000 - (x.get("finished_ms") or 0) < 12 * 3600 * 1000
 
 # 2. watchdog
-if os.path.exists(f"{BIN}/team-watch") and not re.search(r"^\S*python\S*\s+\S*team-watch run", sh("ps", "-axo", "command").stdout, re.M):
+if not ONLY and os.path.exists(f"{BIN}/team-watch") and not re.search(r"^\S*python\S*\s+\S*team-watch run", sh("ps", "-axo", "command").stdout, re.M):
     if "watchdog" in R and R["watchdog"].get("state") == "live" and dead(R["watchdog"]):
         log("watchdog is not running: starting it in its terminal")
         if not DRY: sh(HC, "send", "watchdog", "--", "team-watch run")
@@ -103,13 +120,15 @@ spaces = json.loads(sh(f"{BIN}/herdr-app", "ls").stdout or "{}").get("spaces", [
 n = 0
 for tj in sorted(glob.glob(f"{HOME}/.omniloy-*/team.json")):
     team = os.path.dirname(tj)
+    if ONLY and os.path.realpath(team) != ONLY: continue
+    if os.path.basename(team) in OFFDIRS: continue  # its floor is turned off
     try: t = json.load(open(tj))
     except Exception: continue
     prefix = t.get("tabPrefix", "team-")
     sp = [x["id"] for x in spaces if any(tb["id"].startswith(prefix) for tb in x.get("tabs", []))]
     for p in t.get("personas", []):
         name = p.get("herdrName"); x = R.get(name)
-        if not name or not x or not dead(x): continue
+        if not name or (name not in REVIVE and (not x or not dead(x))): continue
         rt = t["runtimes"].get(p.get("runtime"))
         if not rt: log(f"{name}: unknown runtime {p.get('runtime')}, skipped"); continue
         mk = lambda r: [s.replace("{slug}", p["slug"]).replace("{teamDir}", team) for s in r["argv"]]

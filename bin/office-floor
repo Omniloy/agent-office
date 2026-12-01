@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""office-floor status [--json] | off <port> | on <port>    shut a floor down to free the Mac, and bring it back.
+
+  off  Everyone on the floor stops (team people and temps), and so does every other named terminal working in the
+       floor's folder (runs, scripts). Then the floor's server stops. Before that, each person's exact conversation
+       is written down, so `on` continues it instead of starting a new shift. Refuses to turn off the last floor
+       still running (the building view on a running floor is where floors are turned on again).
+  on   The floor's server starts again (office-restart, same page token), and every person who was working when it
+       was turned off is resumed in their own conversation with a note saying the floor was shut down.
+       Runs and scripts that were stopped are not started again (the list is printed).
+While off, a stand-in (~/.omniloy-office/team-office/floor-off.mjs, a few MB) answers on the port and sends whoever
+opens the floor to the building view of a running floor. `office-floor stand-ins` starts missing ones (office-up does).
+State: ~/.omniloy-team/floors-off.json. While a floor is off, office-up (the login job) and `office-restart all`
+leave it off. The building view does the same with the ⏻ on each floor's label (POST /api/floors/power).
+Floors: Dev 4317, Business 4318 and Miscelaneous 4322 where its team folder has team.json, or the list in
+~/.omniloy-team/floors.json ([{"name", "port", "dir"}]) when there is one, the same list the office apps show."""
+import json, os, re, sys, time, glob, signal, subprocess
+HOME = os.path.expanduser("~"); BIN = f"{HOME}/.local/bin"; HC = f"{BIN}/hc"
+STATE = f"{HOME}/.omniloy-team/floors-off.json"
+DEFAULT = [('4317', 'Dev', '.omniloy-team'), ('4318', 'Business', '.omniloy-biz'), ('4322', 'Miscelaneous', '.omniloy-misc')]
+def floors():  # the same list as the office apps (hub.mjs OFFICES): floors.json, else the default floors that are set up
+    try:
+        l = json.load(open(f"{HOME}/.omniloy-team/floors.json"))
+        if isinstance(l, list) and l: return {str(o["port"]): (o["name"], o["dir"]) for o in l}
+    except Exception: pass
+    have = {p: (n, d) for p, n, d in DEFAULT if os.path.exists(f"{HOME}/{d}/team.json")}
+    return have or {DEFAULT[0][0]: DEFAULT[0][1:]}
+FLOORS = floors()
+NEVER = {'watchdog'}  # shared machinery that only happens to live in a floor's folder
+NOTE = ("__OWNER__ shut this floor down for a while to free the computer, and has just turned it on again; this conversation "
+        "has been resumed. Background tasks, workflows, subagents and monitors you had running did not survive. Check what "
+        "you were doing, look at what is already on disk, redo only what is missing, and give __OWNER__ a short status.")
+
+def sh(*c): return subprocess.run(c, capture_output=True, text=True)
+def load():
+    try: return json.load(open(STATE))
+    except Exception: return {}
+def save(d):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True); t = STATE + ".tmp"
+    json.dump(d, open(t, "w"), indent=2, ensure_ascii=False); os.replace(t, STATE)
+def team_of(port): return f"{HOME}/{FLOORS[port][1]}"
+def listener(port):
+    out = sh("/usr/sbin/lsof", "-nP", f"-iTCP@127.0.0.1:{port}", "-sTCP:LISTEN", "-Fp").stdout.split("\n")[0]
+    return int(out[1:]) if out.startswith("p") else None
+def real(port):  # a real office answers /health with ok: true (the stand-in of an off floor says ok: false)
+    try:
+        import urllib.request
+        return json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=3).read()).get("ok") is True
+    except Exception: return False
+def node():
+    import shutil
+    for c in [shutil.which("node") or "", "/opt/homebrew/bin/node", "/usr/local/bin/node", *sorted(glob.glob(f"{HOME}/.nvm/versions/node/*/bin/node"), reverse=True)]:
+        if c and os.path.exists(c): return c
+    return "node"
+STANDIN = f"{HOME}/.omniloy-office/team-office/floor-off.mjs"
+def stand_in(port):  # an off floor still answers: it sends people to the building view of a running floor
+    if listener(port): return
+    env = {k: v for k, v in os.environ.items() if k not in ("TEAM_DIR", "OFFICE_TOKEN")}; env["PORT"] = port
+    env["OFFICE_FLOORS"] = json.dumps([[int(p), n] for p, (n, _) in FLOORS.items()])  # where the stand-in sends people
+    os.makedirs(f"{HOME}/.omniloy-team/logs", exist_ok=True)
+    log = open(f"{HOME}/.omniloy-team/logs/floor-off-{port}.log", "ab")
+    subprocess.Popen([node(), STANDIN], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    for _ in range(20):
+        time.sleep(0.2)
+        if listener(port): return
+def stop_listener(port):
+    pid = listener(port)
+    if pid:
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(40):
+            time.sleep(0.25)
+            if not listener(port): break
+def terminals():
+    try: return [x for x in json.loads(sh(HC, "ls", "--json").stdout)["terminals"] if "/" not in x.get("address", "")]
+    except Exception: return None
+def people_names(team):
+    names = set()
+    try: names |= {p["herdrName"] for p in json.load(open(f"{team}/team.json"))["personas"]}
+    except Exception: pass
+    try: names |= {x["herdrName"] for x in json.load(open(f"{team}/temps.json"))}
+    except Exception: pass
+    return names
+def on_floor(port, T):
+    team, names = team_of(port), people_names(team_of(port))
+    return [x for x in T if x.get("state") == "live" and x.get("name") and x["name"] not in NEVER
+            and (x["name"] in names or os.path.realpath(x.get("cwd") or "") == os.path.realpath(team))], names
+def session_of(pid):
+    for f in glob.glob(f"{HOME}/.claude*/sessions/{pid}.json"):
+        try: return json.load(open(f)).get("sessionId")
+        except Exception: pass
+    return None
+
+def status():
+    off, T = load(), terminals() or []
+    rows = []
+    for port, (name, _) in FLOORS.items():
+        live, names = on_floor(port, T)
+        rows.append({"port": int(port), "name": name, "off": port in off, "server": real(port),
+                     "people": sum(1 for x in live if x["name"] in names or "team.persona" in (x.get("labels") or {})), "since": (off.get(port) or {}).get("at")})
+    return rows
+
+def turn_off(port):
+    off = load()
+    if not any(real(p) for p in FLOORS if p != port):
+        sys.exit("This is the last floor still running: turn another floor on first (floors are turned on from a running one).")
+    T = terminals()
+    if T is None: sys.exit("Herdr does not answer (is the Herdr app open?): nothing was changed")
+    live, names = on_floor(port, T)
+    parked = []
+    for x in live:
+        try: x = {**x, **json.loads(sh(HC, "get", x["address"], "--json").stdout)}  # hc ls leaves out argv, labels and the process
+        except Exception: pass
+        fg = x.get("foreground") or {}
+        parked.append({"name": x["name"], "person": x["name"] in names or "team.persona" in (x.get("labels") or {}), "argv": x.get("argv") or [], "cwd": x.get("cwd"),
+                       "labels": {k: v for k, v in (x.get("labels") or {}).items() if k != "herdr.seen"},
+                       "session": session_of(fg.get("pid") or x.get("pid"))})
+    prev = (off.get(port) or {}).get("parked", [])  # turned off twice: keep who was parked the first time
+    keep = [p for p in prev if p["name"] not in {q["name"] for q in parked}]
+    off[port] = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "dir": FLOORS[port][1], "parked": keep + parked}  # dir: office-up leaves its people alone
+    save(off)  # first, so nothing revives them while they stop
+    for p in parked:
+        r = sh(HC, "kill", p["name"])
+        print(f'{p["name"]}: stopped' + ("" if r.returncode == 0 else f' (hc: {r.stderr.strip()[:120]})') + (f' (conversation {p["session"][:8]} kept)' if p["session"] else ""))
+    stop_listener(port)
+    stand_in(port)
+    print(f"{FLOORS[port][0]} ({port}): off. {sum(p['person'] for p in parked)} people and {sum(not p['person'] for p in parked)} other terminals stopped.")
+
+def turn_on(port):
+    off = load(); rec = off.get(port) or {"parked": []}
+    if listener(port) and not real(port): stop_listener(port)  # the stand-in gives the port back
+    r = sh("/usr/bin/python3", f"{BIN}/office-restart", port); print(r.stdout.strip() or r.stderr.strip())
+    if not real(port): stand_in(port); sys.exit(f"{FLOORS[port][0]} ({port}): the server did not start; the floor stays marked off")
+    off.pop(port, None); save(off)
+    T = {x["name"]: x for x in (terminals() or []) if x.get("name") and x.get("state") == "live"}
+    tabs = {}
+    try: tabs = {p["herdrName"]: p.get("tabName") for p in json.load(open(f"{team_of(port)}/team.json"))["personas"]}
+    except Exception: pass
+    skipped, team_people = [], [n for n in tabs if n not in T]
+    if team_people:  # everyone on the team: resumed in their newest conversation, in their Herdr space and tab
+        r = sh("/usr/bin/python3", f"{BIN}/office-up", "--team", team_of(port), "--revive", ",".join(team_people), "--note", NOTE)
+        print(r.stdout.strip() or r.stderr.strip())
+    for p in rec["parked"]:
+        n = p["name"]
+        if n in tabs: continue
+        if not p["person"] or not p["argv"]: skipped.append(n); continue
+        if n in T: print(f"{n}: already running"); continue
+        argv = list(p["argv"])
+        if p["session"] and argv:
+            if "--resume" in argv:  # drop an earlier --resume <id> <message>
+                i = argv.index("--resume"); argv = argv[:i] + argv[i + 2:]
+                argv = argv[:-1] if len(argv) > i else argv
+            elif " " in argv[-1]: argv = argv[:-1]  # the shift kickoff prompt
+            argv += ["--resume", p["session"], NOTE]
+        labels = sum([["--label", f"{k}={v}"] for k, v in p["labels"].items()], [])
+        r = sh(HC, "rm", n)  # the finished terminal still holds the name
+        r = sh(HC, "run", "--bg", "--keep", "--no-parent", "--name", n, "--cwd", p["cwd"] or team_of(port), *labels, "--", *argv)
+        print(f"{n}: " + ("resumed" if p["session"] else "started again") if r.returncode == 0 else f"{n}: FAILED {r.stderr.strip()[:200]}")
+        if r.returncode == 0 and tabs.get(n) and p["labels"].get("herdr.tab"):
+            time.sleep(1); sh(f"{BIN}/herdr-app", "do", "tab.rename", json.dumps({"id": p["labels"]["herdr.tab"], "name": tabs[n]}))
+    if skipped: print("Not started again (runs and scripts): " + ", ".join(skipped))
+    print(f"{FLOORS[port][0]} ({port}): on.")
+
+a = sys.argv[1:]
+cmd = a[0] if a else ""
+if cmd == "status":
+    rows = status()
+    if "--json" in a: print(json.dumps(rows))
+    else:
+        for r in rows: print(f'{r["name"]} ({r["port"]}): {"OFF since " + r["since"] if r["off"] else "on"}, server {"up" if r["server"] else "down"}, {r["people"]} people running')
+elif cmd == "stand-ins":  # after a reboot (office-up): every off floor gets its stand-in back
+    for p in load():
+        if p in FLOORS and not listener(p): stand_in(p); print(f"{FLOORS[p][0]} ({p}): stand-in started")
+elif cmd in ("off", "on") and len(a) > 1 and a[1] in FLOORS:
+    lock = open(STATE + ".lock", "w")
+    import fcntl; fcntl.flock(lock, fcntl.LOCK_EX)
+    (turn_off if cmd == "off" else turn_on)(a[1])
+else: print(__doc__); sys.exit(2)

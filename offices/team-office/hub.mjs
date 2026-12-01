@@ -8,11 +8,11 @@
 //               subscription is kept in ~/.omniloy-team/push/subs.json, and a new item is sent once (whichever
 //               office sees it first claims it). The text is encrypted for the phone; Apple/Google only relay it.
 import fs from 'node:fs/promises';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, openSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createPeers } from './peers.mjs';
 import { draftsRoute } from './drafts-api.mjs';
@@ -28,6 +28,7 @@ const DEFAULT_OFFICES = [
 // An optional floor (Miscelaneous) is listed only where its team folder exists, so no menu leads to a dead port.
 const PRESENT = (() => { const l = DEFAULT_OFFICES.filter((o) => existsSync(path.join(HOME, o.dir, 'team.json'))); return l.length ? l : DEFAULT_OFFICES.slice(0, 1); })();
 export const OFFICES = (() => { try { const l = JSON.parse(readFileSync(path.join(SHARED, 'floors.json'), 'utf8')); return Array.isArray(l) && l.length ? l : PRESENT; } catch { return PRESENT; } })();
+const readFileSafe = (f) => { try { return Date.now() - JSON.parse(readFileSync(f, 'utf8')).ts < 30_000; } catch { return false; } }; // another floor is alive: it wrote its report lately
 const readJson = async (f, dflt) => { try { return JSON.parse(await fs.readFile(f, 'utf8')); } catch { return dflt; } };
 const writeJson = async (f, v) => { await fs.mkdir(path.dirname(f), { recursive: true, mode: 0o700 }); const t = `${f}.${process.pid}.tmp`; await fs.writeFile(t, JSON.stringify(v), { mode: 0o600 }); await fs.rename(t, f); };
 const clip = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
@@ -172,7 +173,8 @@ function menuOf(screen) {
   const lines = String(screen || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split('\n').map((l) => l.replace(/\s+$/, ''));
   const opt = /^\s*(❯\s*)?(\d)\.\s+(\S.*)$/, rule = /^\s*[─╌━-]{20,}/;
   let last = -1; for (let i = lines.length - 1; i >= 0; i--) if (opt.test(lines[i])) { last = i; break; }
-  if (last < 0 || lines.slice(last + 1).filter((l) => l.trim() && !rule.test(l)).length > 3) return null;
+  if (last < 0) return navMenuOf(lines, rule);
+  if (lines.slice(last + 1).filter((l) => l.trim() && !rule.test(l)).length > 3) return null;
   const options = []; let i = last, cursor = false, tail = '';
   for (; i >= 0 && lines[i].trim(); i--) {
     if (options.length && options[0].n === 1) break; // above the first option: the question itself
@@ -187,6 +189,28 @@ function menuOf(screen) {
   const head = lines.slice(top + 1, i).filter((l) => l.trim()), title = head.length && !rule.test(head[0]) ? head[0].trim().slice(0, 120) : '';
   const d = head.findIndex((l) => rule.test(l)), detail = d >= 0 && head[d + 1] && !rule.test(head[d + 1]) ? head[d + 1].trim().slice(0, 300) : '';
   return { title, detail, question, options, sig: crypto.createHash('sha1').update(JSON.stringify([title, detail, question, options])).digest('hex').slice(0, 12) };
+}
+// The same, for a menu without numbers (Claude Code's "trust this folder" question): "› No, exit" with the cursor,
+// the other options under it at the same column, and at most a hint line ("Enter to confirm · Esc to cancel") below.
+// Its options are picked with the arrow keys and Enter, so the menu says where the cursor is (`nav`).
+function navMenuOf(lines, rule) {
+  const cur = /^(\s*)[❯›]\s+(\S.*)$/;
+  let c = -1; for (let i = lines.length - 1; i >= 0; i--) if (cur.test(lines[i])) { c = i; break; }
+  if (c < 0) return null;
+  const col = (() => { const m = cur.exec(lines[c]); return lines[c].length - m[2].length; })();
+  const isOpt = (l) => !!l.trim() && !rule.test(l) && (cur.test(l) || (l.length - l.trimStart().length === col));
+  let top = c, bot = c;
+  while (top > 0 && isOpt(lines[top - 1])) top--;
+  while (bot < lines.length - 1 && isOpt(lines[bot + 1])) bot++;
+  if (lines.slice(bot + 1).filter((l) => l.trim() && !rule.test(l)).length > 3) return null; // not the last thing on the screen
+  if (rule.test(lines[top - 1] || '') || rule.test(lines[bot + 1] || '')) return null; // between two rules: their own input box, not a menu
+  const options = lines.slice(top, bot + 1).map((l, k) => ({ n: k + 1, text: (cur.exec(l) ? cur.exec(l)[2] : l.trim()).slice(0, 200) }));
+  if (options.length < 2 || options.length > 9) return null;
+  let i = top - 1; while (i >= 0 && !lines[i].trim()) i--;
+  const above = []; for (let j = i; j >= 0 && j > i - 25 && !rule.test(lines[j]); j--) above.unshift(lines[j]);
+  const q = above.findIndex((l) => l.includes('?')), question = (q >= 0 ? above.slice(q, q + 2).map((l) => l.trim()).join(' ') : (lines[i] || '').trim()).slice(0, 200);
+  const nonEmpty = above.filter((l) => l.trim()).map((l) => l.trim()), title = (nonEmpty[0] || '').slice(0, 120), detail = nonEmpty[0] && /:$/.test(nonEmpty[0]) && nonEmpty[1] ? nonEmpty[1].slice(0, 300) : '';
+  return { title, detail, question, options, nav: c - top + 1, sig: crypto.createHash('sha1').update(JSON.stringify([title, detail, question, options, c - top])).digest('hex').slice(0, 12) };
 }
 const promptOf = async (name) => menuOf(await hcOut(['read', name, '--lines', '45']));
 async function chatLog(name, pos, known, worker) {
@@ -347,14 +371,27 @@ export function createHub({ port, stuck, agents }) {
     if (p === '/api/buildings' || p === '/api/visits' || p.startsWith('/api/peers/')) return peers.route(req, res, p);
     if (p === '/api/attention') {
       const items = await attention();
-      const offices = [];
+      const offices = [], off = await readJson(path.join(SHARED, 'floors-off.json'), {});
       for (const o of OFFICES) { // how many people each floor has and how many are working, as each office last reported it
         const d = await readJson(path.join(PUSH, `local-${o.port}.json`), null), fresh = d && Date.now() - d.ts < 30_000 && d.people != null;
         let people = fresh ? d.people : null;
         if (people == null) { const t = await readJson(path.join(HOME, o.dir, 'team.json'), null), tm = await readJson(path.join(HOME, o.dir, 'temps.json'), []); people = t ? (t.personas || []).length + (Array.isArray(tm) ? tm.length : 0) : 0; }
-        offices.push({ name: o.name, port: o.port, count: items.filter((x) => x.port === o.port).length, people, working: fresh ? d.working : null });
+        offices.push({ name: o.name, port: o.port, count: items.filter((x) => x.port === o.port).length, people, working: fresh ? d.working : null, off: !!off[o.port], since: off[o.port] ? off[o.port].at : null });
       }
       json(res, 200, { here: port, items, offices });
+      return true;
+    }
+    if (p === '/api/floors/power') { // turn a whole floor off (its people and its server stop, conversations kept) or on again: `office-floor` does the work
+      const b = await readBody(req).catch(() => ({}));
+      const fl = OFFICES.find((o) => String(o.port) === String(b.port));
+      if (req.method !== 'POST' || !fl || typeof b.on !== 'boolean') { json(res, 400, { error: 'port and on are needed' }); return true; }
+      if (!b.on && !OFFICES.some((o) => o.port !== fl.port && readFileSafe(path.join(PUSH, `local-${o.port}.json`)))) { json(res, 409, { error: 'This is the last floor running: turn another one on first.' }); return true; }
+      const logs = path.join(SHARED, 'logs'); mkdirSync(logs, { recursive: true });
+      const fd = openSync(path.join(logs, 'office-floor.log'), 'a');
+      // detached: turning off the floor that serves this page stops this server, and the command must outlive it
+      const ch = spawn(path.join(HOME, '.local', 'bin', 'office-floor'), [b.on ? 'on' : 'off', String(fl.port)], { detached: true, stdio: ['ignore', fd, fd], env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !['PORT', 'TEAM_DIR', 'OFFICE_TOKEN'].includes(k))) }); // not this floor's settings
+      ch.unref();
+      json(res, 200, { ok: true, port: fl.port, on: b.on });
       return true;
     }
     if (p === '/api/people' || p.startsWith('/api/people/')) { // who is on every team and what they are told: `team-person` does the work
@@ -444,7 +481,8 @@ export function createHub({ port, stuck, agents }) {
       else if (p === '/api/chat/prompt') { // the owner picked one of the options the terminal is showing: press that number, if the same menu is still up
         const m = await promptOf(me.herdrName), n = Number(body.n);
         if (!m || m.sig !== String(body.sig || '') || !m.options.some((o) => o.n === n)) json(res, 409, { error: 'that question is no longer on their screen' });
-        else { const ok = await hcDo(['keys', me.herdrName, String(n)]); json(res, ok ? 200 : 502, ok ? { ok: true } : { error: 'could not press the key' }); }
+        else { const keys = m.nav ? [...Array(Math.abs(n - m.nav)).fill(n > m.nav ? 'down' : 'up'), 'enter'] : [String(n)]; // no numbers: walk the cursor there and confirm
+          const ok = await hcDo(['keys', me.herdrName, ...keys]); json(res, ok ? 200 : 502, ok ? { ok: true } : { error: 'could not press the key' }); }
       }
       else json(res, 404, { error: 'not found' });
       return true;

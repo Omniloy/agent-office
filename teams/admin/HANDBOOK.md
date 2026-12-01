@@ -58,6 +58,12 @@ shared files to the other app, restart if it was `server.mjs` or `hub.mjs`, then
 token so open phones keep working. `office-restart status` shows which floors answer. Never kill by port with a bare
 `lsof -iTCP:<port>`: Tailscale also listens on those ports and it must not be killed.
 
+**Turn a floor off or on.** `office-floor off <port>` stops everyone on it (conversations are written down first) and
+its server; a stand-in (`~/.omniloy-office/team-office/floor-off.mjs`) sends visitors to a running floor.
+`office-floor on <port>` brings the server and every person back in their own conversation. The ⏻ on each floor's
+label in the building view does the same (`POST /api/floors/power`). `office-floor status` lists them; the state is
+`~/.omniloy-team/floors-off.json`, and `office-up` and `office-restart all` leave those floors off.
+
 **Add, edit or remove a person.** Use `team-person` (it keeps history and a log). Removing someone is the job of that
 floor's lead: tell the lead, or use `ask-remove`; do not delete people yourself unless __OWNER__ says so explicitly.
 Start a new person with the team's launcher: `omniloy-<team> start <herdrName>`.
@@ -70,7 +76,8 @@ Start a new person with the team's launcher: `omniloy-<team> start <herdrName>`.
    `team-office` app with `TEAM_DIR=<team folder> PORT=<port>`.
 4. Register the floor everywhere it is listed: `OFFICES` in `hub.mjs`; `FLOORS` in `public/js/floors.js`;
    `OFFICES` in `public/js/phone.js`; `PORTS` in `public/js/attention.js`; `TEAMS` in `~/.local/bin/team-person`;
-   `FLOORS` in `~/.local/bin/office-restart`. Copy the shared files to both apps. Also add the team folder to the
+   `FLOORS` in `~/.local/bin/office-restart`; `DIRS` in `~/.local/bin/office-up` and `DEFAULT` in `~/.local/bin/office-floor`
+   (`office-floor` also follows `~/.omniloy-team/floors.json` when there is one, like `hub.mjs`). Copy the shared files to both apps. Also add the team folder to the
    `DIRS` lists in `team-card`, `team-temp`, `team-watch`, `team-ask`, `team-artifact` and the Herdr mods in `~/.config/herdr-app/mods/team-*`:
    the extra-teams loop in `team-board/main.js`, the people list in `team-drafts/main.js`, `people()` in
    `~/.local/bin/team-draft`, and the `keyRe` folder list in `team-office/server.mjs` (a local board's prefix is read

@@ -247,7 +247,8 @@ def check():
     cl, cx = which("claude"), which("codex")
     line(bool(cl or cx), "an agent CLI", ", ".join(x for x in (cl and "claude", cx and "codex") if x) or "install Claude Code or Codex")
     for name in ("team-office", "biz-office", "artifacts"): line(os.path.exists(f"{APPS}/{name}/server.mjs") and os.path.isdir(f"{APPS}/{name}/node_modules"), f"app {name}")
-    for t in ("team-ask", "team-card", "team-person", "team-peer", "omniloy-team", "office-restart", "office-up", "team-artifact", "team-memory", "team-names"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
+    line(os.path.exists(f"{APPS}/team-office/floor-off.mjs"), "stand-in for floors turned off (office-floor)")
+    for t in ("team-ask", "team-card", "team-person", "team-peer", "omniloy-team", "office-restart", "office-up", "office-floor", "team-artifact", "team-memory", "team-names"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
     for kind, d in TEAMS.items(): line(os.path.exists(f"{d}/team.json"), f"team folder {d}")
     for kind, d in OPTIONAL.items():
         if os.path.exists(f"{d}/team.json"):
@@ -255,7 +256,7 @@ def check():
             for s in ("mx-statechart/scripts/statechart", "mx-show-me-your-work/scripts/log.sh", "mx-mode/scripts/watch-pr/watch-pr", "mx-mode/scripts/worktree-audit.sh"):
                 f = f"{d}/.claude/skills/{s}"
                 if os.path.exists(f): line(os.access(f, os.X_OK), f"executable {s}", "" if os.access(f, os.X_OK) else f"chmod +x {f} (or rerun setup/install.py)")
-            for t in ("team-board", "team-evidence", "team-verify", "team-lanes", "team-routine"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
+            for t in ("team-board", "team-evidence", "team-verify", "team-lanes", "team-routine", "smells"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
             opt(os.path.exists(f"{LA}/com.omniloy.team-routine.plist"), "Miscelaneous routines scheduled (only after the owner's go)")
             opt(os.access(f"{BIN}/bombadil", os.X_OK), "Bombadil (V3 evidence)", "setup/verify-tools.sh")
             opt(bool(glob.glob(f"{HOME}/.local/share/tla/tla2tools-*.jar")), "TLA+ tools (V4 evidence)", "setup/verify-tools.sh")
@@ -266,10 +267,15 @@ def check():
     def up(port, path="/health"):
         try: return urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=4).status == 200
         except Exception: return False
-    line(up(4317), "Dev floor answers on 4317", "" if up(4317) else "office-restart all")
-    line(up(4318), "Business floor answers on 4318")
+    try: off = json.load(open(f"{TEAMS['dev']}/floors-off.json"))  # floors turned off on purpose (office-floor off) are not a fault
+    except Exception: off = {}
+    for port, name in (("4317", "Dev"), ("4318", "Business")):
+        if port in off: opt(False, f"{name} floor is turned off on purpose", f"office-floor on {port}")
+        else: line(up(int(port)), f"{name} floor answers on {port}", "" if up(int(port)) else "office-restart all")
     line(up(4340, "/"), "artifacts server answers on 4340")
-    if os.path.exists(f"{OPTIONAL['misc']}/team.json"): opt(up(4322), "Miscelaneous floor answers on 4322", "" if up(4322) else "office-restart 4322")
+    if os.path.exists(f"{OPTIONAL['misc']}/team.json"):
+        if "4322" in off: opt(False, "Miscelaneous floor is turned off on purpose", "office-floor on 4322")
+        else: opt(up(4322), "Miscelaneous floor answers on 4322", "" if up(4322) else "office-restart 4322")
     opt(up(4330, "/health") or up(4330, "/"), "voice transcriber on 4330 (optional)")
     opt(bool(tailscale()), "Tailscale (optional, for the phone)", tailscale())
     opt(os.path.exists(f"{LA}/com.omniloy.mail-round.plist"), "email rounds scheduled (optional)")
