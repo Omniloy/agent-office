@@ -1,6 +1,17 @@
 #!/bin/sh
-# The gardener's smells lever (mx-gardener): runs the office copy, so there is one source.
-# It lives in the Miscelaneous floor's skills, so it works only where that floor is installed.
-S="$HOME/.omniloy-misc/.claude/skills/mx-gardener/scripts/smells/smells.mjs"
-[ -f "$S" ] || { echo "smells: the Miscelaneous floor is not installed here ($S is missing)" >&2; exit 2; }
-exec node "$S" "$@"
+# The gardener's smells lever (mx-gardener): runs the copy of mstack installed in a team folder, so there is one source.
+# Which team: TEAM_DIR, else the .omniloy-* folder you are in, else the first floor that has mstack installed.
+S=mx-gardener/scripts/smells/smells.mjs
+if [ -z "$TEAM_DIR" ]; then
+  d=$PWD
+  while [ -n "$d" ] && [ "$d" != / ]; do
+    case "${d##*/}" in .omniloy-*) [ -f "$d/team.json" ] && { TEAM_DIR=$d; break; } ;; esac
+    d=${d%/*}
+  done
+fi
+if [ -z "$TEAM_DIR" ]; then
+  for d in "$HOME/.omniloy-misc" "$HOME"/.omniloy-*; do [ -f "$d/.claude/skills/$S" ] && { TEAM_DIR=$d; break; }; done
+fi
+[ -n "$TEAM_DIR" ] && [ -f "$TEAM_DIR/.claude/skills/$S" ] || { echo "smells: mstack is not installed in a team folder here (no .claude/skills/$S in ${TEAM_DIR:-any ~/.omniloy-* folder}); run setup/install.py" >&2; exit 2; }
+export TEAM_DIR
+exec node "$TEAM_DIR/.claude/skills/$S" "$@"

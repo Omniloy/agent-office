@@ -20,18 +20,38 @@ checks), and the cheap probes the floor's routines run before they nudge anyone.
   team-verify rechecks [--json]                      PROBE: Validation cards whose PR is merged and that have no main-recheck run yet
 
 Probes print {"items": [...]} with --json and exit 0 (an empty list means no work); a nonzero exit is a probe failure.
-Registry: <team>/verify/registry.json. The team is TEAM_DIR, else ~/.omniloy-misc.
+Registry: <team>/verify/registry.json. The team is TEAM_DIR, else the team folder it runs in, else ~/.omniloy-misc.
+Cards: the floor's local board (team-board), or Jira (team-jira) where the floor's cards live there.
 Example: team-verify features-for Omniloy/agent-office main..MSC-4-hold-guard --json"""
 import sys, os, json, re, subprocess, glob, argparse, datetime, fnmatch, fcntl, shutil
 
 HOME = os.path.expanduser("~")
-TD = os.environ.get("TEAM_DIR") or f"{HOME}/.omniloy-misc"
+def team_dir():
+    """TEAM_DIR; else the team folder this runs in: the nearest folder up from here, or from the agent's own process
+    (Herdr starts each person in their team folder), named .omniloy-* with a team.json; else the Miscelaneous floor's."""
+    if os.environ.get("TEAM_DIR"): return os.environ["TEAM_DIR"]
+    def up(d):
+        while d and d != "/":
+            if os.path.basename(d).startswith(".omniloy-") and os.path.exists(f"{d}/team.json"): return d
+            d = os.path.dirname(d)
+    found, pid = up(os.getcwd()), os.getppid()
+    for _ in range(12):
+        if found or pid <= 1: break
+        try:
+            o = subprocess.run(["/usr/sbin/lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=3).stdout
+            found = up(next((l[1:] for l in o.splitlines() if l.startswith("n")), ""))
+            pid = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=3).stdout.strip() or 0)
+        except Exception: break
+    return found or f"{HOME}/.omniloy-misc"
+TD = team_dir()
 def team():
     try: return json.load(open(f"{TD}/team.json"))
     except Exception: return {}
 T = team(); VER = T.get("verification") or {}
 REG = os.path.join(TD, VER.get("registry", "verify/registry.json"))
-PREFIX = (T.get("localBoard") or {}).get("prefix", "MSC")
+JIRA = not T.get("localBoard") and bool((T.get("jira") or {}).get("site"))   # the floor's cards live in Jira
+PREFIX = (T.get("localBoard") or {}).get("prefix") or next((p.get("jiraProject") for p in T.get("projects", []) if p.get("jiraProject")), None) or "MSC"
+KIT_OWNER = VER.get("kitOwner", "lorena")   # who holds a repo's kit card (the floor's Verification person)
 def die(m, c=1): print(m, file=sys.stderr); sys.exit(c)
 def now(): return datetime.datetime.now().isoformat(timespec="seconds")
 class Reg:
@@ -56,7 +76,7 @@ def run(cmd, cwd=None, timeout=600, env=None):
     try: r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env={**os.environ, "TEAM_DIR": TD, **(env or {})}); return r.returncode, r.stdout, r.stderr
     except FileNotFoundError: return 127, "", f"{cmd[0]} not found"
     except subprocess.TimeoutExpired: return 124, "", "timeout"
-def board(*a): return run(["team-board", *a], timeout=60)
+def board(*a): return run(["team-jira" if JIRA else "team-board", *a], timeout=60)
 def checkout_for(repo, given=None):
     c = given or (reg()["repos"].get(repo) or {}).get("checkout") or f"{TD}/work/{repo.split('/')[-1]}"
     return os.path.expanduser(c)
@@ -208,7 +228,7 @@ def c_probe_used(a):
                             f"Build the verification kit for {a.repo} with mx-create-verification-skill: control CLI, verify skill, Feature Map, proof, cold-start test, interrogate, team-verify add, one PR.", f"repo-{name}")
             if c: die(f"could not create the kit card: {s.strip()}")
             kc = o.strip().split()[-1]
-            run(["team-card", "take", kc, "--as", "lorena", f"Verification kit for {a.repo}"], timeout=30)
+            run(["team-card", "take", kc, "--as", KIT_OWNER, f"Verification kit for {a.repo}"], timeout=30)
         with Reg(True) as d: d["repos"][a.repo]["kitCard"] = kc
     print(json.dumps({"repo": a.repo, "probeCards": n, "kitCard": kc, "threshold": int(VER.get("kitAfterProbeCards", 3))}))
 def card_info(key):

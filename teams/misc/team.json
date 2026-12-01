@@ -38,7 +38,8 @@
       "java": "/usr/bin/java",
       "playwright": "~/node_modules/playwright"
     },
-    "secondVendor": "codex"
+    "secondVendor": "codex",
+    "kitOwner": "lorena"
   },
   "reports": {
     "intake": [

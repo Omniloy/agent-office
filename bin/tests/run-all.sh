@@ -17,6 +17,7 @@ step "verify-kit template" node --test "$S/mx-create-verification-skill/template
 step "T1 every relative link in the skills resolves" python3 bin/tests/skill-links.test.py
 step "kit templates name no office tool or path" bash -c '! grep -rnE "mstack|mx-|omniloy-|__TEAM_|MSC-|team-evidence" '"$S"'/mx-create-verification-skill/templates'
 step "install.py: mstack on every floor (Dev and Business included), scripts executable, Dev board follows Jira, runtime fallback" python3 bin/tests/install-misc.test.py
+step "team-jira: the evidence gate on Jira moves; team-evidence uses team-jira on a Jira floor" python3 bin/tests/team-jira-gate.test.py
 step "T10b team-office on a floor with a local board and no jira" bash bin/tests/team-office-misc.test.sh
 step "office-floor: status, stand-ins, refusals (fake HOME, free ports)" bash bin/tests/office-floor.test.sh
 if [ "${MSTACK_LIVE_CODEX:-}" = 1 ]; then

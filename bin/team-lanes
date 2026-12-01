@@ -16,12 +16,29 @@ path (the same formula the kit control CLIs use). Agent checkouts never live in 
 Limits (team.json "verification"): N defaults to 1 and may go up to maxLanes (4) alone; above that it needs --force-n
 and never passes laneCap (8) lanes alive at once. Refused when free disk is under diskAlarmGiB (20).
 Port = 41000 + crc32(path) mod 2000. Profile = work/lanes/.profiles/<KEY>-<i>.
-Exit codes: 0 ok, 1 usage or refused, 2 git or clone failed. The team is TEAM_DIR, else ~/.omniloy-misc.
+Exit codes: 0 ok, 1 usage or refused, 2 git or clone failed. The team is TEAM_DIR, else the team folder it runs in, else ~/.omniloy-misc.
 Example: team-lanes create --repo Omniloy/agent-office --base main --slug MSC-4-verify --role verify -n 2 --json"""
 import sys, os, json, re, subprocess, argparse, zlib, fcntl, shutil, datetime
 
 HOME = os.path.expanduser("~")
-TD = os.path.realpath(os.environ.get("TEAM_DIR") or f"{HOME}/.omniloy-misc")
+def team_dir():
+    """TEAM_DIR; else the team folder this runs in: the nearest folder up from here, or from the agent's own process
+    (Herdr starts each person in their team folder), named .omniloy-* with a team.json; else the Miscelaneous floor's."""
+    if os.environ.get("TEAM_DIR"): return os.environ["TEAM_DIR"]
+    def up(d):
+        while d and d != "/":
+            if os.path.basename(d).startswith(".omniloy-") and os.path.exists(f"{d}/team.json"): return d
+            d = os.path.dirname(d)
+    found, pid = up(os.getcwd()), os.getppid()
+    for _ in range(12):
+        if found or pid <= 1: break
+        try:
+            o = subprocess.run(["/usr/sbin/lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=3).stdout
+            found = up(next((l[1:] for l in o.splitlines() if l.startswith("n")), ""))
+            pid = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=3).stdout.strip() or 0)
+        except Exception: break
+    return found or f"{HOME}/.omniloy-misc"
+TD = os.path.realpath(team_dir())
 def team():
     try: return json.load(open(f"{TD}/team.json"))
     except Exception: return {}

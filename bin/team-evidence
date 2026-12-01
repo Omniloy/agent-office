@@ -16,22 +16,44 @@ result you will cite runs through `team-evidence run`, which records what ran, w
   team-evidence check KEY [--json]             the gate rules; exit 0, or 2 with each missing item and the command that fixes it
   team-evidence comment KEY                    the verdict comment, ready for `team-board comment KEY "..."`
   team-evidence page KEY --from <herdrName> [--dry-run]   build page/index.html and publish it on :4340 (team-artifact)
-  team-evidence attach KEY [--dry-run]         team-board attach: manifest.json, verdict.md, mp4s (zips over 20 MB are linked)
+  team-evidence attach KEY [--dry-run]         team-board (or team-jira) attach: manifest.json, verdict.md, mp4s (zips over 20 MB are linked)
   team-evidence rerun KEY --ref main [--cwd DIR] [--dry-run]   replay the recorded treatment commands as kind main-recheck
   team-evidence prune --older 14d [--dry-run]  delete raw traces and webm of cards in a done status; keep manifests, verdicts, attached files
   team-evidence df                             free disk; exit 3 below verification.diskAlarmGiB
   team-evidence show KEY [--json]              the manifest
 
 Folder: <team>/evidence/<KEY>/{claim.md, manifest.json, runs/<rid>/{argv.json, stdout.txt, stderr.txt, out/}, verdict.md, decisions.tsv, page/}.
-The team is TEAM_DIR, else ~/.omniloy-misc. Exit codes: 0 ok, 1 usage, 2 check failed, 3 disk alarm, 70 recording failed.
+The team is TEAM_DIR, else the team folder it runs in (from the shell or the agent), else ~/.omniloy-misc.
+Cards: the floor's local board (team-board), or Jira (team-jira) where the floor's cards live there. Exit codes: 0 ok, 1 usage, 2 check failed, 3 disk alarm, 70 recording failed.
 Example: team-evidence run MSC-12 --kind treatment --claim 1 --tier V1 --cwd ~/.omniloy-misc/work/lanes/MSC-12-1 -- node control-office.mjs assert text '#count' 4 --json"""
 import sys, os, json, re, subprocess, shutil, time, datetime, fcntl, glob, argparse, urllib.request, html
 
 HOME = os.path.expanduser("~")
-TD = os.environ.get("TEAM_DIR") or f"{HOME}/.omniloy-misc"
+def team_dir():
+    """TEAM_DIR; else the team folder this runs in: the nearest folder up from here, or from the agent's own process
+    (Herdr starts each person in their team folder), named .omniloy-* with a team.json; else the Miscelaneous floor's."""
+    if os.environ.get("TEAM_DIR"): return os.environ["TEAM_DIR"]
+    def up(d):
+        while d and d != "/":
+            if os.path.basename(d).startswith(".omniloy-") and os.path.exists(f"{d}/team.json"): return d
+            d = os.path.dirname(d)
+    found, pid = up(os.getcwd()), os.getppid()
+    for _ in range(12):
+        if found or pid <= 1: break
+        try:
+            o = subprocess.run(["/usr/sbin/lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=3).stdout
+            found = up(next((l[1:] for l in o.splitlines() if l.startswith("n")), ""))
+            pid = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=3).stdout.strip() or 0)
+        except Exception: break
+    return found or f"{HOME}/.omniloy-misc"
+TD = team_dir()
 def team():
     try: return json.load(open(f"{TD}/team.json"))
     except Exception: return {}
+def board_tool():
+    """The floor's cards: its local board (team-board), or Jira (team-jira, same commands and output) on a floor with no
+    local board whose Jira is set up."""
+    t = team(); return "team-jira" if not t.get("localBoard") and (t.get("jira") or {}).get("site") else "team-board"
 VER = team().get("verification") or {}
 EVD = os.path.join(TD, VER.get("evidenceDir", "evidence"))
 KINDS = ("baseline", "treatment", "self-check", "repro", "mutation", "conformance", "main-recheck")
@@ -212,8 +234,8 @@ def c_verdict(a):
         mm = dict(m)
     open(f"{card_dir(a.key)}/verdict.md", "w").write(comment_text(mm) + "\n")
     tiers = sorted({f"tier-v{t[1]}" for c in mm["claims"] for t in c["tier"].split("+")})
-    if tiers and not a.no_label and shutil.which("team-board"):
-        r = subprocess.run(["team-board", "label", a.key, *[f"+{t}" for t in tiers]], capture_output=True, text=True, env={**os.environ, "TEAM_DIR": TD})
+    if tiers and not a.no_label and shutil.which(board_tool()):
+        r = subprocess.run([board_tool(), "label", a.key, *[f"+{t}" for t in tiers]], capture_output=True, text=True, env={**os.environ, "TEAM_DIR": TD})
         if r.returncode: print(f"note: could not label the card ({r.stderr.strip()[:120]}); labels wanted: {' '.join(tiers)}", file=sys.stderr)
     print(f"{v.replace('_', ' ')} recorded for {a.key}")
 def c_approve(a):
@@ -382,8 +404,8 @@ def c_attach(a):
         for f in files: print("would attach", f)
         for f in links: print("over 20 MB, linked from the page only:", f)
         return
-    r = subprocess.run(["team-board", "attach", a.key, *files], capture_output=True, text=True, env={**os.environ, "TEAM_DIR": TD})
-    if r.returncode: die(f"team-board attach failed: {r.stderr.strip()}", 70)
+    r = subprocess.run([board_tool(), "attach", a.key, *files], capture_output=True, text=True, env={**os.environ, "TEAM_DIR": TD})
+    if r.returncode: die(f"{board_tool()} attach failed: {r.stderr.strip()}", 70)
     with Manifest(a.key, write=True) as mm: mm["attached"] = sorted(set(mm.get("attached", []) + [os.path.relpath(f, d) for f in files]))
     print(r.stdout.strip())
 def c_rerun(a):
@@ -413,7 +435,7 @@ def c_df(a):
     sys.exit(0 if g >= alarm else 3)
 def card_status(key):
     try:
-        r = subprocess.run(["team-board", "get", key], capture_output=True, text=True, timeout=20, env={**os.environ, "TEAM_DIR": TD})
+        r = subprocess.run([board_tool(), "get", key], capture_output=True, text=True, timeout=20, env={**os.environ, "TEAM_DIR": TD})
         m = re.search(r"^Status: (.+?)  Labels", r.stdout, re.M); return m.group(1) if m else None
     except Exception: return None
 def c_prune(a):
