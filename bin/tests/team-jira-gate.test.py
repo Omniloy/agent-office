@@ -97,4 +97,15 @@ class T(unittest.TestCase):
         self.assertFalse(os.path.exists(f"{H}/.omniloy-misc"))
         r = subprocess.run([sys.executable, f"{ROOT}/bin/team-lanes", "list", "--json"], capture_output=True, text=True, env=env, cwd=TD)
         self.assertEqual(r.returncode, 0, r.stderr); self.assertTrue(os.path.exists(f"{TD}/work/lanes"))
+    def test_linked_cards_share_the_evidence(self):
+        env = {**os.environ, "HOME": H, "TEAM_DIR": TD, "PATH": f"{FAKE}:{os.environ['PATH']}"}
+        ev = [sys.executable, f"{ROOT}/bin/team-evidence"]
+        subprocess.run(ev + ["init", "DEV-20", "--repo", "o/r", "--author", "daniel"], capture_output=True, text=True, env=env)
+        r = subprocess.run(ev + ["link", "DEV-20", "DEV-21"], capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertTrue(os.path.islink(f"{TD}/evidence/DEV-21"))
+        r = subprocess.run(ev + ["check", "DEV-21", "--json"], capture_output=True, text=True, env=env)
+        self.assertEqual(json.loads(r.stdout)["key"], "DEV-21"); self.assertIn(r.returncode, (0, 2))
+        self.assertEqual(json.loads(subprocess.run(ev + ["show", "DEV-21", "--json"], capture_output=True, text=True, env=env).stdout)["key"], "DEV-20")
+        subprocess.run(ev + ["init", "DEV-22", "--repo", "o/r", "--author", "daniel"], capture_output=True, text=True, env=env)
+        self.assertNotEqual(subprocess.run(ev + ["link", "DEV-20", "DEV-22"], capture_output=True, text=True, env=env).returncode, 0)
 if __name__ == "__main__": unittest.main()

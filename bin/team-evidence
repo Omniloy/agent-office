@@ -21,6 +21,9 @@ result you will cite runs through `team-evidence run`, which records what ran, w
   team-evidence prune --older 14d [--dry-run]  delete raw traces and webm of cards in a done status; keep manifests, verdicts, attached files
   team-evidence df                             free disk; exit 3 below verification.diskAlarmGiB
   team-evidence show KEY [--json]              the manifest
+  team-evidence link KEY OTHERKEY              OTHERKEY shares KEY's evidence (one piece of work, several cards: on Jira the
+                                               product card and the verification task of the dev card): its folder becomes a
+                                               link to KEY's, so the gate on either card reads the same evidence
 
 Folder: <team>/evidence/<KEY>/{claim.md, manifest.json, runs/<rid>/{argv.json, stdout.txt, stderr.txt, out/}, verdict.md, decisions.tsv, page/}.
 The team is TEAM_DIR, else the team folder it runs in (from the shell or the agent), else ~/.omniloy-misc.
@@ -438,11 +441,18 @@ def card_status(key):
         r = subprocess.run([board_tool(), "get", key], capture_output=True, text=True, timeout=20, env={**os.environ, "TEAM_DIR": TD})
         m = re.search(r"^Status: (.+?)  Labels", r.stdout, re.M); return m.group(1) if m else None
     except Exception: return None
+def c_link(a):
+    load(a.key); other = a.other.upper(); src, dst = card_dir(a.key), card_dir(other)
+    if os.path.lexists(dst):
+        if os.path.islink(dst) and os.path.realpath(dst) == os.path.realpath(src): print(f"{other} already shares the evidence of {a.key}"); return
+        die(f"{other} already has its own evidence folder ({dst}); link the other way, or keep them apart")
+    os.symlink(a.key, dst); print(f"{other} shares the evidence of {a.key}: {dst} -> {a.key}")
 def c_prune(a):
     m_ = re.fullmatch(r"(\d+)d", a.older or "")
     if not m_: die("--older takes days, like 14d")
     cutoff = time.time() - int(m_.group(1)) * 86400; freed = 0; n = 0
     for d in sorted(glob.glob(f"{EVD}/*/manifest.json")):
+        if os.path.islink(os.path.dirname(d)): continue   # a linked card: its evidence is pruned under the card it links to
         key = os.path.basename(os.path.dirname(d))
         st = card_status(key)
         if st not in DONE: continue
@@ -475,10 +485,11 @@ def main():
     p = sp.add_parser("rerun"); p.add_argument("key"); p.add_argument("--ref", required=True); p.add_argument("--cwd"); p.add_argument("--dry-run", action="store_true")
     p = sp.add_parser("prune"); p.add_argument("--older", required=True); p.add_argument("--dry-run", action="store_true")
     p = sp.add_parser("df"); p.add_argument("--json", action="store_true")
+    p = sp.add_parser("link"); p.add_argument("key"); p.add_argument("other")
     a = ap.parse_args(argv)
     if hasattr(a, "key"): a.key = a.key.upper()
     a.cmd = cmd_tail
     {"init": c_init, "claims": c_claims, "run": c_run, "add": c_add, "skip": c_skip, "verdict": c_verdict, "approve": c_approve, "check": c_check,
-     "comment": c_comment, "show": c_show, "page": c_page, "attach": c_attach, "rerun": c_rerun, "prune": c_prune, "df": c_df}[a.c](a)
+     "comment": c_comment, "show": c_show, "page": c_page, "attach": c_attach, "rerun": c_rerun, "prune": c_prune, "df": c_df, "link": c_link}[a.c](a)
 
 if __name__ == "__main__": main()
