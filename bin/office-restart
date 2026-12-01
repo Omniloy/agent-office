@@ -4,12 +4,15 @@ phones keep working. A floor that is not running is started. Tokens stay in memo
 Only the office's own listener on 127.0.0.1 is touched: Tailscale listens on the same ports and must not be killed."""
 import sys, os, re, subprocess, time, urllib.request, signal
 H = os.path.expanduser
-FLOORS = {'4317': ('Dev', H('~/.omniloy-office/team-office'), ''), '4318': ('Business', H('~/.omniloy-office/biz-office'), H('~/.omniloy-biz'))}
+FLOORS = {'4317': ('Dev', H('~/.omniloy-office/team-office'), ''), '4318': ('Business', H('~/.omniloy-office/biz-office'), H('~/.omniloy-biz')),
+          '4322': ('Miscelaneous', H('~/.omniloy-office/team-office'), H('~/.omniloy-misc'))}
+# an optional floor counts only where its team folder exists (Miscelaneous is `floors: []` by default)
+FLOORS = {p: v for p, v in FLOORS.items() if not v[2] or os.path.exists(os.path.join(v[2], 'team.json'))}
 def get(port, path): return urllib.request.urlopen(f'http://127.0.0.1:{port}{path}', timeout=5).read().decode()
 def up(port):
     try: return '"ok":true' in get(port, '/health')
     except Exception: return False
-def listener(port): return subprocess.run(['lsof', '-nP', f'-iTCP@127.0.0.1:{port}', '-sTCP:LISTEN', '-Fp'], capture_output=True, text=True).stdout.split('\n')[0].lstrip('p')
+def listener(port): return subprocess.run(['/usr/sbin/lsof', '-nP', f'-iTCP@127.0.0.1:{port}', '-sTCP:LISTEN', '-Fp'], capture_output=True, text=True).stdout.split('\n')[0].lstrip('p')
 def node():
     import glob, shutil
     for c in [shutil.which('node') or '', '/opt/homebrew/bin/node', '/usr/local/bin/node', *sorted(glob.glob(H('~/.nvm/versions/node/*/bin/node')), reverse=True)]:

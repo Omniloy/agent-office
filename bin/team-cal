@@ -3,13 +3,14 @@
 the sign-in the Google Workspace connector already holds on this Mac. Used by `team-draft`.
 Read-only (anyone on the team may use these):
   team-cal get <eventId>                 -> JSON {exists, id, title, start, end, allDay, tz, organizer, location, meet, link,
-                                            description, myResponse, attendees: [{email, name, response, self, organizer}]}
+                                            description, myResponse, attendees: [{email, name, response, self, organizer, optional}]}
   team-cal busy <start> <end> [--tz Europe/Madrid] [--skip <eventId>]
                                          -> JSON {events: [{id, title, start, end, allDay, myResponse}]} what is already in the
                                             calendar in that window (declined events left out)
 The owner's click only (the Drafts panel calls these through `team-draft send --by-owner`; agents never do):
-  team-cal create <json file> --by-owner      {title, start, end, tz, guests: [emails], location, description, meet}
+  team-cal create <json file> --by-owner      {title, start, end, tz, guests: [emails], optional: [emails], location, description, meet}
                                                 creates the event and Google emails the invitations -> JSON {id, link, meet}
+                                                (optional guests are invited as "optional" in Google Calendar)
   team-cal rsvp <eventId> accepted|declined|tentative --by-owner
                                                 answers an invitation; the organiser is told -> JSON {id, response}
 Times are local, "YYYY-MM-DDTHH:MM" (or "YYYY-MM-DD" for a whole day; the end day is included)."""
@@ -86,7 +87,7 @@ if cmd == "get":
         "allDay": bool((e.get("start") or {}).get("date")), "tz": tz, "organizer": org.get("displayName") or org.get("email", ""), "organizerEmail": org.get("email", ""),
         "location": e.get("location", ""), "meet": meet_of(e), "link": e.get("htmlLink", ""), "description": re.sub(r"<[^>]+>", "", e.get("description", ""))[:4000], "myResponse": mine(e),
         "recurring": bool(e.get("recurringEventId") or e.get("recurrence")),
-        "attendees": [{"email": x.get("email", ""), "name": x.get("displayName", ""), "response": x.get("responseStatus", ""), "self": bool(x.get("self")), "organizer": bool(x.get("organizer"))}
+        "attendees": [{"email": x.get("email", ""), "name": x.get("displayName", ""), "response": x.get("responseStatus", ""), "self": bool(x.get("self")), "organizer": bool(x.get("organizer")), "optional": bool(x.get("optional"))}
                       for x in e.get("attendees", []) if not x.get("resource")][:60]}, ensure_ascii=False))
 elif cmd == "busy":
     q = urllib.parse.urlencode({"timeMin": instant(rest[0], tz), "timeMax": instant(rest[1], tz, True), "singleEvents": "true", "orderBy": "startTime", "maxResults": "25"})
@@ -105,13 +106,14 @@ elif cmd == "create":
     if ("date" in s) != ("date" in e): sys.exit("start and end must both be days or both be times")
     if "dateTime" in s and e["dateTime"] <= s["dateTime"]: sys.exit("the event ends before it starts")
     guests = [g for g in dict.fromkeys(str(g).strip().lower() for g in x.get("guests") or []) if g]
-    bad = [g for g in guests if not re.match(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$", g)]
+    optional = [g for g in dict.fromkeys(str(g).strip().lower() for g in x.get("optional") or []) if g and g not in guests]
+    bad = [g for g in guests + optional if not re.match(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$", g)]
     if bad: sys.exit("not an email address: " + ", ".join(bad))
-    body = {"summary": x["title"].strip(), "start": s, "end": e, "attendees": [{"email": g} for g in guests]}
+    body = {"summary": x["title"].strip(), "start": s, "end": e, "attendees": [{"email": g} for g in guests] + [{"email": g, "optional": True} for g in optional]}
     if x.get("location"): body["location"] = x["location"]
     if x.get("description"): body["description"] = x["description"]
     if x.get("meet"): body["conferenceData"] = {"createRequest": {"requestId": uuid.uuid4().hex, "conferenceSolutionKey": {"type": "hangoutsMeet"}}}
-    r = call("POST", "/events?" + urllib.parse.urlencode({"sendUpdates": "all" if guests else "none", "conferenceDataVersion": "1"}), body)
+    r = call("POST", "/events?" + urllib.parse.urlencode({"sendUpdates": "all" if guests or optional else "none", "conferenceDataVersion": "1"}), body)
     print(json.dumps({"id": r["id"], "link": r.get("htmlLink", ""), "meet": meet_of(r)}))
 elif cmd == "rsvp":
     if "by-owner" not in o: sys.exit("only __OWNER__ answers invitations, from the Drafts panel. Register it with `team-draft add --channel calendar --kind rsvp`.")

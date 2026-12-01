@@ -9,14 +9,14 @@ Agents (register EVERY message you propose in __OWNER__'s name, right after you 
         whatsapp: [--phone +34600111222] [--chat "name of the WhatsApp chat"]
   calendar (an event to create, or an answer to an invitation; --to is not needed):
         team-draft add --from <you> --channel calendar --title "Call with X" --start 2026-11-18T11:00 [--end 2026-11-18T11:30]
-              [--guests "a@x.com, b@y.com"] [--meet] [--location ".."] [--body "description for the guests"] [--tz Europe/Madrid]
+              [--guests "a@x.com, b@y.com"] [--optional "c@z.com"] [--meet] [--location ".."] [--body "description for the guests"] [--tz Europe/Madrid]
               [--thread <gmail thread it comes from>] [--client <id>] --why "..."        (a whole day: --start 2026-11-18)
         team-draft add --from <you> --channel calendar --kind rsvp --event-id <calendar event id> --response accepted|declined|tentative
               [--thread <gmail thread>] --why "..."
   team-draft ls [--from <you>] [--all]          open drafts (--all: sent and discarded too)
   team-draft show <id>                          full text, __OWNER__'s edits, his questions
   team-draft set <id> key=value ...             fix a field: to, cc, subject, client, why, thread, draftId, phone, chat
-                                                (calendar: title, start, end, guests, location, meet=yes|no, response, tz)
+                                                (calendar: title, start, end, guests, optional, location, meet=yes|no, response, tz)
   team-draft body <id> --body-file FILE         you rewrote the text yourself
   team-draft synced <id> [--draft-id <new id>]  the external draft (Gmail/WhatsApp box) now matches the text here
   team-draft note <id> --from <you> "text"      answer __OWNER__'s question about a draft, or tell him something about it
@@ -26,7 +26,7 @@ __OWNER__ (the Drafts panel calls these; agents never do):
   team-draft edit <id> --body-file FILE [--subject ".."]    his version; a Gmail draft is updated directly through the Gmail API
   team-draft send <id> --by-owner                         sends the Gmail draft as it reads here, marks it sent, tells the author
                                                             (calendar: creates the event and invites the guests, or answers the invitation)
-  team-draft edit <id> --event-file FILE                    his version of a calendar draft (JSON: title, start, end, guests, location, meet, description, response)
+  team-draft edit <id> --event-file FILE                    his version of a calendar draft (JSON: title, start, end, guests, optional, location, meet, description, response)
   team-draft event <id>                                     for the panel: what else is in his calendar at that time, and the invitation as it is now
   team-draft sync                                           marks drafts he already sent (or deleted) in Gmail
   team-draft ask <id> "question"                            goes to the author's terminal; the answer comes back with `note`
@@ -57,12 +57,12 @@ def tidy(x):
     x["end"] = clock(x["end"], "end")
     if len(x["start"]) != len(x["end"]): sys.exit("start and end must both be days or both be times")
     if x["end"] < x["start"] or (len(x["start"]) > 10 and x["end"] == x["start"]): sys.exit("the event ends before it starts")
-    x["guests"] = emails(x.get("guests")); x["meet"] = bool(x.get("meet")); x["subject"] = x["title"] = str(x.get("title") or "").strip()
+    x["guests"] = emails(x.get("guests")); x["optional"] = [g for g in emails(x.get("optional")) if g not in x["guests"]]; x["meet"] = bool(x.get("meet")); x["subject"] = x["title"] = str(x.get("title") or "").strip()
     if not x["title"]: sys.exit("the event needs a title")
     if x.get("kind") == "rsvp":
         if x.get("response") not in RESP: sys.exit("--response must be accepted, declined or tentative")
         x["to"] = x.get("organizer") or "the organiser"
-    else: x["to"] = ", ".join(x["guests"]) or "your calendar only, nobody is invited"
+    else: x["to"] = ", ".join(x["guests"] + [g + " (optional)" for g in x["optional"]]) or "your calendar only, nobody is invited"
     return x
 def now(): return datetime.datetime.now().isoformat(timespec="seconds")
 def load():
@@ -83,7 +83,7 @@ def team():
     except Exception: return {}
 def people():
     out = {}
-    for f in (D + "/team.json", os.path.expanduser("~/.omniloy-team/team.json")):
+    for f in (D + "/team.json", os.path.expanduser("~/.omniloy-team/team.json"), os.path.expanduser("~/.omniloy-misc/team.json")):
         try:
             for p in json.load(open(f)).get("personas", []): out[p["herdrName"]] = p
         except Exception: pass
@@ -103,7 +103,7 @@ def link(x):
         if x.get("eventLink"): return x["eventLink"]
         day = lambda v, plus=0: (datetime.date.fromisoformat(v[:10]) + datetime.timedelta(days=plus)).strftime("%Y%m%d")
         dates = f'{day(x["start"])}/{day(x["end"], 1)}' if len(x["start"]) == 10 else f'{x["start"].replace("-", "").replace(":", "")}00/{x["end"].replace("-", "").replace(":", "")}00'
-        q = {"action": "TEMPLATE", "text": x["title"], "dates": dates, "ctz": x.get("tz") or "", "details": x.get("body") or "", "location": x.get("location") or "", "add": ",".join(x.get("guests") or [])}
+        q = {"action": "TEMPLATE", "text": x["title"], "dates": dates, "ctz": x.get("tz") or "", "details": x.get("body") or "", "location": x.get("location") or "", "add": ",".join((x.get("guests") or []) + (x.get("optional") or []))}
         return "https://calendar.google.com/calendar/render?" + urllib.parse.urlencode({k: v for k, v in q.items() if v})
     if x["channel"] == "whatsapp":
         digits = re.sub(r"\D", "", x.get("phone") or "")
@@ -162,12 +162,13 @@ if cmd == "add":
             if not e.get("exists"): sys.exit("that event is not in his calendar (cancelled, or the id is wrong)")
             if e.get("myResponse") in ("", "organizer"): sys.exit("he is the organiser or is not on the guest list, so there is nothing to answer")
             x.update({"eventId": e["id"], "eventLink": e.get("link", ""), "title": e["title"], "start": e["start"], "end": e["end"], "location": e.get("location", ""), "meet": bool(e.get("meet")),
-                      "organizer": e.get("organizer", ""), "guests": [g["email"] for g in e.get("attendees", []) if not g.get("self")], "response": S("response")})
+                      "organizer": e.get("organizer", ""), "guests": [g["email"] for g in e.get("attendees", []) if not g.get("self") and not g.get("optional")],
+                      "optional": [g["email"] for g in e.get("attendees", []) if not g.get("self") and g.get("optional")], "response": S("response")})
         else:
-            x.update({"title": S("title") or S("subject"), "start": S("start"), "end": S("end"), "guests": S("guests") or S("to"), "location": S("location"), "meet": "meet" in o})
+            x.update({"title": S("title") or S("subject"), "start": S("start"), "end": S("end"), "guests": S("guests") or S("to"), "optional": S("optional"), "location": S("location"), "meet": "meet" in o})
             if not x["start"]: sys.exit("--start is required, like 2026-11-18T11:00")
         tidy(x); d["next"] += 1; d["drafts"].append(x); save(d)
-        print(f'draft #{x["id"]} registered; __OWNER__ sees it in the Drafts popup and ' + ("answers the invitation" if x["kind"] == "rsvp" else "creates the event" + (f' (Google then invites {len(x["guests"])} guest(s))' if x["guests"] else "")) + " with one click"); sys.exit()
+        print(f'draft #{x["id"]} registered; __OWNER__ sees it in the Drafts popup and ' + ("answers the invitation" if x["kind"] == "rsvp" else "creates the event" + (f' (Google then invites {len(x["guests"]) + len(x["optional"])} guest(s))' if x["guests"] or x["optional"] else "")) + " with one click"); sys.exit()
     x = {"id": d["next"], "from": o["from"], "channel": o["channel"], "to": o["to"], "cc": o.get("cc") or "", "subject": o.get("subject") or "",
          "body": body_of(o), "client": o.get("client") or "", "why": o.get("why") or "", "thread": o.get("thread") or "", "draftId": o.get("draft-id") or "",
          "phone": o.get("phone") or "", "chat": o.get("chat") or "", "status": "open", "synced": True, "edited": False, "talk": [], "created": now(), "updated": now()}
@@ -186,7 +187,7 @@ elif cmd == "set":
     x = get(d, rest[0])
     for kv in rest[1:]:
         k, v = kv.split("=", 1)
-        if x["channel"] == "calendar" and k in ("title", "start", "end", "guests", "location", "meet", "response", "tz"): x[k] = (v.lower() in ("yes", "true", "1")) if k == "meet" else v; continue
+        if x["channel"] == "calendar" and k in ("title", "start", "end", "guests", "optional", "location", "meet", "response", "tz"): x[k] = (v.lower() in ("yes", "true", "1")) if k == "meet" else v; continue
         if k not in ("to", "cc", "subject", "client", "why", "thread", "draftId", "phone", "chat"): sys.exit(f"unknown field {k}")
         x[k] = v
     if x["channel"] == "calendar": tidy(x)
@@ -209,7 +210,7 @@ elif cmd in ("sent", "discard"):
 elif cmd == "edit" and get(d, rest[0])["channel"] == "calendar":
     x = get(d, rest[0]); e = json.load(open(os.path.expanduser(o["event-file"]), encoding="utf-8"))
     if x["status"] != "open": sys.exit(f'draft #{x["id"]} is already {x["status"]}')
-    keys = ("response",) if x.get("kind") == "rsvp" else ("title", "start", "end", "guests", "location", "meet")
+    keys = ("response",) if x.get("kind") == "rsvp" else ("title", "start", "end", "guests", "optional", "location", "meet")
     for k in keys:
         if k in e: x[k] = e[k]
     if x.get("kind") != "rsvp" and "description" in e: x["body"] = str(e["description"]).strip()
@@ -238,13 +239,14 @@ elif cmd == "send":
             if not ok: sys.exit(f"Calendar did not take the answer: {out}")
             said = f'__OWNER__ answered the invitation "{x["title"]}" ({x["start"].replace("T", " ")}): {x["response"]}. The organiser has been told by Google.'
         else:
-            f = tmpfile(json.dumps({"title": x["title"], "start": x["start"], "end": x["end"], "tz": x.get("tz"), "guests": x["guests"], "location": x.get("location"), "description": x.get("body"), "meet": x.get("meet")}))
+            f = tmpfile(json.dumps({"title": x["title"], "start": x["start"], "end": x["end"], "tz": x.get("tz"), "guests": x["guests"], "optional": x.get("optional") or [], "location": x.get("location"), "description": x.get("body"), "meet": x.get("meet")}))
             ok, out = cal("create", f, "--by-owner"); os.unlink(f)
             if not ok or not isinstance(out, dict): sys.exit(f"Calendar did not create it: {out}")
             x["eventId"], x["eventLink"], x["meetLink"] = out.get("id", ""), out.get("link", ""), out.get("meet", "")
-            said = (f'__OWNER__ created the event "{x["title"]}" ({x["start"].replace("T", " ")}) from draft #{x["id"]}' + (f' and Google sent the invitation to {len(x["guests"])} guest(s)' if x["guests"] else ", with no guests")
+            said = (f'__OWNER__ created the event "{x["title"]}" ({x["start"].replace("T", " ")}) from draft #{x["id"]}' + (f' and Google sent the invitation to {len(x["guests"]) + len(x.get("optional") or [])} guest(s)' if x["guests"] or x.get("optional") else ", with no guests")
                     + f'. Read it with `team-draft show {x["id"]}` if a reply needs the link' + (" (meetLink is the video call)" if x["meetLink"] else "") + ". Do not create it again.")
-        x["status"] = "sent"; x["sentAt"] = now(); x["sentFrom"] = "app"; x["updated"] = now(); save(d); nudge(x["from"], said); print("sent"); sys.exit()
+        x["status"] = "sent"; x["sentAt"] = now(); x["sentFrom"] = "app"; x["updated"] = now(); save(d); nudge(x["from"], said)
+        print(json.dumps({"sent": True, "eventLink": x.get("eventLink", ""), "meetLink": x.get("meetLink", "")})); sys.exit()
     if x["channel"] != "gmail" or not x.get("draftId"): sys.exit("only Gmail drafts linked to a real Gmail draft can be sent from here; open the app for this one")
     if not x.get("synced", True):
         ok, out = push(x)

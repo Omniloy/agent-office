@@ -99,7 +99,7 @@ export async function draftsRoute(req, res, p) {
       let args;
       if (p.endsWith('/edit') && body.event && typeof body.event === 'object') { // a calendar draft: the fields of the event
         const e = {}; for (const k of ['title', 'start', 'end', 'location', 'description', 'response']) if (typeof body.event[k] === 'string') e[k] = body.event[k].slice(0, k === 'description' ? 8000 : 300);
-        if (typeof body.event.guests === 'string') e.guests = body.event.guests.slice(0, 4000);
+        for (const k of ['guests', 'optional']) if (typeof body.event[k] === 'string') e[k] = body.event[k].slice(0, 4000);
         if (typeof body.event.meet === 'boolean') e.meet = body.event.meet;
         const tmp = path.join(os.tmpdir(), `biz-event-${id}-${Date.now()}.json`);
         await fs.writeFile(tmp, JSON.stringify(e)); cache.delete('ev' + id);
@@ -122,7 +122,8 @@ export async function draftsRoute(req, res, p) {
       }
       const r = await run(TEAM_DRAFT, args, { timeout: 90000 });
       cache.delete('fl' + id);
-      json(res, r.ok ? 200 : 502, r.ok ? { ok: true } : { error: clip(oneLine(r.stderr || r.stdout), 240) }); return true;
+      let made = null; if (r.ok && p.endsWith('/send')) try { const o = JSON.parse(r.stdout); made = { eventLink: String(o.eventLink || ''), meetLink: String(o.meetLink || '') }; } catch { /* a Gmail send prints no links */ }
+      json(res, r.ok ? 200 : 502, r.ok ? { ok: true, ...(made ? { made } : {}) } : { error: clip(oneLine(r.stderr || r.stdout), 240) }); return true;
     }
     json(res, 404, { error: 'not found' }); return true;
   } catch (e) { json(res, 500, { error: e.message }); return true; }
