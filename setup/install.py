@@ -188,6 +188,10 @@ class Run:
         n = self.tree(f"{MSTACK}/skills", f"{d}/.claude/skills", backup=True, tokens=tok)
         n += self.tree(f"{MSTACK}/subagents", f"{d}/.claude/agents", backup=True, tokens=tok)
         self.say(f"{d}: mstack skills and helpers, {n} file(s) written to .claude/")
+        self.work_dirs(d)
+    def work_dirs(self, d):
+        """The folders a floor works in (handovers, reports), and for a floor that writes code (a `verification` block in
+        its team.json) the ones the levers write to. office-new-floor calls this for a floor built without mstack."""
         if self.dry: return
         try: code = bool(json.load(open(f"{d}/team.json")).get("verification"))
         except Exception: code = False
