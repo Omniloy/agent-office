@@ -1,6 +1,7 @@
 // Page logic: live state from the local server, roster, detail panel, messaging.
 import { createWorld } from './world.js';
 import { openWatchdog } from './watchdog.js';
+import { openQueue } from './queue.js';
 import { THEMES, themeById, isTheme, DEFAULT_THEME } from './themes/index.js';
 
 const TOKEN = window.__TOKEN__;
@@ -966,3 +967,11 @@ addEventListener('keydown', (e) => {
   else if (e.key === 't' || e.key === 'T') select('@trace');
   else if (/^[1-9]$/.test(e.key)) { const a = state.agents[Number(e.key) - 1]; if (a) select(a.slug); }
 });
+
+// a queue's machine in the room (or its label) was clicked: its details, following the live state
+addEventListener('office-queue', (e) => openQueue({
+  id: e.detail,
+  getQueue: () => ((state && state.queues) || []).find((q) => q.id === e.detail) || null,
+  person: (who) => { const a = who && agentBy(who); return a ? { name: a.name, color: a.color, slug: a.slug } : null; },
+  onPerson: (slug) => select(slug),
+}));

@@ -8,8 +8,15 @@ user_invocable: true
 
 A queue gives people turns on something that breaks or gives wrong results when two jobs use it at once.
 The office shows each queue as a machine with a line in front of it. Whoever holds the queue stands at the
-machine, and the people waiting stand in line in order. Their desk says "in queue", and the watchdog does not
-nudge them while they wait. Everything runs through one tool, `team-queue` (`team-queue --help`).
+machine (several side by side when it takes more than one at a time), and the people waiting stand in line in
+order. Their desk says "in queue", and the watchdog does not nudge them while they wait. Everything runs through
+one tool, `team-queue` (`team-queue --help`).
+
+The machine's light shows the state: green when it is free, blue while in use, red when a turn is over its
+max-hold, and amber when it is free but paused (its own rules let nobody in yet; the label says why). Clicking the
+machine or its label opens its details: why it exists, who is using it (job, how long), the whole line in order
+with each wait, who it is for, and when it was last used. The panel is read-only; changes go through
+`team-queue`.
 
 ## Make a queue only when it is needed
 
@@ -59,8 +66,16 @@ team-queue adopt metal --layout metal-slot --dir <its state dir> --runner <its s
   --title "Metal slot" --why "..." --floor ~/.omniloy-<floor>
 ```
 
-The layouts it can read are listed in `team-queue --help`. To read a new kind of script, add a reader to `LAYOUTS`
-in `bin/team-queue` with a test in `bin/tests/team-queue.test.py`.
+The layouts it can read:
+- **`metal-slot`**: a state dir with `holder` + `lock/`, `light/<pid>` and `wait/<order>-<pid>`, one line each:
+  `label pid date time ... class`. When the slot is free but its script still lets nobody in, because a game run
+  is measuring, the queue says so (`paused: ...`).
+- **`game-queue`**: a game-runs dir with the lock `.wineprefix-play.lock/info` (`label pid=N since DATE`), the
+  running job in `queue/running/` and the waiting ones in `queue/pending/`, in file-name order. Each job file starts
+  with its owner, script, label and timeout, one per line.
+
+To read a new kind of script, add a reader to `LAYOUTS` (and, if it can be free but closed, a reason to `NOTES`)
+in `bin/team-queue`, with a test in `bin/tests/team-queue.test.py`.
 
 ## Assign and unassign people
 

@@ -117,7 +117,8 @@ def activity(names=None, floor=None, subagent_within=SUBAGENT_WITHIN):
             for w in q["waiting"]:
                 if w.get("who") == n: waits.append((q, w))
         skip = set()
-        for _, w in waits: skip.add(w["pid"]); skip.update(L.descendants(w["pid"], procs))
+        for _, w in waits:   # a game-queue job waits as a file, with no process of its own (pid 0): nothing to leave out
+            if w.get("pid"): skip.add(w["pid"]); skip.update(L.descendants(w["pid"], procs))
         # processes doing work under the terminal (not the browser/MCP helpers, not jobs waiting in a queue)
         work = [k for k in L.descendants(pid, procs) if k in procs and k not in skip and not L.INFRA.search(procs[k][3])] if pid else []
         leaves = [k for k in work if not any(procs[j][0] == k for j in work)] or work

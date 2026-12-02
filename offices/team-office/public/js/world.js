@@ -849,8 +849,8 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
   function queueSpot(st) {
     const q = st.qspot, m = q && machines.get(q.id);
     if (!m) return seatOf(st);
-    const k = Math.min(q.k, 9);
-    return freeSpot(new THREE.Vector3(m.sx + m.lx * k + (q.k > 9 ? (q.k - 9) * 0.25 : 0), 0, m.sz + m.lz * k + (k ? 0.15 : 0)));
+    const k = Math.min(q.k, 9), len = Math.hypot(m.lx, m.lz) || 1, side = q.k === 0 ? (q.h || 0) * 0.95 : 0; // holders side by side, across the line
+    return freeSpot(new THREE.Vector3(m.sx + m.lx * k + (q.k > 9 ? (q.k - 9) * 0.25 : 0) + (m.lz / len) * side, 0, m.sz + m.lz * k + (k ? 0.15 : 0) - (m.lx / len) * side));
   }
   function buildMachine(q, at) {
     const g = new THREE.Group(), body = mat(0x2b3245, { roughness: 0.5 }), trim = mat(0x8b93a7, { roughness: 0.4, metalness: 0.3 });
@@ -860,38 +860,46 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.42), new THREE.MeshBasicMaterial({ color: 0x0b1222, toneMapped: false }));
     g.add(panel);
     g.position.set(at.x, 0, at.z); g.rotation.y = Math.atan2(at.sx - at.x, at.sz - at.z); // it faces its line
+    g.traverse((o) => { if (o.isMesh) { o.userData.slug = `@queue:${q.id}`; pickables.push(o); } }); // a click opens its details
     panel.position.set(0, 1.15, 0.41);
     scene.add(g);
     const el = document.createElement('div'); el.className = 'tag qtag';
     el.innerHTML = '<div class="chip"><i class="dot"></i><b></b><span></span></div>';
+    el.querySelector('.chip').addEventListener('click', () => dispatchEvent(new CustomEvent('office-queue', { detail: q.id })));
+    el.querySelector('.chip').style.cursor = 'pointer';
     const tag = new CSS2DObject(el); tag.center.set(0.5, 1); tag.position.set(0, 2.6, 0); g.add(tag);
     const block = k.block(at.x - 0.6, at.z - 0.6, at.x + 0.6, at.z + 0.6);
-    return { g, tag, el, light, panel, block, ...at };
+    return { id: q.id, g, tag, el, light, panel, block, ...at };
+  }
+  function dropMachine(m) {
+    m.block.set(); scene.remove(m.g); m.el.remove();
+    for (let i = pickables.length - 1; i >= 0; i--) if (pickables[i].userData.slug === `@queue:${m.id}`) pickables.splice(i, 1);
   }
   function setQueues(list) {
     const byName = new Map([...stations.values()].map((s) => [s.agent.herdrName, s]));
     const mine = (list || []).filter((q) => [...q.holders, ...q.waiting].some((x) => byName.has(x.who)) || q.holders.length + q.waiting.length === 0);
     const keep = new Set(mine.map((q) => q.id));
-    for (const [id, m] of machines) if (!keep.has(id)) { scene.remove(m.g); m.el.remove(); m.block.set(); machines.delete(id); }
+    for (const [id, m] of machines) if (!keep.has(id)) { dropMachine(m); machines.delete(id); }
     mine.forEach((q, i) => {
       let m = machines.get(q.id);
       const at = machineAt(i);
       if (!m) { m = buildMachine(q, at); machines.set(q.id, m); }
-      else if (m.x !== at.x || m.z !== at.z) { m.block.set(); scene.remove(m.g); m.el.remove(); m = buildMachine(q, at); machines.set(q.id, m); }
-      const over = q.holders.some((h) => h.over), busy = q.holders.length > 0;
-      m.light.material.color.set(over ? 0xf87171 : busy ? 0x60a5fa : 0x34d399);
+      else if (m.x !== at.x || m.z !== at.z) { dropMachine(m); m = buildMachine(q, at); machines.set(q.id, m); }
+      const over = q.holders.some((h) => h.over), busy = q.holders.length > 0, paused = !busy && q.paused;
+      m.light.material.color.set(over ? 0xf87171 : busy ? 0x60a5fa : paused ? 0xfbbf24 : 0x34d399);
       m.panel.material.color.set(busy ? 0x13305e : 0x0b2218);
       const users = q.holders.map((h) => (byName.get(h.who) ? byName.get(h.who).agent.name.split(' ')[0] : h.who || h.label)).filter(Boolean);
       m.el.querySelector('b').textContent = `⧗ ${q.title}`;
-      m.el.querySelector('span').textContent = `${users.length ? `${[...new Set(users)].join(', ')} using it` : 'free'}${q.waiting.length ? ` · ${q.waiting.length} waiting` : ''}`;
-      m.el.dataset.status = over ? 'blocked' : busy ? 'queued' : 'working';
-      m.el.title = `${q.title}: ${q.why || ''}${q.maxHold ? ` (a turn should take under ${q.maxHold} min)` : ''}`;
+      m.el.querySelector('span').textContent = `${users.length ? `${[...new Set(users)].join(', ')} using it` : paused ? `paused: ${q.paused}` : 'free'}${q.waiting.length ? ` · ${q.waiting.length} waiting` : ''}`;
+      m.el.dataset.status = over || paused ? 'blocked' : busy ? 'queued' : 'working';
+      m.el.title = `${q.title}: ${q.why || ''}${q.maxHold ? ` (a turn should take under ${q.maxHold} min)` : ''}. Click for the whole line.`;
     });
     // where each person stands: the holders at the machine, then everyone waiting, once each, in order
     for (const st of stations.values()) st.qspot = null;
     for (const q of mine) {
       let k = 0; const seen = new Set();
-      for (const h of q.holders) { const st = byName.get(h.who); if (st && !st.qspot) { st.qspot = { id: q.id, k: 0 }; seen.add(h.who); } }
+      let j = 0;
+      for (const h of q.holders) { const st = byName.get(h.who); if (st && !st.qspot) { st.qspot = { id: q.id, k: 0, h: j++ }; seen.add(h.who); } }
       for (const w of q.waiting) { const st = byName.get(w.who); if (st && !seen.has(w.who) && !st.qspot) { seen.add(w.who); st.qspot = { id: q.id, k: ++k }; } }
     }
   }
@@ -1319,7 +1327,9 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     fingers.delete(e.pointerId);
     if (multi || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > (TOUCH ? 14 : 6)) return;
     if (TOUCH && selected && SPOTS[selected] && pick(e) !== selected) { focus(null); return onSelect(null); } // off the board: back to the view from before
-    const slug = pick(e), on = slug === '@board' && selected === '@board' ? boardTarget() : null; // a card opens only once you are at the board: the first tap goes there
+    const slug = pick(e);
+    if (slug && slug.startsWith('@queue:')) { dispatchEvent(new CustomEvent('office-queue', { detail: slug.slice(7) })); return; } // a queue's machine: its details
+    const on = slug === '@board' && selected === '@board' ? boardTarget() : null; // a card opens only once you are at the board: the first tap goes there
     if (on && onBoard) return onBoard(on);
     onSelect(slug);
   });

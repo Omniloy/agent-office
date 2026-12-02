@@ -94,6 +94,24 @@ class Queue(unittest.TestCase):
         self.assertEqual([h["label"] for h in s["holders"]], ["gate-1"]); self.assertEqual([w["label"] for w in s["waiting"]], ["pic-2"])
         self.assertEqual(s["waiting"][0]["class"], "light")
 
+    def test_adopted_game_queue_and_why_a_free_metal_slot_waits(self):
+        G = f"{self.T}/runs"; [os.makedirs(f"{G}/{x}") for x in ("queue/running", "queue/pending", ".wineprefix-play.lock", ".metal-slot/wait", ".metal-slot/light")]
+        game = subprocess.Popen(["sleep", "30"], start_new_session=True); w = subprocess.Popen(["sleep", "30"], start_new_session=True); self.bg += [game, w]
+        open(f"{G}/.wineprefix-play.lock/info", "w").write(f"run-a pid={game.pid} since 2026-12-02 10:00:00\n")
+        open(f"{G}/queue/running/35-run-a.job", "w").write("ana\nrun-harness.sh\nrun-a\n1500\nX=1\n")
+        for n, (who, lab) in enumerate([("bob", "run-b"), ("ana", "run-c")]):
+            open(f"{G}/queue/pending/4{n}-{lab}.job", "w").write(f"{who}\nrun-game.sh\n{lab}\n900\n")
+        open(f"{G}/.metal-slot/wait/2000-{w.pid}", "w").write(f"pic-1 {w.pid} 2026-12-02 10:05:00 v5 heavy\n")
+        self.q("adopt", "game", "--layout", "game-queue", "--dir", G, "--runner", "/bin/true", "--title", "Game", "--why", "one game install")
+        self.q("adopt", "metal", "--layout", "metal-slot", "--dir", f"{G}/.metal-slot", "--runner", "/bin/true", "--title", "Metal", "--why", "one compiler")
+        g = self.status("game")
+        self.assertEqual([(h["who"], h["label"], h["class"]) for h in g["holders"]], [("ana", "run-a", "timed")], "the holder's owner comes from its job file")
+        self.assertEqual([(x["who"], x["label"], x["pos"]) for x in g["waiting"]], [("bob", "run-b", 1), ("ana", "run-c", 2)])
+        m = self.status("metal")
+        self.assertEqual(m["holders"], []); self.assertIn("run-a", m["paused"], "free, but its rules hold the line while a timed game run measures")
+        os.remove(f"{G}/.wineprefix-play.lock/info")
+        self.assertIsNone(self.status("metal")["paused"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -480,9 +480,10 @@ function withDoing(agent) {
   return agent;
 }
 const queuesForPage = () => doing.queues.map((q) => ({
-  id: q.id, title: q.title, why: q.why, slots: q.slots, maxHold: q.maxHold || null,
-  holders: q.holders.map((h) => ({ who: h.who || '', label: h.label, secs: h.secs, over: !!h.over })),
-  waiting: q.waiting.map((w) => ({ who: w.who || '', label: w.label, secs: w.secs, pos: w.pos })),
+  id: q.id, title: q.title, why: q.why, slots: q.slots, maxHold: q.maxHold || null, people: q.people || ['*'], lastUsed: q.lastUsed || null,
+  adopted: (q.layout || 'native') !== 'native', paused: q.paused || '',
+  holders: q.holders.map((h) => ({ who: h.who || '', label: h.label, secs: h.secs, over: !!h.over, kind: h.class || '' })),
+  waiting: q.waiting.map((w) => ({ who: w.who || '', label: w.label, secs: w.secs, pos: w.pos, kind: w.class || '' })),
 }));
 
 function screenLines(text) {
