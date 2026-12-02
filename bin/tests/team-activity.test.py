@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """team-activity's job details: the command as it was typed (out of Claude Code's wrapper shell) and a log's last lines
 as a terminal shows them (colours dropped, \\r progress collapsed, a cut first line left out)."""
-import os, sys, tempfile, unittest, importlib.machinery, importlib.util
+import os, sys, tempfile, unittest, contextlib, io, importlib.machinery, importlib.util
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 l = importlib.machinery.SourceFileLoader("ta", f"{ROOT}/bin/team-activity"); A = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(A)
 
@@ -37,6 +37,32 @@ class Jobs(unittest.TestCase):
         self.assertEqual(mon["game run: errors"]["cmd"], "zsh watch.sh")
         self.assertEqual(mon["game run: errors"]["events"], ["24.8 fps\nEXIT=0"])
         os.unlink(f.name)
+
+
+class Memory(unittest.TestCase):
+    def test_finished_helpers_read_only_what_is_new(self):
+        d = tempfile.mkdtemp(); tr = f"{d}/s.jsonl"
+        open(tr, "w").write('{"a":"<task-id>one</task-id>"}\n{"b":"<task-id>tw')   # the last line is still being written
+        self.assertEqual(A._finished(tr), {"one"})
+        self.assertFalse(any(isinstance(x, bytes) for x in A._NOTICES[tr]), "the transcript itself is never kept")
+        read = A._NOTICES[tr][1]
+        open(tr, "a").write('o</task-id>"}\n')
+        self.assertEqual(A._finished(tr), {"one", "two"}, "a tag finished by the next write is found")
+        self.assertGreater(A._NOTICES[tr][1], read)
+        os.replace(tr, tr + ".x"); open(tr, "w").write('{"c":"<task-id>new</task-id>"}\n')
+        self.assertEqual(A._finished(tr), {"new"}, "a replaced transcript is read again from the start")
+        self.assertIsNone(A._finished(f"{d}/gone.jsonl"))
+
+    def test_the_watcher_keeps_one_copy(self):
+        lw = importlib.machinery.SourceFileLoader("tw", f"{ROOT}/bin/team-watch"); W = importlib.util.module_from_spec(importlib.util.spec_from_loader(lw.name, lw))
+        home, argv = os.environ.get("HOME"), sys.argv; os.environ["HOME"] = tempfile.mkdtemp(); sys.argv = ["team-watch", "--help"]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()): lw.exec_module(W)
+        except SystemExit: pass
+        finally: os.environ["HOME"] = home; sys.argv = argv
+        a, b = W._activity_mod(), W._activity_mod()
+        self.assertIs(a, b, "team-activity is loaded once, not on every check")
+        self.assertIs(A._queues(), A._queues(), "and team-queue once per team-activity")
 
 
 if __name__ == "__main__":
