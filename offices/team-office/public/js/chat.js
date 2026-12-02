@@ -199,6 +199,9 @@ html:not(.phone).chat-person #panel { visibility: hidden; pointer-events: none; 
 #chat .now pre { margin: 0; font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 #chat .now pre.cmd { color: #c4b5fd; max-height: 5.9em; overflow: auto; margin-bottom: 6px; }
 #chat .now pre.lg { background: rgba(0, 0, 0, .35); border-radius: 7px; padding: 7px 9px; color: #d1d5db; max-height: 180px; overflow: auto; }
+#chat .now .tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 5px; }
+#chat .now .tabs button { padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line, rgba(255,255,255,.14)); background: none; color: var(--muted, #9aa4bd); font: 11.5px ui-monospace, Menlo, monospace; cursor: pointer; }
+#chat .now .tabs button.on { background: rgba(255, 255, 255, .1); color: var(--text, #e8eaf2); }
 #chat .now .nolog { font-size: 12px; color: var(--muted, #9aa4bd); }
 #chat .wkbar.on { display: flex; } #chat.sec .wkbar, #chat.art .wkbar, #chat.wkv .wkbar, #chat.wkl .wkbar { display: none; }
 #chat.wkv header .stop { display: none; } /* Stop is for the person, not for one helper */
@@ -423,7 +426,7 @@ body.embed #chat { display: none !important; }`;
   // The typing row only shows while a reply is being written. The rest of the time a person can still be busy: a build
   // or a game run they left running, a turn in a shared queue, helpers. This strip says which, lists each command
   // (what it is for, as written in their conversation), and a tap shows the command and its log as it grows.
-  const nowEl = $('.now', box), nowOpen = new Set();
+  const nowEl = $('.now', box), nowOpen = new Set(), nowTab = new Map(); // which log of each command is showing
   let nowData = null, nowWho = '', nowAt = 0, nowBusy = false, nowList = false, nowErr = 0;
   const dur = (s) => (s < 90 ? `${Math.round(s)}s` : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`);
   const NOWLBL = { thinking: 'Thinking', running: 'Running', queued: 'In line', helpers: 'Helpers working', blocked: 'Waiting for you' };
@@ -436,10 +439,16 @@ body.embed #chat { display: none !important; }`;
     const rows = js.map((j) => {
       const first = String(j.cmd || '').split('\n').find((l) => l.trim()) || '', title = j.what || first;
       const tag = j.holding ? `<span class="tg h">using ${esc(j.holding)}</span> · ` : j.waiting ? `<span class="tg">in line for ${esc(j.waiting)}</span> · ` : '';
-      const lg = j.log, body = !lg ? '<div class="nolog">Its output is not kept where the office can read it.</div>'
-        : !lg.bytes ? '<div class="nolog">Nothing written yet: it prints at the end (or its output goes through a pipe such as | tail).</div>'
-        : `<pre class="lg">${esc(lg.lines.join('\n'))}</pre>`;
-      return `<div class="jr ${nowOpen.has(j.pid) ? 'open' : ''}" data-p="${j.pid}"><button type="button"><i>›</i><span><b>${esc(title)}</b><em>${tag}${j.cpu >= 1 ? `${Math.round(j.cpu)}% CPU` : 'resting'}${j.procs > 1 ? ` · ${j.procs} processes` : ''}</em></span><span class="tm">${dur(j.secs)}</span></button>
+      const logs = (j.logs || (j.log ? [j.log] : [])).filter((l) => l.bytes || l.name === 'output'), full = logs.filter((l) => l.bytes);
+      const pick = full.find((l) => l.name === nowTab.get(j.pid)) || full[0];
+      const tabs = full.length > 1 ? `<div class="tabs">${full.map((l) => `<button type="button" data-t="${esc(l.name)}" class="${l === pick ? 'on' : ''}" title="${esc(l.path || 'what the monitor reported')}">${esc(l.name)}</button>`).join('')}</div>` : '';
+      const body = pick ? `${tabs}<pre class="lg">${esc(pick.lines.join('\n'))}</pre>${pick.path && full.length === 1 && pick.name !== 'output' ? `<div class="nolog">${esc(pick.path.replace(/^\/Users\/[^/]+/, '~'))}</div>` : ''}`
+        : j.kind === 'wait' ? '<div class="nolog">A wait loop: it checks again and again and prints only when what it waits for happens.</div>'
+        : j.kind === 'monitor' ? '<div class="nolog">A monitor: nothing has matched what it watches for yet.</div>'
+        : logs.length ? '<div class="nolog">Nothing written yet. Its output goes through a pipe (such as | tail) or it prints only at the end, and it has no log file open.</div>'
+        : '<div class="nolog">Its output goes straight to their conversation, and it has no log file open.</div>';
+      const kind = j.kind === 'monitor' ? 'monitor · ' : j.kind === 'wait' ? 'waiting · ' : '';
+      return `<div class="jr ${nowOpen.has(j.pid) ? 'open' : ''}" data-p="${j.pid}"><button type="button"><i>›</i><span><b>${esc(title)}</b><em>${kind}${tag}${j.cpu >= 1 ? `${Math.round(j.cpu)}% CPU` : 'resting'}${j.procs > 1 ? ` · ${j.procs} processes` : ''}</em></span><span class="tm">${dur(j.secs)}</span></button>
         <div class="jd"><pre class="cmd">$ ${esc(j.cmd)}</pre>${body}</div></div>`;
     }).join('');
     const html = head + `<div class="jl" ${nowList && n ? '' : 'hidden'}>${rows}</div>`;
@@ -452,6 +461,8 @@ body.embed #chat { display: none !important; }`;
   }
   nowEl.addEventListener('click', (e) => {
     if (e.target.closest('.nh')) { nowList = !nowList; nowEl.dataset.html = ''; paintNow(); nowAt = 0; return; }
+    const tb = e.target.closest('.tabs button');
+    if (tb) { nowTab.set(Number(tb.closest('.jr').dataset.p), tb.dataset.t); nowEl.dataset.html = ''; paintNow(); return; }
     const r = e.target.closest('.jr > button'); if (!r) return;
     const p = Number(r.parentNode.dataset.p); if (nowOpen.has(p)) nowOpen.delete(p); else nowOpen.add(p);
     nowEl.dataset.html = ''; paintNow(); nowAt = 0;
@@ -459,7 +470,7 @@ body.embed #chat { display: none !important; }`;
   });
   async function nowTick() {
     if (!open || !target || wk || !who || document.hidden || nowBusy || nowErr >= 3) { if (who && who !== nowWho) nowErr = 0; paintNow(); return; }
-    if (who !== nowWho) { nowWho = who; nowData = null; nowOpen.clear(); nowList = false; nowAt = 0; nowErr = 0; }
+    if (who !== nowWho) { nowWho = who; nowData = null; nowOpen.clear(); nowTab.clear(); nowList = false; nowAt = 0; nowErr = 0; }
     if (Date.now() - nowAt < (nowList ? 2000 : 4000)) { paintNow(); return; }
     nowBusy = true; nowAt = Date.now();
     try { const d = await api(`/api/jobs?name=${encodeURIComponent(who)}`); if (d && d.name === who) { nowData = d; nowErr = 0; } }

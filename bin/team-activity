@@ -123,44 +123,92 @@ def _tail(path, lines=30, size=16384):
     while rows and not rows[-1].strip(): rows.pop()
     return {"lines": [r[:400] for r in rows[-lines:]], "bytes": n}
 
-def _descriptions(tr, ids):
-    """What each background command was for, from the conversation: the Bash call whose result names its task id."""
-    if not tr or not ids: return {}
+def _conversation(tr, ids):
+    """From the conversation: what each background command was for (the Bash call whose result names its task id), and
+    each monitor's description and the events it delivered so far (the runtime writes them in as notifications)."""
+    if not tr: return {}, {}
     try:
         with open(tr, "rb") as f:
             f.seek(0, 2); n = f.tell(); f.seek(max(0, n - 4_000_000)); text = f.read().decode("utf-8", "replace")
-    except Exception: return {}
-    use, out = {}, {}
+    except Exception: return {}, {}
+    use, desc, mon = {}, {}, {}
+    EV = re.compile(r'<summary>Monitor event: "(.*?)"</summary>\s*<event>(.*?)</event>', re.S)
     for line in text.splitlines():
-        if '"tool_use"' not in line and '"tool_result"' not in line: continue
+        if '"tool_use"' not in line and '"tool_result"' not in line and "Monitor event" not in line: continue
         try: c = (json.loads(line).get("message") or {}).get("content")
         except Exception: continue
-        for b in c if isinstance(c, list) else []:
-            if b.get("type") == "tool_use": use[b.get("id")] = b.get("input") or {}
-            elif b.get("type") == "tool_result":
+        for b in ([{"type": "text", "text": c}] if isinstance(c, str) else c if isinstance(c, list) else []):
+            t = b.get("type")
+            if t == "tool_use":
+                use[b.get("id")] = b.get("input") or {}
+                if b.get("name") == "Monitor": mon.setdefault((b.get("input") or {}).get("description") or "", {"cmd": (b.get("input") or {}).get("command") or "", "events": []})["cmd"] = (b.get("input") or {}).get("command") or ""
+            elif t == "tool_result":
                 r = json.dumps(b.get("content"))
                 for i in ids:
-                    if i not in out and f"ID: {i}" in r: out[i] = (use.get(b.get("tool_use_id")) or {}).get("description") or ""
+                    if i not in desc and f"ID: {i}" in r: desc[i] = (use.get(b.get("tool_use_id")) or {}).get("description") or ""
+            txt = b.get("text") if t == "text" else json.dumps(b.get("content")) if t == "tool_result" else ""
+            for m in EV.finditer(txt or ""):
+                mon.setdefault(m.group(1), {"cmd": "", "events": []})["events"].append(ANSI.sub("", m.group(2).replace("\\n", "\n")))
+    return desc, mon
+
+WAITLOOP = re.compile(r"^\s*(until|while)\b[\s\S]*\bsleep\b")
+
+def _written(pids):
+    """{pid: [files]} each process has open for writing (regular files only; not the system's own)."""
+    import subprocess
+    try: o = subprocess.run(["lsof", "-a", "-p", ",".join(map(str, pids)), "-Fpfatn"], capture_output=True, text=True, timeout=15).stdout
+    except Exception: return {}
+    out, pid, cur = {}, None, {}
+    for l in o.splitlines():
+        c, v = l[:1], l[1:]
+        if c == "p": pid = int(v)
+        elif c == "f": cur = {"fd": v}
+        elif c in "at": cur[c] = v
+        elif c == "n" and cur.get("t") == "REG" and cur.get("a") in ("w", "u") and cur.get("fd", "").isdigit() and not v.startswith(("/dev/", "/private/var/", "/System/", "/Library/")):
+            out.setdefault(pid, []).append(v)
     return out
 
 def jobs_detail(name):
-    """`--jobs NAME`: what that person runs now, each with its log's last lines and what it was for."""
+    """`--jobs NAME`: what that person runs now, each with what it is for and every log of it the office can read: its
+    own output, the files it is writing (a run's stdout.txt, a log it redirects to: what a final `| tail` keeps back
+    until the end), or, for a monitor, the events it delivered."""
     a = activity([name]).get(name) or {}
     js = a.get("jobs") or []
     if js:
-        import subprocess
-        try: o = subprocess.run(["lsof", "-a", "-p", ",".join(str(j["pid"]) for j in js), "-d", "1", "-Fpn"], capture_output=True, text=True, timeout=10).stdout
-        except Exception: o = ""
-        outp, cur = {}, None
-        for l in o.splitlines():
-            if l.startswith("p"): cur = int(l[1:])
-            elif l.startswith("n/") and cur: outp[cur] = l[1:]
+        procs = L.processes()
+        tree = {j["pid"]: [j["pid"]] + [k for k in L.descendants(j["pid"], procs)] for j in js}
+        w = _written([p for ps in tree.values() for p in ps])
         for j in js:
-            f = outp.get(j["pid"])
-            if f and os.path.isfile(f):
-                j["log"] = _tail(f); j["id"] = os.path.basename(f).rsplit(".", 1)[0] if f.endswith(".output") else ""
-        d = _descriptions(a.get("transcript"), [j["id"] for j in js if j.get("id")])
-        for j in js: j["what"] = d.get(j.get("id"), "")
+            own = (w.get(j["pid"]) or [None])[0] if j["pid"] in w else None   # the wrapper's stdout: Claude Code's task output
+            if own and not own.endswith(".output"): own = None
+            j["id"] = os.path.basename(own).rsplit(".", 1)[0] if own else ""
+            files = []
+            for p in tree[j["pid"]]:
+                for f in w.get(p, []):
+                    if f != own and f not in files: files.append(f)
+            logs = []
+            if own:
+                t = _tail(own)
+                if t: logs.append({"name": "output", "path": own, **t})
+            for f in sorted(files, key=lambda f: -(os.path.getmtime(f) if os.path.exists(f) else 0))[:4]:
+                t = _tail(f)
+                if t: logs.append({"name": os.path.basename(f), "path": f, **t})
+            names = [x["name"] for x in logs]
+            for x in logs:   # two stderr.txt of two runs: say which run
+                if names.count(x["name"]) > 1 and x["path"]: x["name"] = "/".join(x["path"].split("/")[-2:])
+            logs.sort(key=lambda x: (not x["bytes"], x["name"] != "output"))   # what has something in it first
+            j["logs"] = logs; j["log"] = logs[0] if logs else None
+            j["kind"] = "wait" if WAITLOOP.search(j["cmd"]) else ""
+        desc, mon = _conversation(a.get("transcript"), [j["id"] for j in js if j.get("id")])
+        for j in js:
+            j["what"] = desc.get(j.get("id"), "")
+            if not j["id"]:   # not a Bash command: a monitor, matched by its command
+                for d, m in mon.items():
+                    if m["cmd"] and (m["cmd"].strip() in j["cmd"] or j["cmd"].strip() in m["cmd"]):
+                        j["what"], j["kind"] = d, "monitor"
+                        lines = [x for e in m["events"][-30:] for x in e.splitlines()][-40:]
+                        j["logs"].insert(0, {"name": "events", "path": "", "lines": lines, "bytes": sum(map(len, lines))}); j["log"] = j["logs"][0]
+                        break
     a.pop("transcript", None)
     return {"name": name, **a}
 
