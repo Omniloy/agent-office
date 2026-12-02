@@ -499,7 +499,7 @@ function remoteOk(req, host) {
 }
 
 // What waits for __OWNER__ in every office, and the phone notifications (hub.mjs).
-const hub = createHub({ port: PORT, stuck: () => state.agents.filter((x) => x.status === 'blocked'), agents: () => state.agents });
+const hub = createHub({ port: PORT, teamDir: TEAM_DIR, stuck: () => state.agents.filter((x) => x.status === 'blocked'), agents: () => state.agents });
 
 const term = createTerm({ teamDir: TEAM_DIR, owner: '__OWNER__' }); // the room's terminal (term.mjs): the owner's page only
 

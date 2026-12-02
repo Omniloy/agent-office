@@ -285,7 +285,7 @@ async function chatLog(name, pos, known, worker) {
 }
 const clipLong = (s) => (s.length > 12000 ? `${s.slice(0, 12000)}\n…` : s);
 
-export function createHub({ port, stuck, agents }) {
+export function createHub({ port, stuck, agents, teamDir }) {
   const officeOf = (p) => OFFICES.find((o) => o.port === p) || OFFICES[0];
 
   // ---------------------------------------------------------------- attention
@@ -408,11 +408,14 @@ export function createHub({ port, stuck, agents }) {
   //                    exact spec (its hash), good for 30 minutes and once
   //   POST create      {spec, confirm}: refused unless confirm came from plan for this very spec; then a job running
   //                    `office-new-floor SPEC --apply --start` (the owner's yes on the preview is the go for that)
-  //   GET  job?id=     a job's state, its output so far, and when it is a suggestion, the spec
+  //   POST props       {purpose, vibe, kind, color, seed, llm}: props for the room (office-new-floor --props), at once,
+  //                    or with llm a job (Claude Code designs them; the library when that does not work). The chosen
+  //                    props go into the spec, so the preview's confirm token covers them too
+  //   GET  job?id=     a job's state, its output so far, and when it is a suggestion or props, the answer
   // Same auth as every route here: the office token, checked by the caller (the owner's own pages; never the guest
   // listener). Jobs live on disk (~/.omniloy-team/new-floor/jobs/<id>/: spec.json, out, rc) and run detached: the
   // build restarts every floor, this one too, and the page keeps asking for the job on whichever floor answers.
-  const NEW_FLOOR = new Set(['questions', 'suggest', 'plan', 'create', 'job']);
+  const NEW_FLOOR = new Set(['questions', 'suggest', 'props', 'plan', 'create', 'job']);
   const NF = path.join(SHARED, 'new-floor', 'jobs'), nfSecret = crypto.randomBytes(32), nfUsed = new Set();
   const builder = () => path.join(HOME, '.local', 'bin', 'office-new-floor');
   const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]` // the same spec always gives the same text, whatever the key order
@@ -461,7 +464,7 @@ export function createHub({ port, stuck, agents }) {
       if (!meta) { json(res, 404, { error: 'no such job (jobs are kept for a day)' }); return true; }
       const out = await fs.readFile(path.join(dir, 'out'), 'utf8').catch(() => ''), rc = await fs.readFile(path.join(dir, 'rc'), 'utf8').catch(() => null);
       const state = rc != null ? 'done' : Date.now() - meta.started > 2 * 3600e3 ? 'lost' : 'running';
-      const result = state === 'done' && meta.kind === 'suggest' ? parsed(out) : null;
+      const result = state === 'done' && (meta.kind === 'suggest' || meta.kind === 'props') ? parsed(out) : null;
       json(res, 200, { id, kind: meta.kind, state, rc: rc == null ? null : Number(rc), out: out.length > 20000 ? `…${out.slice(-20000)}` : out, result });
       return true;
     }
@@ -474,6 +477,17 @@ export function createHub({ port, stuck, agents }) {
       if (b.llm) { json(res, 200, { job: await startJob('suggest', args) }); return true; }
       const r = await runBuilder(args, null, 20_000), d = parsed(r.out);
       json(res, d ? 200 : 502, d ? { spec: d } : { error: `no suggestion: ${clip(r.err, 160)}` });
+      return true;
+    }
+    if (cmd === 'props') {
+      const purpose = String(b.purpose || '').replace(/\s+/g, ' ').trim(), vibe = String(b.vibe || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+      if (purpose.length < 3 || purpose.length > 600) { json(res, 400, { error: 'Say what the floor is for (3 to 600 characters).' }); return true; }
+      const seed = Number.isInteger(b.seed) && b.seed >= 0 && b.seed < 1e9 ? b.seed : 0;
+      const args = [b.llm ? '--props-llm' : '--props', purpose, ...(vibe ? ['--vibe', vibe] : []), '--seed', String(seed),
+        ...(['engineering', 'business', 'research', 'custom'].includes(b.kind) ? ['--kind', b.kind] : []), ...(/^#[0-9a-fA-F]{6}$/.test(b.color || '') ? ['--color', b.color] : [])];
+      if (b.llm) { json(res, 200, { job: await startJob('props', args) }); return true; }
+      const r = await runBuilder(args, null, 20_000), d = parsed(r.out);
+      json(res, d ? 200 : 502, d ? { props: d } : { error: `no props: ${clip(r.err, 160)}` });
       return true;
     }
     const spec = specOf(b.spec);
@@ -492,7 +506,19 @@ export function createHub({ port, stuck, agents }) {
     return true;
   }
 
+  // ---------------------------------------------------------------- this floor's props (public/js/props.js draws them)
+  // <team folder>/look/props.json, written by office-new-floor (--apply with props, or --set-props). The page cleans the
+  // recipe again before it draws it; no file is no props, and the room looks as it always did.
+  const TEAM = teamDir || process.env.TEAM_DIR || (() => { const o = OFFICES.find((x) => Number(x.port) === Number(port)); return o ? path.join(HOME, o.dir) : null; })();
+  async function lookProps(req, res) {
+    if (req.method !== 'GET') { json(res, 405, { error: 'get' }); return true; }
+    const f = TEAM && path.join(TEAM, 'look', 'props.json'), st = f && await fs.stat(f).catch(() => null);
+    json(res, 200, { props: st && st.size < 400_000 ? await readJson(f, null) : null });
+    return true;
+  }
+
   async function route(req, res, p) {
+    if (p === '/api/look/props') return lookProps(req, res);
     if (p.startsWith('/api/drafts')) return draftsRoute(req, res, p); // every floor opens and edits drafts (drafts-api.mjs)
     if (p === '/api/buildings' || p === '/api/visits' || p.startsWith('/api/peers/')) return peers.route(req, res, p);
     if (p === '/api/attention') {
