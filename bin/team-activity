@@ -3,6 +3,7 @@
 
   team-activity [--json] [--floor DIR] [NAME...]
   team-activity --queues [--floor DIR]     {people, queues}: what the office reads (the floor's queues and the building's)
+  team-activity --jobs NAME                that person's commands now, each with its log's last lines (the chat's "Now")
 
 Herdr only knows whether someone is in the middle of a reply. Underneath, people run builds, wait for a shared
 machine, or have helpers working. Each person gets one of:
@@ -75,6 +76,94 @@ def _short(cmd):
         if rest: w = [os.path.basename(rest[0])] + rest[1:]
     return " ".join(w)[:70]
 
+WRAP = re.compile(r"^/bin/(ba|z)?sh -c source \S*shell-snapshots/")   # Claude Code runs each Bash command in one of these
+
+def _typed(cmd):
+    """The command as the person typed it, out of Claude Code's wrapper shell (`... && eval '<cmd>' < /dev/null ...`)."""
+    i = cmd.find(" && eval '")
+    if i < 0: return None
+    body = cmd[i + 10:]; j = body.rfind("' < /dev/null")
+    body = body[:j] if j >= 0 else body.rsplit("'", 1)[0]
+    return body.replace("'\"'\"'", "'").replace("'\\''", "'")
+
+def _jobs(pid, procs, work, skip, waits, held=()):
+    """Each command running for this person: the wrapper shell Claude Code started it in (or, without one, the job's own
+    process), with what was typed, how long, its CPU, and the queue it waits in, if any."""
+    wset, out, seen = set(work) | set(skip), [], set()
+    for w in L.descendants(pid, procs):
+        if w not in procs or not WRAP.search(procs[w][3]): continue
+        up, inner = procs[w][0], False   # a pipeline forks copies of the wrapper: count only the outermost
+        while up in procs and up != pid:
+            if WRAP.search(procs[up][3]): inner = True; break
+            up = procs[up][0]
+        if inner: continue
+        sub = [k for k in L.descendants(w, procs) if k in wset]
+        if not sub: continue
+        seen.update(sub)
+        q = next((f"{qq['title']} #{x['pos']} of {len(qq['waiting'])}" for qq, x in waits if x.get("pid") in sub), "")
+        out.append({"pid": w, "cmd": (_typed(procs[w][3]) or _short(procs[sub[0]][3]))[:2000], "secs": procs[w][1],
+                    "cpu": round(sum(procs[k][2] for k in sub), 1), "procs": len(sub), "waiting": q,
+                    "holding": next((qq["title"] for qq, h in held if h.get("pid") in sub or h.get("pid") == w), "")})
+    for k in work:   # started some other way (a script of the runtime, a monitor): the job's own command
+        if k in seen or procs[k][0] in work: continue
+        sub = [k] + [j for j in L.descendants(k, procs) if j in work]; seen.update(sub)
+        out.append({"pid": k, "cmd": procs[k][3][:2000], "secs": procs[k][1], "cpu": round(sum(procs[j][2] for j in sub), 1), "procs": len(sub), "waiting": "", "holding": ""})
+    return sorted(out, key=lambda x: -x["secs"])
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[@-Z\\-_]")
+def _tail(path, lines=30, size=16384):
+    """The last lines a command wrote, as a terminal would show them (colours dropped, \\r progress collapsed)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2); n = f.tell(); f.seek(max(0, n - size)); b = f.read()
+    except Exception: return None
+    t = ANSI.sub("", b.decode("utf-8", "replace")).replace("\r\n", "\n")
+    rows = [r.split("\r")[-1] for r in t.split("\n")]
+    if n > size: rows = rows[1:]   # the first one was cut
+    while rows and not rows[-1].strip(): rows.pop()
+    return {"lines": [r[:400] for r in rows[-lines:]], "bytes": n}
+
+def _descriptions(tr, ids):
+    """What each background command was for, from the conversation: the Bash call whose result names its task id."""
+    if not tr or not ids: return {}
+    try:
+        with open(tr, "rb") as f:
+            f.seek(0, 2); n = f.tell(); f.seek(max(0, n - 4_000_000)); text = f.read().decode("utf-8", "replace")
+    except Exception: return {}
+    use, out = {}, {}
+    for line in text.splitlines():
+        if '"tool_use"' not in line and '"tool_result"' not in line: continue
+        try: c = (json.loads(line).get("message") or {}).get("content")
+        except Exception: continue
+        for b in c if isinstance(c, list) else []:
+            if b.get("type") == "tool_use": use[b.get("id")] = b.get("input") or {}
+            elif b.get("type") == "tool_result":
+                r = json.dumps(b.get("content"))
+                for i in ids:
+                    if i not in out and f"ID: {i}" in r: out[i] = (use.get(b.get("tool_use_id")) or {}).get("description") or ""
+    return out
+
+def jobs_detail(name):
+    """`--jobs NAME`: what that person runs now, each with its log's last lines and what it was for."""
+    a = activity([name]).get(name) or {}
+    js = a.get("jobs") or []
+    if js:
+        import subprocess
+        try: o = subprocess.run(["lsof", "-a", "-p", ",".join(str(j["pid"]) for j in js), "-d", "1", "-Fpn"], capture_output=True, text=True, timeout=10).stdout
+        except Exception: o = ""
+        outp, cur = {}, None
+        for l in o.splitlines():
+            if l.startswith("p"): cur = int(l[1:])
+            elif l.startswith("n/") and cur: outp[cur] = l[1:]
+        for j in js:
+            f = outp.get(j["pid"])
+            if f and os.path.isfile(f):
+                j["log"] = _tail(f); j["id"] = os.path.basename(f).rsplit(".", 1)[0] if f.endswith(".output") else ""
+        d = _descriptions(a.get("transcript"), [j["id"] for j in js if j.get("id")])
+        for j in js: j["what"] = d.get(j.get("id"), "")
+    a.pop("transcript", None)
+    return {"name": name, **a}
+
 def activity(names=None, floor=None, subagent_within=SUBAGENT_WITHIN):
     now = time.time(); ppl = L.people()
     if floor: ppl = {n: p for n, p in ppl.items() if os.path.realpath(os.path.expanduser(p.get("dir", ""))) == os.path.realpath(os.path.expanduser(floor))}
@@ -104,7 +193,7 @@ def activity(names=None, floor=None, subagent_within=SUBAGENT_WITHIN):
         if cs and cs.get("sessionId"):
             r["sid"] = cs["sessionId"]
             tr = f"{cs['configDir']}/projects/" + re.sub(r"[^A-Za-z0-9]", "-", cs.get("cwd") or t.get("cwd") or "") + f"/{cs['sessionId']}.jsonl"
-            try: r["convoAt"] = os.path.getmtime(tr)
+            try: r["convoAt"] = os.path.getmtime(tr); r["transcript"] = tr
             except OSError: tr = None
         else: tr = None
         helpers = _helpers(tr, now, subagent_within) if tr else []
@@ -124,6 +213,7 @@ def activity(names=None, floor=None, subagent_within=SUBAGENT_WITHIN):
         leaves = [k for k in work if not any(procs[j][0] == k for j in work)] or work
         jobs = [k for k in work if procs[k][0] not in work] or work   # each job's own command (the shell's child)
         r["procs"] = len(work)
+        r["jobs"] = _jobs(pid, procs, work, skip, waits, held) if pid else []
         if waits:
             q, w = min(waits, key=lambda x: x[1]["pos"])
             r["queue"] = {"id": q["id"], "title": q["title"], "pos": w["pos"], "of": len(q["waiting"]), "holding": False, "secs": w["secs"], "label": w["label"]}
@@ -137,14 +227,15 @@ def activity(names=None, floor=None, subagent_within=SUBAGENT_WITHIN):
             q, h = held[0]; r.update(work="running", detail=f"Using {q['title']} ({h['label']}, {mins(h['secs'])})", since=now - h["secs"]); continue
         if waits:   # in line: shown in the line (the office), even with other jobs of theirs running meanwhile
             q, w = min(waits, key=lambda x: x[1]["pos"])
-            also = f"; {len(jobs)} other job{'s' if len(jobs) > 1 else ''} running" if work else ""
+            n = len([j for j in r["jobs"] if not j["waiting"]]) if r["jobs"] else len(jobs)
+            also = f"; {n} other job{'s' if n > 1 else ''} running" if work and n else ""
             r.update(work="queued", detail=f"In line for {q['title']}: #{w['pos']} of {len(q['waiting'])}, {mins(w['secs'])}{also}", since=now - w["secs"]); continue
         if work:
             busy_ = sorted(jobs, key=lambda k: (-sum(procs[j][2] for j in [k] + L.descendants(k, procs) if j in procs), -procs[k][1]))
             if all(re.match(r"(/bin/)?sleep\b", procs[k][3]) for k in leaves): d = "Waiting on a timer"
             else: d = f"Running {_short(procs[busy_[0]][3])}"
-            longest = max(procs[k][1] for k in jobs)
-            r.update(work="running", detail=f"{d} ({mins(longest)})" + (f" and {len(jobs) - 1} more" if len(jobs) > 1 else ""), since=now - longest); continue
+            longest = max(procs[k][1] for k in jobs); n = len(r["jobs"]) or len(jobs)
+            r.update(work="running", detail=f"{d} ({mins(longest)})" + (f" and {n - 1} more" if n > 1 else ""), since=now - longest); continue
         if helpers:
             r.update(work="helpers", detail=f"{len(helpers)} helper{'s' if len(helpers) > 1 else ''} working", since=min(w for _, w in helpers)); continue
         r["work"] = "idle"
@@ -156,7 +247,9 @@ if __name__ == "__main__":
     if "-h" in a or "--help" in a: print(__doc__); sys.exit(0)
     fl = a[a.index("--floor") + 1] if "--floor" in a else None
     names = [x for i, x in enumerate(a) if not x.startswith("-") and (i == 0 or a[i - 1] != "--floor")]
+    if "--jobs" in a: print(json.dumps(jobs_detail(names[0]) if names else {}, ensure_ascii=False)); sys.exit(0)
     res = activity(names or None, fl)
+    for r in res.values(): r.pop("transcript", None)
     if "--queues" in a: print(json.dumps({"people": res, "queues": QUEUES}, ensure_ascii=False)); sys.exit(0)
     if "--json" in a: print(json.dumps(res, ensure_ascii=False)); sys.exit(0)
     for n, r in res.items(): print(f"{n:12} {r['work']:9} {r['detail']}")

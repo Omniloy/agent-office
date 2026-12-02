@@ -453,6 +453,7 @@ function mapStatus(t) {
 // team-activity, read at most every 8 s and never in the way of a refresh: Herdr only knows "in a turn or not". Under a
 // finished turn people run builds, keep helpers working, or wait in line for a shared queue (team-queue).
 let doing = { at: 0, people: {}, queues: [], busy: false };
+const jobsCache = new Map();
 async function loadDoing() {
   if (doing.busy || Date.now() - doing.at < 8000) return false;
   doing.busy = true;
@@ -1201,6 +1202,16 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, focus: saved.focus.skills, updatedAt: saved.focus.updatedAt, people, protocolChanged: saved.protocolChanged, told });
     }
     if (p === '/api/state') return json(res, 200, state);
+    if (p === '/api/jobs') { // one person's commands now, with their logs' last lines: the chat's "Now" strip asks while it is open
+      const name = url.searchParams.get('name') || '';
+      if (!state.agents.some((x) => x.herdrName === name)) return json(res, 404, { error: 'nobody by that name on this floor' });
+      const k = `jobs:${name}`, hit = jobsCache.get(k);
+      if (hit && Date.now() - hit.at < 1500) return json(res, 200, hit.d); // several open pages share one look
+      const r = await run(TEAM_ACTIVITY, ['--jobs', name], { timeout: 15000 });
+      let d = null; try { d = JSON.parse(r.stdout); } catch { /* unreadable */ }
+      if (!d) return json(res, 502, { error: clip(oneLine(r.stderr), 200) || 'team-activity gave nothing' });
+      jobsCache.set(k, { at: Date.now(), d }); return json(res, 200, d);
+    }
     if (p === '/api/theme') { // the building's theme: anyone with this page reads it, the owner (this token) changes it
       if (req.method !== 'POST') return json(res, 200, await themeSetting());
       if (!String(req.headers['content-type'] || '').includes('application/json')) return json(res, 415, { error: 'json only' });
