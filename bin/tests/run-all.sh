@@ -25,6 +25,8 @@ step "office-new-floor: suggest, plan, apply (local board + mstack, Jira without
 step "new-floor wizard: one question file; LLM suggestion and its fallback; hub plan/create need the confirm token; installer --new-floor" python3 bin/tests/new-floor-wizard.test.py
 step "wizard live fixes: repo found without install.json; --start leaves off floors off; floorList keeps look.dark; the stand-in reads the registry; suggestions pick an unused colour" python3 bin/tests/wizard-live-fixes.test.py
 step "floor props: one recipe validator (Python = page), library and Claude Code with fallback, written on apply, covered by the confirm token, served to the room" python3 bin/tests/floor-props.test.py
+step "watchdog: conversation and background subagents count as work, card grace, person then lead, per-card daily limit, owner after an hour" python3 bin/tests/team-watch.test.py
+step "watchdog settings popup API: values, defaults and limits; only known fields within limits; on/off per office" bash bin/tests/watchdog-config.test.sh
 if [ "${MSTACK_LIVE_CODEX:-}" = 1 ]; then
   step "T13 Codex seat in a non-git folder" bash -c 'd=$(mktemp -d); codex exec -s read-only --skip-git-repo-check -C "$d" "Reply with the single word OK." < /dev/null > "$d/out" 2>/dev/null && grep -q OK "$d/out"'
 fi

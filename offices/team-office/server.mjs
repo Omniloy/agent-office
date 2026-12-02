@@ -507,6 +507,41 @@ async function buildAgent(p, team, names, shared) {
   return agent;
 }
 
+// The watchdog's settings (team-watch reads ~/.omniloy-team/watch-config.json at every check; one file for the whole
+// building). Seconds, except maxPings. Defaults: team-watch's DEF (bin/tests/team-watch.test.py keeps them in step).
+const WATCH_FIELDS = {
+  idleAfter: { def: 120, min: 30, max: 7200 }, activeWithin: { def: 300, min: 60, max: 3600 }, subagentWithin: { def: 1800, min: 300, max: 14400 },
+  graceAfter: { def: 300, min: 0, max: 3600 }, repeatAfter: { def: 1800, min: 60, max: 86400 }, maxPings: { def: 2, min: 1, max: 10 },
+  ownerAfter: { def: 3600, min: 300, max: 86400 }, quietAfter: { def: 1200, min: 300, max: 43200 }, interval: { def: 60, min: 15, max: 600 },
+};
+const WATCH_CONFIG = path.join(HOME, '.omniloy-team', 'watch-config.json');
+async function writeWatchConfig(c) { // written whole, then renamed: team-watch never reads half a file (that read as "nobody paused")
+  const tmp = `${WATCH_CONFIG}.${process.pid}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(c, null, 1)); await fs.rename(tmp, WATCH_CONFIG);
+}
+async function watchdogConfig(team) {
+  let c = {}; try { c = await readJson(WATCH_CONFIG); } catch {}
+  const values = Object.fromEntries(Object.entries(WATCH_FIELDS).map(([k, f]) => [k, Number.isFinite(Number(c[k])) ? Number(c[k]) : f.def]));
+  const h = Array.isArray(c.hours) && c.hours.length === 2 ? c.hours.map(Number) : null;
+  return { on: !(c.paused || []).includes(team.name), team: team.name, values: { ...values, quiet: c.quiet !== false, hours: h },
+    defaults: { ...Object.fromEntries(Object.entries(WATCH_FIELDS).map(([k, f]) => [k, f.def])), quiet: true, hours: null }, limits: WATCH_FIELDS };
+}
+// Only the known fields, each a whole number within its limits; anything else in the file (paused, newer fields) is kept.
+function cleanWatchValues(v) {
+  const out = {}, bad = [];
+  for (const [k, f] of Object.entries(WATCH_FIELDS)) {
+    if (v[k] === undefined) continue;
+    const n = Math.round(Number(v[k]));
+    if (!Number.isFinite(n) || n < f.min || n > f.max) bad.push(`${k} must be between ${f.min} and ${f.max}`); else out[k] = n;
+  }
+  if (v.quiet !== undefined) out.quiet = !!v.quiet;
+  if (v.hours !== undefined) {
+    if (v.hours === null) out.hours = null;
+    else if (Array.isArray(v.hours) && v.hours.length === 2 && v.hours.every((x) => Number.isInteger(Number(x)) && Number(x) >= 0 && Number(x) <= 24) && Number(v.hours[0]) !== Number(v.hours[1])) out.hours = v.hours.map(Number);
+    else bad.push('hours must be two different whole hours from 0 to 24, or none');
+  }
+  return { out, bad };
+}
 async function watchdogState(team) {
   let c = {}, w = {};
   try { c = await readJson(path.join(HOME, '.omniloy-team', 'watch-config.json')); } catch {}
@@ -1164,6 +1199,17 @@ const server = http.createServer(async (req, res) => {
       const key = String(url.searchParams.get('key') || '');
       if (!/^[A-Z][A-Z0-9]+-\d+$/.test(key)) return json(res, 400, { error: 'bad card key' });
       return json(res, 200, p === '/api/card' ? await cardDetail(key, await loadTeam()) : await cardTokens(key));
+    }
+    if (req.method === 'GET' && p === '/api/watchdog/config') return json(res, 200, await watchdogConfig(await loadTeam()));
+    if (req.method === 'POST' && p === '/api/watchdog/config') { // the settings popup: values for the whole building, on/off for this office
+      const body = await readBody(req), team = await loadTeam();
+      const { out, bad } = cleanWatchValues(body.values || {});
+      if (bad.length) return json(res, 400, { error: bad.join('; ') });
+      let c = {}; try { c = await readJson(WATCH_CONFIG); } catch {}
+      Object.assign(c, out);
+      if (body.on !== undefined) { const paused = new Set(c.paused || []); if (body.on) paused.delete(team.name); else paused.add(team.name); c.paused = [...paused]; }
+      await writeWatchConfig(c); scheduleRefresh();
+      return json(res, 200, { ok: true, ...(await watchdogConfig(team)) });
     }
     if (req.method === 'POST' && p === '/api/watchdog') { // switch the watchdog off or on for this office's team only
       const body = await readBody(req), team = await loadTeam();

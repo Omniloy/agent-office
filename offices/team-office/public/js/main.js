@@ -1,5 +1,6 @@
 // Page logic: live state from the local server, roster, detail panel, messaging.
 import { createWorld } from './world.js';
+import { openWatchdog } from './watchdog.js';
 import { THEMES, themeById, isTheme, DEFAULT_THEME } from './themes/index.js';
 
 const TOKEN = window.__TOKEN__;
@@ -728,7 +729,7 @@ function onState(s) {
     b.textContent = `Watchdog: ${!w.on ? 'off' : down ? '⚠ not running' : blind ? '⚠ cannot see Herdr' : 'on'}`; b.dataset.on = w.on ? '1' : '';
     b.style.color = down || blind ? '#f87171' : '';
     b.title = down ? `The watchdog is switched on for this office but is not running${w.checkedAt ? ` (last check ${dayTime(w.checkedAt)})` : ' (it has never run)'}, so nobody is caught. Start it with: team-watch start` + (w.checkedAt ? '' : '. Its login job (com.omniloy.watchdog) comes with setup/install.py.')
-      : blind ? `The watchdog runs but cannot read the terminals: ${w.error}` : 'The watchdog tells the lead when someone here stops while it is their move. Click to switch it off or on for this office only.';
+      : blind ? `The watchdog runs but cannot read the terminals: ${w.error}` : 'The watchdog nudges people here who stop while it is their move. Click for its settings, or to switch it off for this office.';
   } }
   const fresh = new Set();
   for (const f of s.feed) {
@@ -930,7 +931,11 @@ $('#feed-list').addEventListener('click', (e) => {
   if (openFeed.has(id)) openFeed.delete(id); else openFeed.add(id);
   li.classList.toggle('open');
 });
-$('#btn-watch').onclick = async (e) => { const b = e.currentTarget, on = !b.dataset.on; try { await api('/api/watchdog', { on }); b.dataset.on = on ? '1' : ''; b.textContent = `Watchdog: ${on ? (state && state.watchdog && !state.watchdog.running ? '⚠ not running' : 'on') : 'off'}`; toast(on ? '⚡ Watchdog on for this office' : 'Watchdog off for this office'); } catch (err) { toast(esc(err.message), 'err'); } };
+$('#btn-watch').onclick = (e) => { // the settings popup: on/off for this office, the watchdog's values for the building
+  const b = e.currentTarget, w = (state && state.watchdog) || {};
+  const status = !w.on ? '' : !w.running ? '⚠ It is switched on but not running, so nobody is caught. Start it with <code>team-watch start</code>.' : w.error ? `⚠ It runs but cannot read the terminals: ${esc(w.error)}` : `Running${w.checkedAt ? `, last check ${dayTime(w.checkedAt)}` : ''}.`;
+  openWatchdog({ api, toast, status, onSaved: (r) => { b.dataset.on = r.on ? '1' : ''; b.textContent = `Watchdog: ${r.on ? (w.running ? 'on' : '⚠ not running') : 'off'}`; } });
+};
 $('#btn-feed').onclick = (e) => { e.currentTarget.classList.toggle('on'); $('#feed').classList.toggle('hidden'); };
 // A new browser tab. From the Herdr terminal view this opens the real browser (office-tty hands new windows to it).
 $('#btn-more').onclick = (e) => { e.stopPropagation(); $('#more').classList.toggle('open'); };
