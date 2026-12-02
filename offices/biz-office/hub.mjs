@@ -15,6 +15,7 @@ import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createPeers } from './peers.mjs';
+import { menuInstance, parseMenu } from './menu.mjs';
 import { draftsRoute } from './drafts-api.mjs';
 
 const APP = path.dirname(fileURLToPath(import.meta.url)); // this office app's folder
@@ -68,6 +69,23 @@ const readJson = async (f, dflt) => { try { return JSON.parse(await fs.readFile(
 const writeJson = async (f, v) => { await fs.mkdir(path.dirname(f), { recursive: true, mode: 0o700 }); const t = `${f}.${process.pid}.tmp`; await fs.writeFile(t, JSON.stringify(v), { mode: 0o600 }); await fs.rename(t, f); };
 const clip = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
 const b64u = (b) => Buffer.from(b).toString('base64url');
+const hash = (text) => { let h = 2166136261; for (const c of String(text)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return (h >>> 0).toString(36); };
+// One writer at a time for a file every floor rewrites (push/subs.json): a lock file made with O_EXCL that holds who
+// took it, taken over when it is older than 10 s (its writer died). It never writes without the lock: after 30 s of
+// waiting it gives up with an error, and it removes the lock only while the lock is still its own.
+async function withLock(file, fn) {
+  const lock = `${file}.lock-js`, me = `${process.pid}:${crypto.randomBytes(6).toString('hex')}`;
+  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  for (const t0 = Date.now(); ;) {
+    try { await fs.writeFile(lock, me, { flag: 'wx', mode: 0o600 }); break; } catch {
+      const st = await fs.stat(lock).catch(() => null);
+      if (st && Date.now() - st.mtimeMs > 10_000) { await fs.unlink(lock).catch(() => {}); continue; }
+      if (Date.now() - t0 > 30_000) throw new Error(`${path.basename(file)} is busy (another floor holds its lock); try again`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+  try { return await fn(); } finally { if ((await fs.readFile(lock, 'utf8').catch(() => '')) === me) await fs.unlink(lock).catch(() => {}); }
+}
 
 // ---------------------------------------------------------------- who works where
 const shortName = (n) => { const m = /^(\S+) (\d+) \(temp\)/.exec(String(n)); return m ? `${m[1]} ${m[2]}` : String(n).split(' ')[0]; }; // a temp keeps its number: "Nora 3"
@@ -202,61 +220,18 @@ const doingOf = (x) => { // what a tool call is about, in a few words
   const i = x.input || {}, hint = i.description || (i.file_path && path.basename(String(i.file_path))) || i.pattern || i.query || i.url || i.skill || '';
   return `${String(x.name || '').replace(/^mcp__/, '').replace(/__/g, ' · ')}${hint ? `: ${String(hint).replace(/\s+/g, ' ').slice(0, 90)}` : ''}`;
 };
-// A menu the program is showing in the terminal and waiting on (Claude Code asking for a permission): what it asks and its
-// options, so the chat can show them as buttons. Only a numbered list with the cursor on it, at the very bottom of the screen.
-function menuOf(screen) {
-  const lines = String(screen || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split('\n').map((l) => l.replace(/\s+$/, ''));
-  const opt = /^\s*(❯\s*)?(\d)\.\s+(\S.*)$/, rule = /^\s*[─╌━-]{20,}/;
-  let last = -1; for (let i = lines.length - 1; i >= 0; i--) if (opt.test(lines[i])) { last = i; break; }
-  if (last < 0) return navMenuOf(lines, rule);
-  if (lines.slice(last + 1).filter((l) => l.trim() && !rule.test(l)).length > 3) return null;
-  const options = []; let i = last, cursor = false, tail = '';
-  for (; i >= 0 && lines[i].trim(); i--) {
-    if (options.length && options[0].n === 1) break; // above the first option: the question itself
-    const m = opt.exec(lines[i]);
-    if (!m) { tail = `${lines[i].trim()} ${tail}`.trim(); continue; }
-    options.unshift({ n: Number(m[2]), text: `${m[3]} ${tail}`.trim().slice(0, 200) }); tail = ''; if (m[1]) cursor = true;
-  }
-  if (tail || !cursor || options.length < 2 || options.length > 9 || options.some((o, k) => o.n !== k + 1)) return null;
-  while (i >= 0 && !lines[i].trim()) i--;
-  const question = i >= 0 ? lines[i].trim().slice(0, 200) : '';
-  let top = i; while (top > 0 && !/^\s*─{20,}/.test(lines[top])) top--;
-  const head = lines.slice(top + 1, i).filter((l) => l.trim()), title = head.length && !rule.test(head[0]) ? head[0].trim().slice(0, 120) : '';
-  const d = head.findIndex((l) => rule.test(l)), detail = d >= 0 && head[d + 1] && !rule.test(head[d + 1]) ? head[d + 1].trim().slice(0, 300) : '';
-  return { title, detail, question, options, sig: crypto.createHash('sha1').update(JSON.stringify([title, detail, question, options])).digest('hex').slice(0, 12) };
-}
-// The same, for a menu without numbers (Claude Code's "trust this folder" question): "› No, exit" with the cursor,
-// the other options under it at the same column, and at most a hint line ("Enter to confirm · Esc to cancel") below.
-// Its options are picked with the arrow keys and Enter, so the menu says where the cursor is (`nav`).
-function navMenuOf(lines, rule) {
-  const cur = /^(\s*)[❯›]\s+(\S.*)$/;
-  let c = -1; for (let i = lines.length - 1; i >= 0; i--) if (cur.test(lines[i])) { c = i; break; }
-  if (c < 0) return null;
-  const col = (() => { const m = cur.exec(lines[c]); return lines[c].length - m[2].length; })();
-  const isOpt = (l) => !!l.trim() && !rule.test(l) && (cur.test(l) || (l.length - l.trimStart().length === col));
-  let top = c, bot = c;
-  while (top > 0 && isOpt(lines[top - 1])) top--;
-  while (bot < lines.length - 1 && isOpt(lines[bot + 1])) bot++;
-  if (lines.slice(bot + 1).filter((l) => l.trim() && !rule.test(l)).length > 3) return null; // not the last thing on the screen
-  if (rule.test(lines[top - 1] || '') || rule.test(lines[bot + 1] || '')) return null; // between two rules: their own input box, not a menu
-  const options = lines.slice(top, bot + 1).map((l, k) => ({ n: k + 1, text: (cur.exec(l) ? cur.exec(l)[2] : l.trim()).slice(0, 200) }));
-  if (options.length < 2 || options.length > 9) return null;
-  let i = top - 1; while (i >= 0 && !lines[i].trim()) i--;
-  const above = []; for (let j = i; j >= 0 && j > i - 25 && !rule.test(lines[j]); j--) above.unshift(lines[j]);
-  const q = above.findIndex((l) => l.includes('?')), question = (q >= 0 ? above.slice(q, q + 2).map((l) => l.trim()).join(' ') : (lines[i] || '').trim()).slice(0, 200);
-  const nonEmpty = above.filter((l) => l.trim()).map((l) => l.trim()), title = (nonEmpty[0] || '').slice(0, 120), detail = nonEmpty[0] && /:$/.test(nonEmpty[0]) && nonEmpty[1] ? nonEmpty[1].slice(0, 300) : '';
-  return { title, detail, question, options, nav: c - top + 1, sig: crypto.createHash('sha1').update(JSON.stringify([title, detail, question, options, c - top])).digest('hex').slice(0, 12) };
-}
-const promptOf = async (name) => menuOf(await hcOut(['read', name, '--lines', '45']));
 async function chatLog(name, pos, known, worker) {
   let t = {}; try { t = JSON.parse(await hcOut(['get', name, '--json'])); } catch { /* not running */ }
   const live = t.state === 'live', working = !!(t.status && t.status.state === 'working'), blocked = !!(t.status && ['blocked', 'error'].includes(t.status.state));
   const main = live ? await sessionLog(t) : '', helpers = await workersOf(main), side = worker ? helpers.find((x) => x.id === worker) : null, workers = publicWorkers(helpers);
   if (worker && !side) return { file: '', pos: 0, messages: [], live, working: false, blocked: false, workers, gone: true }; // that helper is no longer listed
   const file = side ? side.file : main;
+  // the screen: the whole chat when it is not Claude Code, and where the menu they are stopped on is read
+  const screen = live && !side && (blocked || !file) ? (await hcOut(['read', name, '--lines', file ? '40' : '80'])).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/[ \t]+$/gm, '').trim() : '';
+  const parsed = blocked && !side ? parseMenu(screen) : null;
+  const menu = parsed ? menuInstance(t, parsed) : null;
   if (!file) { // not Claude Code (or not running): the screen is all there is
-    const screen = live ? (await hcOut(['read', name, '--lines', '80'])).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/[ \t]+$/gm, '').trim() : '';
-    return { file: '', pos: 0, messages: [], live, working, blocked, screen, workers };
+    return { file: '', pos: 0, messages: [], live, working, blocked, screen, workers, menu };
   }
   const id = path.basename(file), first = id !== known || !pos;
   const size = (await fs.stat(file)).size, from = first ? Math.max(0, size - 700_000) : Math.min(pos, size);
@@ -274,34 +249,51 @@ async function chatLog(name, pos, known, worker) {
       let text = typeof c === 'string' ? c : Array.isArray(c) && !c.some((x) => x.type === 'tool_result') ? c.filter((x) => x.type === 'text').map((x) => x.text).join('\n') : '';
       text = text.trim(); if (!text) continue;
       let from = '';
+      const paste = /^<pasted_content id="[^"]*">\s*([\s\S]*?)\s*<\/pasted_content[^>]*>$/.exec(text); if (paste) text = paste[1]; // a long message arrives wrapped as a paste: without this it was skipped and its bubble stayed last forever
       const m = /^<hc from="([^"]*)">([\s\S]*?)(<\/hc>)?\s*$/.exec(text);
       if (m) { from = m[1].split(' ').pop(); text = m[2].trim(); } else if (text.startsWith('<')) continue; // reminders, commands, notifications
       const mate = from && who[from] && from !== name ? who[from] : null;
-      const spoken = text.startsWith('(spoken by __OWNER__, transcribed)'); if (spoken) text = text.slice(32).trim();
+      const SPOKEN = '(spoken by __OWNER__, transcribed)', spoken = text.startsWith(SPOKEN); if (spoken) text = text.slice(SPOKEN.length).trim(); // the prefix's length depends on the owner's name
       if (side) out.push({ role: 'peer', from: 'Brief', color: '#9aa4bd', text: clipLong(text), ts }); // what a helper was asked to do
       else out.push(mate ? { role: 'peer', from: mate.name, color: mate.color, text: clipLong(text), ts } : { role: 'you', text: clipLong(text), ts, spoken });
     } else if (o.type === 'assistant' && Array.isArray(c)) {
       for (const x of c) { if (x.type === 'text' && x.text.trim()) { out.push({ role: 'them', text: clipLong(x.text.trim()), ts }); now = ''; } else if (x.type === 'tool_use') { out.push({ role: 'step', text: String(x.name || ''), ts }); now = doingOf(x); } }
     }
   }
-  return { file: id, pos: from + end, reset: first, messages: first ? out.slice(-60) : out, live, working: side ? !side.done : working, blocked: side ? false : blocked, workers, ...(now !== undefined ? { now } : {}), ...(blocked && !side ? { prompt: await promptOf(name) } : {}) };
+  if (first && out.length && !side) { // the menus __OWNER__ answered from the office (team-ask menu-log) show where they happened: "✓ 1. Yes · git push…"
+    const since = out[0].ts || 0, reqs = await readJson(path.join(SHARED, 'requests.json'), { items: [] });
+    for (const x of reqs.items || []) {
+      if (!x.menu || x.from !== name || x.status !== 'answered') continue;
+      const ts = Date.parse(x.answeredAt) || 0; if (ts < since) continue;
+      const at = out.findIndex((m) => (m.ts || 0) > ts);
+      out.splice(at < 0 ? out.length : at, 0, { role: 'menu', text: `✓ ${x.answer} · ${x.title}`, ts });
+    }
+  }
+  return { file: id, pos: from + end, reset: first, messages: first ? out.slice(-60) : out, live, working: side ? !side.done : working, blocked: side ? false : blocked, workers, ...(now !== undefined ? { now } : {}), menu };
 }
 const clipLong = (s) => (s.length > 12000 ? `${s.slice(0, 12000)}\n…` : s);
 
-export function createHub({ port, stuck, agents, teamDir }) {
+export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: () => the building's theme setting (team office)
   const officeOf = (p) => OFFICES.find((o) => o.port === p) || OFFICES[0];
 
   // ---------------------------------------------------------------- attention
   const since = new Map(); // herdrName -> when they got stuck (so the same wait keeps one id)
   async function writeLocal() {
     let list = []; try { list = (stuck ? stuck() : []) || []; } catch { list = []; }
+    let all = []; try { all = (agents ? agents() : []) || []; } catch { all = []; }
     for (const k of [...since.keys()]) if (!list.some((a) => a.herdrName === k)) since.delete(k);
     for (const a of list) if (!since.has(a.herdrName)) since.set(a.herdrName, Date.now());
-    const items = list.filter((a) => Date.now() - since.get(a.herdrName) > 15_000).map((a) => { // a short stop is not a wait
-      const t = since.get(a.herdrName);
-      return { id: `b${port}-${a.herdrName}-${t}`, port, kind: 'stuck', who: shortName(a.name || a.herdrName), from: a.herdrName, color: a.color || '#f87171', title: clip(a.nowDoing || a.statusMsg || 'Needs your answer in the terminal', 140), created: new Date(t).toISOString() };
+    const items = list.flatMap((a) => {
+      // Herdr's own "since" (status_ms) keeps the same id across restarts of this server: a restart is not a new wait
+      const t = Number(a.statusSince) || since.get(a.herdrName);
+      // a terminal menu: its readable title ("¿Ejecutar `git push …`?") goes to the phone; the rest lets the Dev floor list and answer it
+      // push: what makes a phone notification new. The menu id also changes with Herdr's status time while the same
+      // question stays on screen; the question, its context and options in this terminal and turn do not.
+      if (a.menu) return [{ id: `menu:${a.herdrName}:${a.menu.id}`, push: `menu:${a.herdrName}:${hash([a.menu.terminalId, a.turn || '', a.menu.question, ...(a.menu.context || []), ...(a.menu.options || [])].join('\n'))}`, port, kind: 'request', who: shortName(a.name || a.herdrName), name: a.name || a.herdrName, role: a.role || '', from: a.herdrName, color: a.color || '#f87171', title: clip(a.menu.title || a.menu.question, 140), created: new Date(a.statusSince || t).toISOString(),
+        menu: { id: a.menu.id, terminalId: a.menu.terminalId, question: a.menu.question, title: a.menu.title || a.menu.question, context: a.menu.context || [], options: a.menu.options, said: a.menu.said || '' } }];
+      if (Date.now() - t <= 15_000) return []; // a short stop is not a wait
+      return [{ id: `b${port}-${a.herdrName}-${t}`, port, kind: 'stuck', who: shortName(a.name || a.herdrName), from: a.herdrName, color: a.color || '#f87171', title: clip(a.nowDoing || a.statusMsg || 'Needs your answer in the terminal', 140), created: new Date(t).toISOString() }];
     });
-    let all = []; try { all = (agents ? agents() : []) || []; } catch { all = []; }
     await writeJson(path.join(PUSH, `local-${port}.json`), { ts: Date.now(), items, people: all.length, working: all.filter((a) => a.status === 'working').length }); // the head count is what the building view shows
   }
   async function attention() {
@@ -309,14 +301,8 @@ export function createHub({ port, stuck, agents, teamDir }) {
     const reqs = await readJson(path.join(SHARED, 'requests.json'), { items: [] });
     for (const x of reqs.items || []) {
       if (x.status !== 'open' || (x.to || '__OWNER_ID__') !== '__OWNER_ID__') continue;
-      const p = who[x.from] || { port: 4317, name: x.from, color: '#888' };
+      const p = who[x.from] || { port: OFFICES[0].port, name: x.from, color: '#888' }; // someone on no floor (another building): the ground floor
       items.push({ id: `r${x.id}`, port: p.port, kind: x.kind === 'request' ? 'request' : 'note', who: p.name, from: x.from, color: p.color, title: clip(x.title || x.body, 140), created: x.created });
-    }
-    const drafts = await readJson(path.join(HOME, '.omniloy-biz', 'drafts.json'), { drafts: [] });
-    for (const x of (Array.isArray(drafts) ? drafts : drafts.drafts) || []) {
-      if (x.status !== 'open') continue;
-      const p = who[x.from] || { name: x.from, color: '#2dd4bf' };
-      items.push({ id: `d${x.id}`, port: 4318, kind: 'draft', who: p.name, from: x.from, color: '#2dd4bf', title: clip(x.subject || x.client || x.to || 'A draft', 140), created: x.created });
     }
     for (const o of OFFICES) {
       const d = await readJson(path.join(PUSH, `local-${o.port}.json`), null);
@@ -372,24 +358,52 @@ export function createHub({ port, stuck, agents, teamDir }) {
       out.push(status);
       if (status === 404 || status === 410) gone.add(s.endpoint); // the phone dropped this subscription
     }
-    if (gone.size) await writeJson(SUBS, (await readJson(SUBS, [])).filter((s) => !gone.has(s.endpoint)));
+    if (gone.size) await withLock(SUBS, async () => writeJson(SUBS, (await readJson(SUBS, [])).filter((s) => !gone.has(s.endpoint))));
     return out;
   }
+  // A send that reached no phone because of the network or the push service (no answer, 429, 5xx) is tried again.
+  const transient = (out) => out.length > 0 && !out.some((x) => x >= 200 && x < 300) && out.some((x) => x === 0 || x === 429 || x >= 500);
   const LABEL = { request: 'needs your answer', note: 'left you a message', draft: 'has a draft for you to check', stuck: 'is waiting for you' };
   let known = null;
+  const tries = new Map(); // push key -> failed attempts (3 at most)
+  // A claim file says who sends an item: "pending <ms>" while the send is under way, "sent" (or empty, older claims)
+  // once it is over. A pending claim older than 2 minutes was left by an office that stopped mid-send: it is sent again.
+  const claimOf = (k) => path.join(PUSH, 'sent', k.replace(/[^\w.-]/g, '_'));
+  const claimState = async (claim) => {
+    const t = await fs.readFile(claim, 'utf8').catch(() => null); if (t == null) return 'none';
+    const m = /^pending (\d+)/.exec(t); return !m ? 'sent' : Date.now() - Number(m[1]) > 120_000 ? 'stale' : 'pending';
+  };
   async function watch() {
     try {
       await writeLocal();
-      const items = await attention();
-      if (!known) { known = new Set(items.map((x) => x.id)); return; } // only what arrives from now on
-      for (const x of items) {
-        if (known.has(x.id)) continue;
-        known.add(x.id);
-        if (x.kind === 'stuck' && x.port !== port) continue; // the office they sit in announces it
-        try { await fs.mkdir(path.join(PUSH, 'sent'), { recursive: true, mode: 0o700 }); await fs.writeFile(path.join(PUSH, 'sent', x.id.replace(/[^\w.-]/g, '_')), '', { flag: 'wx' }); } catch { continue; } // another office already sent it
-        await sendAll({ title: `${x.who} ${LABEL[x.kind] || 'needs you'}`, body: `${x.office} · ${x.title}`, port: x.port, hash: x.kind === 'stuck' ? `p=${x.from}` : 'foryou', tag: x.id });
+      const items = await attention(), keyOf = (x) => x.push || x.id;
+      if (!known) { // only what arrives from now on, plus what an office left half-sent: a pending claim (it may be
+        // this office's own, from just before a restart) is watched until it is sent or goes stale, then sent from here
+        known = new Set();
+        for (const x of items) if (!['stale', 'pending'].includes(await claimState(claimOf(keyOf(x))))) known.add(keyOf(x));
+        return;
       }
-      if (known.size > 4000) known = new Set(items.map((x) => x.id));
+      for (const x of items) {
+        const k = keyOf(x);
+        if (known.has(k)) continue;
+        known.add(k);
+        if (x.kind === 'stuck' && x.port !== port) continue; // the office they sit in announces it
+        const claim = claimOf(k), mark = `pending ${Date.now()} ${port}`;
+        await fs.mkdir(path.join(PUSH, 'sent'), { recursive: true, mode: 0o700 }).catch(() => {});
+        try { await fs.writeFile(claim, mark, { flag: 'wx' }); } catch (e) {
+          if (e.code !== 'EEXIST') { known.delete(k); continue; } // could not write the claim (disk full?): try again next round
+          const st = await claimState(claim);
+          if (st === 'pending') { known.delete(k); continue; } // another office is sending it: look again next round
+          if (st !== 'stale') continue; // already sent
+          if (!(await fs.writeFile(claim, mark).then(() => true, () => false))) { known.delete(k); continue; } // that office stopped mid-send: this one sends it
+        }
+        const out = await sendAll({ title: `${x.who} ${LABEL[x.kind] || 'needs you'}`, body: `${x.office} · ${x.title}`, port: x.port, hash: x.kind === 'stuck' ? `p=${x.from}` : 'foryou', tag: x.id });
+        if (transient(out) && (tries.get(k) || 0) < 2) { // let go of the claim: this office or another tries again next round
+          tries.set(k, (tries.get(k) || 0) + 1); known.delete(k); await fs.unlink(claim).catch(() => {});
+        } else { tries.delete(k); await fs.writeFile(claim, 'sent').catch(() => {}); }
+      }
+      if (known.size > 4000) known = new Set(items.map(keyOf));
+      if (tries.size > 200) tries.clear();
     } catch { /* try again next round */ }
   }
   setInterval(watch, 5000).unref(); watch();
@@ -399,8 +413,9 @@ export function createHub({ port, stuck, agents, teamDir }) {
 
   // ---------------------------------------------------------------- routes (the caller has already checked the office token)
   const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
-  const readBody = (req, max = 16_000) => new Promise((resolve, reject) => { let s = ''; req.on('data', (c) => { s += c; if (s.length > max) { reject(new Error('too large')); req.destroy(); } }); req.on('end', () => { try { resolve(JSON.parse(s || '{}')); } catch (e) { reject(e); } }); req.on('error', reject); });
-  const peers = createPeers({ port, agents, OFFICES, APP, chatLog, withFloors }); // other buildings: guest listener and connections
+  // over the limit: a 400 once the body has arrived (the caller's catch answers e.status); past 1 MB the connection is cut
+  const readBody = (req, max = 16_000) => new Promise((resolve, reject) => { let s = '', n = 0, big = false; req.on('data', (c) => { n += c.length; if (big) { if (n > 1e6) req.destroy(); return; } s += c; if (s.length > max) { big = true; s = ''; } }); req.on('end', () => { if (big) return reject(Object.assign(new Error('the body is too large'), { status: 400 })); try { resolve(JSON.parse(s || '{}')); } catch { reject(Object.assign(new Error('the body is not JSON'), { status: 400 })); } }); req.on('error', reject); });
+  const peers = createPeers({ port, agents, OFFICES, APP, chatLog, theme, withFloors }); // other buildings: guest listener and connections
 
   // ---------------------------------------------------------------- the new-floor wizard (public/js/newfloor.js)
   // `office-new-floor` does the work; these routes carry the spec to it and back. The questions are the repo's
@@ -519,7 +534,6 @@ export function createHub({ port, stuck, agents, teamDir }) {
     json(res, 200, { props: st && st.size < 400_000 ? await readJson(f, null) : null });
     return true;
   }
-
   async function route(req, res, p) {
     if (p === '/api/look/props') return lookProps(req, res);
     if (p.startsWith('/api/drafts')) return draftsRoute(req, res, p); // every floor opens and edits drafts (drafts-api.mjs)
@@ -619,10 +633,15 @@ export function createHub({ port, stuck, agents, teamDir }) {
       const name = String(q.get('name') || body.name || '');
       let me = null, admin = false;
       if (name) me = (agents ? agents() : []).find((x) => x.herdrName === name) || null;
-      else { const team = await readJson(path.join(HOME, '.omniloy-admin', 'team.json'), { personas: [] }); me = team.personas.find((x) => x.herdrName === team.lead) || team.personas[0]; admin = true; }
-      if (!me) { json(res, 404, { error: name ? 'nobody with that name on this floor' : 'there is no superadmin' }); return true; }
+      if (!me) { // the superadmin (no name, or his own name: a request or menu of his opened from For you), else someone of another floor
+        const team = await readJson(path.join(HOME, '.omniloy-admin', 'team.json'), { personas: [] }), lead = (team.personas || []).find((x) => x.herdrName === team.lead) || (team.personas || [])[0];
+        if (lead && (!name || lead.herdrName === name)) { me = lead; admin = true; }
+        else if (name) { const o = (await whoIsWho())[name]; if (o) me = { herdrName: name, name: o.name, color: o.color, role: '' }; }
+      }
+      if (!me) { json(res, 404, { error: name ? 'nobody with that name in this building' : 'there is no superadmin' }); return true; }
       const person = { herdrName: me.herdrName, name: String(me.name || me.herdrName).split(' ')[0], role: me.role || '', color: me.color || '#fbbf24', admin };
-      const hcDo = (args) => new Promise((resolve) => execFile(path.join(HOME, '.local', 'bin', 'hc'), args, { timeout: 60_000 }, (err) => resolve(!err)));
+      const hcTry = (args) => new Promise((resolve) => execFile(path.join(HOME, '.local', 'bin', 'hc'), args, { timeout: 60_000 }, (err, _o, stderr) => resolve({ ok: !err, err: String(stderr || (err && err.message) || '').trim() })));
+      const hcDo = async (args) => (await hcTry(args)).ok;
       if (p === '/api/chat') {
         json(res, 200, { ...(await chatLog(me.herdrName, Number(q.get('pos')) || 0, q.get('file') || '', String(q.get('worker') || '').replace(/[^A-Za-z0-9]/g, ''))), person });
       } else if (p === '/api/chat/status') {
@@ -632,14 +651,23 @@ export function createHub({ port, stuck, agents, teamDir }) {
       else if (p === '/api/chat/send') {
         const text = String(body.text || '').trim();
         if (!text || text.length > 6000) json(res, 400, { error: 'message is empty or too long' });
-        else { const ok = await hcDo(['send', '--json', me.herdrName, '--', text]); json(res, ok ? 200 : 502, ok ? { ok: true } : { error: `${person.name} is not running in Herdr` }); }
+        else {
+          const r = await hcTry(['send', '--json', me.herdrName, '--', text]);
+          if (r.ok) json(res, 200, { ok: true });
+          else { // "not running" only when that is true: waiting on a menu is the usual reason
+            let t = {}; try { t = JSON.parse(await hcOut(['get', me.herdrName, '--json'])); } catch { /* not running */ }
+            const stopped = !!(t.status && ['blocked', 'error'].includes(t.status.state));
+            if (t.state === 'live' && t.status && t.status.state === 'blocked') { // on a menu: kept in the outbox and typed in once it is answered, like a request answer
+              const q = await new Promise((resolve) => execFile(path.join(HOME, '.local', 'bin', 'team-deliver'), [me.herdrName, text, '--source', 'chat'], { timeout: 30_000 }, (err, out) => resolve(err ? '' : String(out).trim())));
+              if (/^(queued|delivered)/.test(q)) { json(res, 200, { ok: true, queued: q.startsWith('queued'), note: q.startsWith('queued') ? `${person.name} is answering a question in the terminal: the message is kept and typed in as soon as it is answered` : '' }); return true; }
+            }
+            const why = t.state !== 'live' ? `${person.name} is not running in Herdr`
+              : stopped ? `${person.name} is waiting on a question in the terminal: answer it first (the card above, For you or Live screen), then send again`
+              : `${person.name} did not take the message: ${clip(r.err, 160) || 'Herdr refused it'}`;
+            json(res, 502, { error: why, blocked: stopped });
+          }
+        }
       } else if (p === '/api/chat/stop') { const ok = await hcDo(['interrupt', me.herdrName, '--json']); json(res, ok ? 200 : 502, ok ? { ok: true } : { error: 'could not stop' }); }
-      else if (p === '/api/chat/prompt') { // the owner picked one of the options the terminal is showing: press that number, if the same menu is still up
-        const m = await promptOf(me.herdrName), n = Number(body.n);
-        if (!m || m.sig !== String(body.sig || '') || !m.options.some((o) => o.n === n)) json(res, 409, { error: 'that question is no longer on their screen' });
-        else { const keys = m.nav ? [...Array(Math.abs(n - m.nav)).fill(n > m.nav ? 'down' : 'up'), 'enter'] : [String(n)]; // no numbers: walk the cursor there and confirm
-          const ok = await hcDo(['keys', me.herdrName, ...keys]); json(res, ok ? 200 : 502, ok ? { ok: true } : { error: 'could not press the key' }); }
-      }
       else json(res, 404, { error: 'not found' });
       return true;
     }
@@ -698,14 +726,16 @@ export function createHub({ port, stuck, agents, teamDir }) {
     if (p === '/api/push/subscribe') {
       const s = b.sub || {};
       if (!/^https:\/\//.test(String(s.endpoint || '')) || !s.keys || !s.keys.p256dh || !s.keys.auth) { json(res, 400, { error: 'bad subscription' }); return true; }
-      const subs = (await readJson(SUBS, [])).filter((x) => x.endpoint !== s.endpoint);
-      subs.push({ endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth }, port, added: new Date().toISOString() });
-      await writeJson(SUBS, subs.slice(-20));
+      await withLock(SUBS, async () => { // every floor rewrites this file: one at a time, or a phone added on one floor is lost
+        const subs = (await readJson(SUBS, [])).filter((x) => x.endpoint !== s.endpoint);
+        subs.push({ endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth }, port, added: new Date().toISOString() });
+        await writeJson(SUBS, subs.slice(-20));
+      });
       const sent = await sendAll({ title: 'Notifications are on', body: 'You will hear from every office here.', port, hash: '', tag: 'hello' }, s.endpoint);
       json(res, 200, { ok: true, status: sent[0] || 0 });
       return true;
     }
-    if (p === '/api/push/unsubscribe') { await writeJson(SUBS, (await readJson(SUBS, [])).filter((x) => x.endpoint !== b.endpoint)); json(res, 200, { ok: true }); return true; }
+    if (p === '/api/push/unsubscribe') { await withLock(SUBS, async () => writeJson(SUBS, (await readJson(SUBS, [])).filter((x) => x.endpoint !== b.endpoint))); json(res, 200, { ok: true }); return true; }
     if (p === '/api/push/test') { json(res, 200, { status: await sendAll({ title: 'Test from the office', body: 'This is how a notification looks.', port, hash: '', tag: 'test' }, b.endpoint || null) }); return true; }
     json(res, 404, { error: 'not found' });
     return true;

@@ -16,25 +16,35 @@ model and tools as <who> (--model fable|opus|sonnet|haiku, or a full model id, r
 Claude runtimes only, not Codex; use it when __OWNER__ asks for a model), appears in the team's Herdr space and 3D office, and is gone after release.
 Only the team's lead can hire or release. At most `maxTemps` (team.json, default 2) at once per team."""
 import json, os, sys, subprocess, datetime, time, fcntl
-HOME = os.path.expanduser("~"); HC = f"{HOME}/.local/bin/hc"
-def _registry():  # the one list of floors (office-floors, next to this tool)
-    import importlib.machinery, importlib.util
-    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "office-floors")
-    l = importlib.machinery.SourceFileLoader("office_floors", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
-DIRS = [f["teamDir"] for f in _registry().load()]   # every floor in the registry (office-floors)
+sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import teamlib as L
+HOME = L.HOME; HC = L.HC
 def sh(*a): return subprocess.run(a, capture_output=True, text=True)
 def now(): return datetime.datetime.now().isoformat(timespec="seconds")
-def teams():
-    out = []
-    for d in DIRS:
-        try: out.append((d, json.load(open(f"{d}/team.json"))))
-        except Exception: pass
-    return out
+def teams(): return [(d, t) for d, t, _ in L.teams()]   # the floors' teams
 def temps(d):
-    try: return json.load(open(f"{d}/temps.json"))
-    except Exception: return []
-def save(d, lst):
-    tmp = f"{d}/temps.json.tmp"; json.dump(lst, open(tmp, "w"), indent=2, ensure_ascii=False); os.replace(tmp, f"{d}/temps.json")
+    x = L.load(f"{d}/temps.json", [])   # unreadable: stop, never write a list without the temps it had
+    return x if isinstance(x, list) else []
+def save(d, lst): L.save(f"{d}/temps.json", lst, indent=2)
+def locked(d):
+    """Every read-modify-write of temps.json holds this (hire, done, release)."""
+    f = open(f"{d}/.temps.lock", "w"); fcntl.flock(f, fcntl.LOCK_EX); return f
+def tell(name, msg): return L.deliver(name, msg, "team-temp")
+def jira_key(t, key):
+    """Only a key of a Jira project this floor has gets the handover posted (CRM-1 on a floor without Jira does not)."""
+    return any(p.get("jiraProject") and key.startswith(p["jiraProject"] + "-") for p in t.get("projects", []))
+def still_live(name):
+    """False only when Herdr says the terminal is gone or not live; if it cannot be asked, it may still be running."""
+    r = sh(HC, "get", name, "--json")
+    try: j = json.loads((r.stdout or r.stderr).strip().splitlines()[-1])
+    except Exception: return True
+    if (j.get("error") or {}).get("kind") == "not_found": return False
+    return j.get("state") == "live" if "state" in j else True
+def end_session(name):
+    """Stop a temp's terminal; True only once it is confirmed gone."""
+    sh(HC, "kill", name); time.sleep(1)
+    if still_live(name): return False
+    sh(HC, "rm", name); return True
 def log(d, x): open(f"{d}/temps-log.jsonl", "a").write(json.dumps(x, ensure_ascii=False) + "\n")
 MODELS = {"fable": "claude-fable-5-2", "opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}
 def opts(args):
@@ -114,9 +124,14 @@ elif cmd == "hire":
     if o["as"] != lead: sys.exit(f"only the team lead ({lead}) hires temps on {t.get('name')}")
     if who == lead: sys.exit("the lead is not cloned; hire a copy of the person who would do the task")
     base = next(p for p in t["personas"] if p["herdrName"] == who)
-    lock = open(f"{d}/.temps.lock", "w"); fcntl.flock(lock, fcntl.LOCK_EX)
-    cur = temps(d); cap = int(t.get("maxTemps", 2))
-    if len(cur) >= cap: sys.exit(f"{t.get('name')} already has {len(cur)} temps (limit {cap}). Release one first, or ask __OWNER__ to raise maxTemps.")
+    lock = locked(d)
+    now_p = next((q for q in (L.read_quiet(f"{d}/team.json", {}) or {}).get("personas", []) if q.get("herdrName") == who), None)
+    if not now_p or now_p.get("leaving"):   # read again under the temps lock (team-person remove checks copies under it)
+        sys.exit(f"{who} is {'being removed from' if now_p else 'no longer on'} the team: no temp copies of them")
+    cur = temps(d); cap = int(t.get("maxTemps", 2)); busy = [x for x in cur if x.get("state") not in ("done", "leaving")]
+    if len(busy) >= cap: sys.exit(f"{t.get('name')} already has {len(busy)} temps at work (limit {cap}). Release one first, or ask __OWNER__ to raise maxTemps.")
+    idle = [x["herdrName"] for x in cur if x.get("state") == "done"]
+    if idle: print(f"note: {', '.join(idle)} reported done and is still hired: read the handover and release it (team-temp release NAME --as {o['as']})", file=sys.stderr)
     if any(x.get("ticket") == o["ticket"] for x in cur): sys.exit(f"a temp is already on {o['ticket']}")
     taken = {p["herdrName"] for _, tt in teams() for p in tt["personas"]} | {x["herdrName"] for dd, _ in teams() for x in temps(dd)}
     n = 2
@@ -155,27 +170,40 @@ elif cmd == "hire":
     labels = ["--label", f"herdr.tab={prefix}{name}", "--label", f'team.persona={base["slug"]}', "--label", "team.temp=1"]
     if sp: labels = ["--label", f'herdr.space={sp[0]["id"]}'] + labels
     os.makedirs(f"{d}/work/temps", exist_ok=True)
+    x["state"] = "starting"; cur.append(x); save(d, cur)   # recorded BEFORE a paid session starts: never one nobody tracks
     res = sh(HC, "run", "--bg", "--keep", "--no-parent", "--name", name, "--cwd", d, *labels, "--", "env", f"TEAM_DIR={d}", *argv)
-    if res.returncode != 0: sys.exit("could not start the temp: " + res.stderr.strip()[:300])
-    cur.append(x); save(d, cur)
+    if res.returncode != 0:
+        if still_live(name): sys.exit(f"{name} may have started but did not say so ({res.stderr.strip()[:200]}); it stays listed: check it, then team-temp release {name} --as {lead} --no-handover \"failed start\"")
+        save(d, [y for y in temps(d) if y["herdrName"] != name]); sys.exit("could not start the temp: " + res.stderr.strip()[:300])
+    for y in cur:
+        if y["herdrName"] == name: y["state"] = "working"
+    save(d, cur)
     time.sleep(2); sh("herdr-app", "do", "tab.rename", json.dumps({"id": f"{prefix}{name}", "name": f"{first} {n} · temp" + (f" · {mname}" if model else "")}))
-    sh(f"{HOME}/.local/bin/team-card", "take", o["ticket"], "--as", name)   # the card is the temp's to move
-    sh(HC, "send", who, f"FYI from {lead}: {o['ticket']} is being done by a temp copy of you, `{name}`. Leave that card alone unless {lead} says otherwise; if `{name}` asks you something, answer briefly.")
-    print(f"hired {name} (copy of {who}{', on ' + model if model else ''}) for {o['ticket']}. Talk to it with: hc send {name} \"...\". Let it go with: team-temp release {name} --as {lead}")
+    tc = sh(f"{HOME}/.local/bin/team-card", "take", o["ticket"], "--as", name, "--by", lead)   # the card is the temp's to move, given by the lead
+    if tc.returncode:   # the temp cannot work a card it does not hold: undo the hire instead of leaving it half done
+        why = (tc.stderr or tc.stdout).strip()[:200]
+        if not end_session(name):   # still running: it stays listed (leaving), so it is never a paid session nobody tracks
+            for y in cur:
+                if y["herdrName"] == name: y["state"] = "leaving"
+            save(d, cur); sys.exit(f"not hired: {o['ticket']} could not be given to {name} ({why}), and its session did not stop; it is listed as leaving: team-temp release {name} --as {lead} --no-handover \"failed hire\"")
+        save(d, [y for y in temps(d) if y["herdrName"] != name])   # still under the hire's lock
+        sys.exit(f"not hired: {o['ticket']} could not be given to {name} ({why})")
+    tell(who, f"FYI from {lead}: {o['ticket']} is being done by a temp copy of you, `{name}`. Leave that card alone unless {lead} says otherwise; if `{name}` asks you something, answer briefly.")
+    print(f"hired {name} (copy of {who}{', on ' + model if model else ''}) for {o['ticket']}. Talk to it with: hc send {name} -- \"...\". Let it go with: team-temp release {name} --as {lead}")
 
 elif cmd == "done":
     if not pos: sys.exit('usage: team-temp done <temp> "one-line result"')
     d, t, x = find_temp(pos[0]); result = " ".join(pos[1:]) or "finished"
     bad = hcheck(d, x)
     if bad: sys.exit(f"not done yet: {bad}. Complete {short(hpath(d, x))} and run this again.")
-    if x.get("ticket"):
+    if x.get("ticket") and jira_key(t, x["ticket"]):
         r = sh(f"{HOME}/.local/bin/team-jira", "comment", x["ticket"], "Handover notes\n\n" + open(hpath(d, x)).read().split("\n", 1)[1].lstrip())
         print("handover posted on " + x["ticket"] if r.returncode == 0 else f"could not post the handover on {x['ticket']} ({(r.stderr or r.stdout).strip()[:120]}); paste it there yourself")
-    cur = temps(d)
-    for y in cur:
-        if y["herdrName"] == x["herdrName"]: y["state"] = "done"; y["result"] = result; y["doneAt"] = now()
-    save(d, cur)
-    sh(HC, "send", x["hiredBy"], f'Temp {x["herdrName"]} says {x.get("ticket")} is finished: "{result}". Read the handover at {short(hpath(d, x))} (also posted on the card). Check it says what was created (users, test data, credentials and where they are kept) and what is left; ask the temp for anything missing BEFORE releasing, afterwards nobody can answer. If it is right, let the temp go with: team-temp release {x["herdrName"]} --as {x["hiredBy"]}. If not, tell it what is missing (hc send {x["herdrName"]} "...").')
+    lock = locked(d); cur = temps(d)
+    for y in cur:   # a temp already being released stays leaving (it can never take a card again)
+        if y["herdrName"] == x["herdrName"] and y.get("state") != "leaving": y["state"] = "done"; y["result"] = result; y["doneAt"] = now()
+    save(d, cur); lock.close()
+    tell(x["hiredBy"], f'Temp {x["herdrName"]} says {x.get("ticket")} is finished: "{result}". Read the handover at {short(hpath(d, x))} (also posted on the card). Check it says what was created (users, test data, credentials and where they are kept) and what is left; ask the temp for anything missing BEFORE releasing, afterwards nobody can answer. If it is right, let the temp go with: team-temp release {x["herdrName"]} --as {x["hiredBy"]}. If not, tell it what is missing (hc send {x["herdrName"]} -- "...").')
     print(f'told {x["hiredBy"]}. Stay available until you are released.')
 
 elif cmd == "release":
@@ -183,16 +211,36 @@ elif cmd == "release":
     d, t, x = find_temp(pos[0])
     if o.get("as") not in (t.get("lead"), "__OWNER_ID__"): sys.exit(f"only the team lead ({t.get('lead')}) or __OWNER__ releases temps")
     bad = hcheck(d, x)
-    if (bad or x.get("state") != "done") and not o.get("no-handover"):
+    if (bad or x.get("state") not in ("done", "leaving")) and not o.get("no-handover"):
         why = bad or "the temp has not reported done"
-        sys.exit(f'not released: {why}. Ask it to finish its handover (hc send {x["herdrName"]} "Complete your handover and run team-temp done"). If the temp is broken and cannot write one, write what you know in {short(hpath(d, x))} yourself and use --no-handover "reason".')
+        sys.exit(f'not released: {why}. Ask it to finish its handover (hc send {x["herdrName"]} -- "Complete your handover and run team-temp done"). If the temp is broken and cannot write one, write what you know in {short(hpath(d, x))} yourself and use --no-handover "reason".')
     if o.get("no-handover"): x["noHandover"] = o["no-handover"] if isinstance(o["no-handover"], str) else "no reason given"
     x["handover"] = short(hpath(d, x))
-    sh(HC, "send", x["of"], f'Your temp {x["herdrName"]} has finished {x.get("ticket")} and is leaving. Its handover is at {x["handover"]}: read it now and copy into your memory file what you will need later (what it created, where credentials are kept, what is left). The card is yours again.')
-    held = json.loads(sh(f"{HOME}/.local/bin/team-card", "ls", "--owner", x["herdrName"], "--json").stdout or "{}")
-    for k in held: sh(f"{HOME}/.local/bin/team-card", "take", k, "--as", x["of"])   # anything the temp still held goes back to the owner
-    sh(HC, "kill", x["herdrName"]); time.sleep(1); sh(HC, "rm", x["herdrName"])
-    save(d, [y for y in temps(d) if y["herdrName"] != x["herdrName"]])
+    lock = locked(d); cur = temps(d)   # from now on no card can be handed to it (team-card refuses a temp that is leaving)
+    for y in cur:
+        if y["herdrName"] == x["herdrName"]: y["state"] = "leaving"
+    save(d, cur); lock.close()
+    def give_back():   # anything the temp still holds goes back to whoever it is a copy of
+        ls = sh(f"{HOME}/.local/bin/team-card", "ls", "--owner", x["herdrName"], "--json")
+        try: held = json.loads(ls.stdout) if ls.returncode == 0 else None
+        except Exception: held = None
+        if not isinstance(held, dict): sys.exit(f'not released: the cards {x["herdrName"]} holds could not be read ({(ls.stderr or ls.stdout).strip()[:160]}). Try again.')
+        for k in held:
+            tc = sh(f"{HOME}/.local/bin/team-card", "take", k, "--as", x["of"], "--by", o["as"])
+            if tc.returncode: sys.exit(f'not released: {k} could not go back to {x["of"]} ({(tc.stderr or tc.stdout).strip()[:200]}). Move it with team-card, then run this again.')
+    give_back()
+    tell(x["of"], f'Your temp {x["herdrName"]} has finished {x.get("ticket")} and is leaving. Its handover is at {x["handover"]}: read it now and copy into your memory file what you will need later (what it created, where credentials are kept, what is left). The card is yours again.')   # only now that its cards are back
+    k = sh(HC, "kill", x["herdrName"]); time.sleep(1)
+    if still_live(x["herdrName"]):   # its session did not end (or Herdr cannot say): it stays listed, marked leaving
+        lock = locked(d); cur = temps(d)
+        for y in cur:
+            if y["herdrName"] == x["herdrName"]: y["state"] = "leaving"
+        save(d, cur); lock.close()
+        sys.exit(f'{x["herdrName"]}: its session could not be ended ({(k.stderr or k.stdout).strip()[:120]}); it stays listed as leaving. Run this again in a minute.')
+    sh(HC, "rm", x["herdrName"])
+    give_back()   # once more: a card handed over just before it was marked leaving
+    lock = locked(d)
+    save(d, [y for y in temps(d) if y["herdrName"] != x["herdrName"]]); lock.close()
     x["releasedAt"] = now(); x["releasedBy"] = o["as"]; log(d, x)
     print(f'{x["herdrName"]} released.')
 else: print(__doc__)

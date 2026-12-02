@@ -15,9 +15,18 @@
   team-peer home [<building>|none]               the building where your owner reads requests. With it set, every request or
                                                  note to the owner (team-ask ... --to __OWNER_ID__) also lands in their box there,
                                                  and their answer comes back and closes it here. Only the owner sets this.
+  team-peer flush                                send again the answers that could not reach another building (link down);
+                                                 the watchdog does this on its own
+  team-peer forget <building>                    remove a building that is not connected (its key, name and switches), so it
+                                                 can introduce itself again with a new key. Only the owner does this.
+
+Ending a connection (decline or disconnect, from either side) also switches off what was granted to that building:
+shared requests, chats, and requests to the owner. Connecting again starts with them off.
 
 <building> is its id or the start of its name. Store: ~/.omniloy-team/peers.json (connections), peers-seen.json (what was found)."""
 import sys, os, json, time, secrets, subprocess, urllib.request, urllib.error, fcntl, re, socket
+sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import teamlib as L
 H = os.path.expanduser; D = H("~/.omniloy-team"); F = D + "/peers.json"; SEEN = D + "/peers-seen.json"; VISITS = D + "/visits.json"
 os.makedirs(D, exist_ok=True)
 def load(f, dflt):
@@ -28,7 +37,7 @@ def save(f, d):
 class Box:   # one writer at a time
     def __enter__(self):
         self.l = open(F + ".lock", "w"); fcntl.flock(self.l, fcntl.LOCK_EX)
-        self.d = load(F, {}); self.d.setdefault("peers", {})
+        self.d = L.load(F, {}) or {}; self.d.setdefault("peers", {})   # unreadable: stop, never mint a new identity over it
         if not self.d.get("me"): self.d["me"] = {"id": secrets.token_hex(4), "name": socket.gethostname().split(".")[0] + " office", "owner": ""}
         return self.d
     def __exit__(self, *a):
@@ -51,14 +60,66 @@ def call(pid, path, body=None, floor=None, timeout=8):
                                          headers={"content-type": "application/json", "x-peer-id": d["me"]["id"], "x-peer-key": p.get("key", "")})
             return json.load(urllib.request.urlopen(req, timeout=timeout))
         except urllib.error.HTTPError as e:
-            try: return json.load(e)
-            except Exception: err = f"HTTP {e.code}"
+            try: r = json.load(e)
+            except Exception: r = None
+            if e.code in (408, 429) or e.code >= 500:   # the building is there but could not take it now: try again later
+                return {**(r if isinstance(r, dict) else {}), "error": (r or {}).get("error") if isinstance(r, dict) and r.get("error") else f"HTTP {e.code}", "unreached": True}
+            if isinstance(r, dict): return r
+            err = f"HTTP {e.code}"
         except Exception as e: err = str(e)[:120]
-    return {"error": err}
-def visit(v):   # shown in the rooms: someone teleports out, or a visitor arrives (see travel.js)
-    l = open(VISITS + ".lock", "w"); fcntl.flock(l, fcntl.LOCK_EX)
-    now = int(time.time() * 1000); items = [x for x in load(VISITS, []) if x.get("until", 0) > now - 60000]
-    items.append({"id": secrets.token_hex(5), "ts": now, **v}); save(VISITS, items); fcntl.flock(l, fcntl.LOCK_UN)
+    return {"error": err, "unreached": True}   # no answer from the building at all (link down), or it failed: try again later
+# Answers to another building's requests that could not travel yet (link down): kept here until that building takes
+# them, tried again by `team-peer flush` (the watchdog runs it with its outbox). Never dropped silently.
+POUT = D + "/peer-outbox.json"
+def flush_all(only=None):
+    """Tell each building the connection change waiting for it (peers.json "tell"), then send what the peer outbox
+    holds, oldest first; after one that cannot go, nothing more to that building this time. One flush at a time on
+    this computer (a lock held across the network calls), so nothing sent later overtakes something sent earlier.
+    Returns one line per item tried."""
+    lk = open(D + "/peer-flush.lock", "w"); fcntl.flock(lk, fcntl.LOCK_EX)
+    try: return _flush(only)
+    finally: fcntl.flock(lk, fcntl.LOCK_UN); lk.close()
+def _flush(only):
+    out, stuck = [], set()
+    d = L.load(F, {}) or {}
+    for pid, p in (d.get("peers") or {}).items():
+        if only and pid != only: continue
+        for t in list(p.get("tells") or []):   # oldest first; the first that cannot go stops that building
+            r = call(pid, "/peer/state", {"status": t.get("status"), "verb": t.get("verb"), "from": d.get("me") or {}})
+            if r.get("unreached"): stuck.add(pid); out.append(f'{t.get("verb")} to {pid}: still waiting ({r.get("error")})'); break
+            with Box() as d2:   # sent (or refused for good): that one is done
+                q = (d2["peers"].get(pid) or {}); q["tells"] = [x for x in q.get("tells") or [] if x.get("seq") != t.get("seq")]
+                if not q["tells"]: q.pop("tells")
+            out.append(f'{t.get("verb")} to {pid}: ' + ("sent back" if r.get("ok") else "refused by the other building: " + str(r.get("error"))))
+    if not os.path.exists(POUT): return out
+    with Pout() as q: todo = list(q)
+    for item in todo:
+        pid = item.get("peer")
+        if (only and pid != only) or pid in stuck: continue
+        r = call(pid, item.get("path", "/peer/answer"), item.get("body") or {})
+        if r.get("unreached"): stuck.add(pid); out.append(f'#{item.get("req")} to {pid}: still waiting ({r.get("error")})'); continue
+        with Pout() as q: q[:] = [i for i in q if i != item]
+        out.append(f'#{item.get("req")} to {pid}: ' + ("sent back" if r.get("ok") else "refused by the other building: " + str(r.get("error"))))
+    return out
+def flush_peer(pid):
+    lines = flush_all(pid)
+    return "sent" if lines and all("still waiting" not in l and "refused" not in l for l in lines) else (lines[-1].split(": ", 1)[-1] if lines else "sent")
+class Pout:
+    def __enter__(self):
+        self.l = open(POUT + ".lock", "w"); fcntl.flock(self.l, fcntl.LOCK_EX)
+        self.q = L.load(POUT, []) if os.path.exists(POUT) else []
+        if not isinstance(self.q, list): sys.exit(f"{POUT} cannot be read: left as it is")
+        return self.q
+    def __exit__(self, *a):
+        if a[0] is None or a[0] is SystemExit:
+            tmp = POUT + f".{os.getpid()}.tmp"; json.dump(self.q, open(tmp, "w"), indent=1, ensure_ascii=False); os.chmod(tmp, 0o600); os.replace(tmp, POUT)
+        fcntl.flock(self.l, fcntl.LOCK_UN)
+def visit(v):   # shown in the rooms: someone teleports out, or a visitor arrives (see travel.js); only a picture, never fatal
+    try:
+        l = open(VISITS + ".lock", "w"); fcntl.flock(l, fcntl.LOCK_EX)
+        now = int(time.time() * 1000); items = [x for x in load(VISITS, []) if x.get("until", 0) > now - 60000]
+        items.append({"id": secrets.token_hex(5), "ts": now, **v}); save(VISITS, items); fcntl.flock(l, fcntl.LOCK_UN)
+    except Exception: pass
 def teams():
     out = {}
     for b in load(D + "/building.json", {}).get("floors") or []:
@@ -79,6 +140,21 @@ def opts(a):
         if a[i].startswith("--"): o[a[i][2:]] = a[i + 1] if i + 1 < len(a) and not a[i + 1].startswith("--") else True; i += 2 if o[a[i][2:]] is not True else 1
         else: pos.append(a[i]); i += 1
     return o, pos
+def ungrant(p):   # a connection that ends takes its grants with it: a new one starts with nothing shared
+    p["chats"] = False; p["ask"] = False
+    for m in (p.get("my") or {}).values(): m["share"] = False
+# What left from here and is waiting for an answer from that building: (building, agent; "" for the owner, who
+# writes from the visitor page). An answer from a building is taken only against one of these, and uses it up.
+ASKED_DAYS = 30
+def asked_add(d, pid, agent):
+    cut = time.time() - ASKED_DAYS * 86400
+    d["asked"] = [x for x in d.get("asked") or [] if x.get("ts", 0) > cut] + [{"peer": pid, "agent": agent or "", "ts": time.time()}]
+def asked_take(d, pid, agent):
+    cut = time.time() - ASKED_DAYS * 86400; lst = [x for x in d.get("asked") or [] if x.get("ts", 0) > cut]
+    i = next((i for i, x in enumerate(lst) if x.get("peer") == pid and x.get("agent", "") == (agent or "")), None)
+    if i is not None: lst.pop(i)
+    d["asked"] = lst
+    return i is not None
 def status_line(p): return {"none": "not connected", "out": "request sent", "in": "wants to connect", "on": "connected", "paused": "paused"}.get(p.get("status", "none"), p.get("status"))
 
 a = sys.argv[1:]; c = a[0] if a else ""; o, pos = opts(a[1:])
@@ -86,7 +162,12 @@ if c == "me":
     with Box() as d:
         if o.get("name"): d["me"]["name"] = o["name"]
         if o.get("owner"): d["me"]["owner"] = o["owner"]
-        print(json.dumps(d["me"], ensure_ascii=False))
+        me = dict(d["me"])
+    # the name card other computers read over ssh (peer-link.mjs), written only here and always from the floors list,
+    # so a test floor run from a checkout cannot replace it with its own floors (every floor runs `team-peer me` at start)
+    card = {"id": me.get("id"), "name": me.get("name"), "owner": me.get("owner"), "floors": [{"port": f["port"], "name": f["name"], "dir": f["dir"]} for f in L.floors()]}
+    if L.read_quiet(D + "/building.json", None) != card: L.save(D + "/building.json", card)
+    print(json.dumps(me, ensure_ascii=False))
 elif c == "ls":
     with Box() as d: pass
     s = seen()
@@ -107,16 +188,20 @@ elif c in ("request", "accept", "decline", "disconnect", "pause", "resume"):
         elif c == "accept":
             if st != "in": sys.exit("they have not asked to connect")
             p["status"] = "on"
-        elif c in ("decline", "disconnect"): p["status"] = "none"; p.pop("pausedBy", None)
+        elif c in ("decline", "disconnect"): p["status"] = "none"; p.pop("pausedBy", None); ungrant(p)
         elif c == "pause":
             if st != "on": sys.exit("not connected")
             p["status"], p["pausedBy"] = "paused", "me"
         elif c == "resume":
             if st != "paused" or p.get("pausedBy") != "me": sys.exit("it was not paused from here" if st == "paused" else "not paused")
             p["status"] = "on"; p.pop("pausedBy", None)
+        if p["status"] == "on": p["met"] = True   # once connected, its key is kept (forget removes it)
         new = p["status"]; me = d["me"]
-    r = call(pid, "/peer/state", {"status": new, "verb": c, "from": me})
-    print(f'{p["name"]}: {status_line(p)}' + ("" if r.get("ok") else f' (they could not be told now: {r.get("error", "no answer")})'))
+        # what the other building must hear is saved WITH the new state (one write), in order, each change kept until it
+        # takes it (team-peer flush, also the watchdog's): an accept is never lost behind a later pause
+        p["tells"] = (p.get("tells") or [])[-49:] + [{"verb": c, "status": new, "seq": time.time()}]
+    r = flush_peer(pid)
+    print(f'{p["name"]}: {status_line(p)}' + ("" if r == "sent" else f' (they will be told as soon as they can take it: {r})'))
 elif c == "floor":
     with Box() as d:
         p = find(d, pos[0]); port = str(pos[1]); m = p.setdefault("my", {}).setdefault(port, {"on": True, "share": False})
@@ -134,14 +219,27 @@ elif c == "home":
         if pos: d["home"] = "" if pos[0] == "none" else find(d, pos[0])["id"]
         h = d["peers"].get(d.get("home") or "")
         print(f'requests to the owner also go to {h["name"]} ({status_line(h)})' if h else "requests to the owner stay in this building")
+elif c == "forget":
+    with Box() as d:
+        p = find(d, pos[0] if pos else sys.exit("which building?"))
+        if p.get("status", "none") not in ("none", "out"): sys.exit(f'{p["name"]} is {status_line(p)}: disconnect it first')
+        d["peers"].pop(p["id"]); d["sent"] = {k: v for k, v in (d.get("sent") or {}).items() if v != p["id"]}
+        if d.get("home") == p["id"]: d["home"] = ""
+    print(f'{p["name"]} forgotten: it can introduce itself again')
 elif c == "forward":   # called by team-ask for a request or note to the owner; the item as JSON on stdin
     x = json.load(sys.stdin)
     with Box() as d: p = d["peers"].get(d.get("home") or ""); me = d["me"]
     if not p: sys.exit(0)
     if p.get("status") != "on": sys.exit(f'not sent to {p["name"]} ({status_line(p)}): it waits here until the owner looks in this building')
     port, fl, me_p = person(x["from"])
+    with Box() as d:   # what went where, written BEFORE it goes: only that building may answer it (peers.mjs answerFits)
+        sent = d.setdefault("sent", {}); sent[str(x["id"])] = p["id"]
+        while len(sent) > 500: sent.pop(next(iter(sent)))
     r = call(p["id"], "/peer/message", {"to": "owner", "text": x["title"], "body": x.get("body", ""), "options": x.get("options") or [], "note": x.get("kind") == "note",
                                         "agent": x["from"], "name": str(x.get("name") or x["from"]).split(" ")[0], "building": me["name"], "fromFloor": fl["name"] if fl else "", "fromPort": int(port) if port else 0, "local": x["id"]})
+    if not r.get("ok") and not r.get("unreached"):   # refused there: no answer can come from there (unreached: it may have arrived)
+        with Box() as d:
+            if (d.get("sent") or {}).get(str(x["id"])) == p["id"]: d["sent"].pop(str(x["id"]))
     err = str(r.get("error", "no answer"))
     try: err = json.loads(err).get("error", err)
     except Exception: pass
@@ -157,9 +255,13 @@ elif c == "send":
     q = pos[1].lower(); tf = [f for f in floors_of(p["id"]) if str(f["port"]) == q or f["name"].lower().startswith(q)]
     if len(tf) != 1: sys.exit("which floor? " + ", ".join(f'{f["port"]} {f["name"]}' for f in floors_of(p["id"])))
     tf = tf[0]; text = pos[2].strip()
+    with Box() as d: asked_add(d, p["id"], who)   # its answer is taken only against this: written before it goes
     r = call(p["id"], "/peer/message", {"floor": tf["port"], "text": text, "agent": who, "name": me_p["name"].split(" ")[0], "color": me_p.get("color", "#888"),
                                         "fromFloor": fl["name"], "fromPort": int(port), "building": me["name"]}, floor=tf["port"])
-    if not r.get("ok"): sys.exit("not delivered: " + str(r.get("error", "no answer")))
+    if not r.get("ok"):
+        if not r.get("unreached"):   # refused there; when the link failed it may still have arrived, so its answer stays welcome
+            with Box() as d: asked_take(d, p["id"], who)
+        sys.exit("not delivered: " + str(r.get("error", "no answer")))
     lead = (tf.get("lead") or {}).get("name", "the lead").split(" ")[0]
     visit({"kind": "out", "floor": int(port), "who": who, "label": f'At {p["name"]} · with {lead}', "text": text[:160], "until": int(time.time() * 1000) + 14000})
     print(f'left with {lead} ({p["name"]}, {tf["name"]}) as request #{r.get("id")}. Their answer will arrive in your terminal.')
@@ -168,7 +270,8 @@ elif c == "incoming":   # called by the office server for what arrives from anot
     if kind == "hello":   # first contact through a new tunnel: remember who they are and how to reach their floors
         with Box() as d:
             fr = b["from"]; p = d["peers"].setdefault(fr["id"], {"id": fr["id"], "status": "none", "my": {}})
-            if p.get("key") and p["key"] != b.get("key") and p.get("status") in ("on", "paused", "in"): sys.exit(json.dumps({"error": "this building is already known with another key"}))
+            if p.get("key") and p["key"] != b.get("key") and (p.get("status") in ("on", "paused", "in") or p.get("met")):
+                sys.exit(json.dumps({"error": "this building is already known with another key (its owner here can remove it: team-peer forget)"}))
             p.update({"name": fr.get("name") or fr["id"], "owner": fr.get("owner", ""), "machine": b.get("machine", ""), "key": b.get("key", "")})
             s = seen(); s[fr["id"]] = {"floors": b.get("floors") or [], "at": int(time.time())}; save(SEEN, s)
             print(json.dumps({"ok": True, "me": d["me"], "status": p["status"]}))
@@ -181,12 +284,16 @@ elif c == "incoming":   # called by the office server for what arrives from anot
             elif verb == "accept" and st == "out": p["status"] = "on"; note = f'{p["name"]} accepted: your agents can now talk with it.'
             elif verb in ("decline", "disconnect"):
                 if st != "none": note = f'{p["name"]} {"declined the connection" if verb == "decline" else "disconnected"}.'
-                p["status"] = "none"; p.pop("pausedBy", None)
+                p["status"] = "none"; p.pop("pausedBy", None); ungrant(p)
             elif verb == "pause" and st == "on": p["status"], p["pausedBy"] = "paused", "them"; note = f'{p["name"]} paused the connection.'
             elif verb == "resume" and st == "paused" and p.get("pausedBy") == "them": p["status"] = "on"; p.pop("pausedBy", None); note = f'{p["name"]} resumed the connection.'
+            if p["status"] == "on": p["met"] = True
             name, owner = p["name"], p.get("owner") or "Someone"
-        if note == "ASK": ask("external", "--to", "owner", "--name", f"{owner} · {name}", "--peer", pid, "--connect", "--options", "Accept,Decline", f"{name} wants to connect its agents with yours. Accept?")
-        elif note: ask("external", "--to", "owner", "--note", "--name", name, "--peer", pid, note)
+            # what the owner must see is saved before the new state is: if it cannot be, nothing changes and the
+            # other building tries again (plain text: a 503); its request is kept in its peer outbox
+            if note == "ASK": r = ask("external", "--to", "owner", "--name", f"{owner} · {name}", "--peer", pid, "--connect", "--options", "Accept|Decline", f"{name} wants to connect its agents with yours. Accept?")
+            elif note: r = ask("external", "--to", "owner", "--note", "--name", name, "--peer", pid, note)
+            if note and r.returncode: raise RuntimeError("could not save it for the owner now: " + ((r.stderr or r.stdout).strip()[:160] or f"team-ask exit {r.returncode}"))
         print(json.dumps({"ok": True}))
     elif kind == "message":   # a person or an agent of another building writes to the lead of one of our floors
         d = load(F, {}); p = d.get("peers", {}).get(pid)
@@ -197,7 +304,7 @@ elif c == "incoming":   # called by the office server for what arrives from anot
             text = " ".join(str(b.get("text") or "").split()); body = str(b.get("body") or "")[:8000]
             if not text: sys.exit(json.dumps({"error": "empty message"}))
             if len(text) > 140: body = (text + "\n\n" + body).strip()
-            op = ",".join(str(o).replace(",", " ") for o in (b.get("options") or [])[:6])
+            op = "|".join(str(o).replace("|", "/") for o in (b.get("options") or [])[:6])
             r = ask("external", "--to", "owner", "--name", who, "--peer", pid, "--ref", json.dumps({"agent": b.get("agent") or "", "fromPort": b.get("fromPort"), "local": b.get("local")}),
                     *(["--note"] if b.get("note") else []), *(["--options", op] if op else []), *(["--body", body] if body else []), text[:140])
             if r.returncode: sys.exit(json.dumps({"error": (r.stderr or r.stdout).strip()[:200]}))
@@ -218,18 +325,53 @@ elif c == "incoming":   # called by the office server for what arrives from anot
     elif kind == "answer":   # the lead over there answered something that left from here
         ref = b.get("ref") or {}; who = b.get("lead") or "The lead"; nm = (load(F, {}).get("peers", {}).get(pid) or {}).get("name", "the other building")
         if ref.get("local"):   # it was a request to the owner opened here: closing it tells the agent and frees their card
-            r = ask("answer", str(int(ref["local"])), str(b.get("text", "")))
-            print(json.dumps({"ok": r.returncode == 0, **({} if r.returncode == 0 else {"error": (r.stderr or r.stdout).strip()[:200]})})); sys.exit()
-        msg = f'{who} ({nm}) answered "{str(b.get("title", ""))[:80]}": {b.get("text", "")}'
-        if ref.get("agent") and hc("send", ref["agent"], msg).returncode == 0: print(json.dumps({"ok": True})); sys.exit()
-        ask("external", "--to", "owner", "--note", "--name", f"{who} · {nm}", "--peer", pid, *(["--body", b.get("text", "")] if len(msg) > 140 else []), msg[:140])
+            r = ask("answer", str(int(ref["local"])), str(b.get("text", "")), "--as", "__OWNER_ID__")
+            if r.returncode:   # not saved here: plain text, so the other building keeps the answer and tries again (503)
+                sys.exit("could not save the answer now: " + ((r.stderr or r.stdout).strip()[:200] or f"team-ask exit {r.returncode}"))
+            with Box() as d: (d.get("sent") or {}).pop(str(int(ref["local"])), None)
+            print(json.dumps({"ok": True})); sys.exit()
+        ag = str(ref.get("agent") or ""); msg = f'{who} ({nm}) answered "{str(b.get("title", ""))[:80]}": {b.get("text", "")}'
+        to_agent = bool(ag and ag in L.people(admin=True)); queued = None
+        try:
+            with Box() as d:   # one at a time: is something from here waiting for this answer? keep the answer safe, then use the record up
+                cut = time.time() - ASKED_DAYS * 86400
+                if not any(x.get("peer") == pid and x.get("agent", "") == ag and x.get("ts", 0) > cut for x in (d.get("asked") or [])):
+                    sys.exit(json.dumps({"error": "nothing from here is waiting for an answer from your building"}))
+                if to_agent: queued = L.enqueue(ag, msg, "team-peer")   # on disk in their outbox (typed in just below)
+                else:
+                    r = ask("external", "--to", "owner", "--note", "--name", f"{who} · {nm}", "--peer", pid, *(["--body", b.get("text", "")] if len(msg) > 140 else []), msg[:140])
+                    if r.returncode: raise RuntimeError((r.stderr or r.stdout).strip()[:200] or f"team-ask exit {r.returncode}")
+                asked_take(d, pid, ag)   # saved with the store; if that save fails the answer is still kept: none is lost
+        except SystemExit: raise
+        except BaseException as e:
+            if queued is None: sys.exit(f"could not take the answer now ({type(e).__name__}: {str(e)[:160]}); try again later")   # plain text: a 503, retried
+        if queued is not None:
+            try: L.send_queued(ag, queued)
+            except Exception: pass   # it waits in the outbox; the watchdog types it in
         print(json.dumps({"ok": True}))
     else: sys.exit(json.dumps({"error": "unknown"}))
+elif c == "asked":   # called by peer-link before the owner's message to a visited building goes out (--undo: it did not)
+    with Box() as d:
+        if not pos or pos[0] not in d["peers"]: sys.exit("unknown building")
+        if o.get("undo"): asked_take(d, pos[0], "")
+        else: asked_add(d, pos[0], "")
 elif c == "answered":   # called by team-ask when one of ours answers an external request; JSON of the item on stdin
     x = json.load(sys.stdin); e = x.get("ext") or {}
     if e.get("connect"):
         v = "accept" if str(x.get("answer", "")).strip().lower().startswith("acc") else "decline"
-        print(subprocess.run([sys.argv[0], v, e["peer"]], capture_output=True, text=True).stdout.strip()); sys.exit()
-    r = call(e.get("peer"), "/peer/answer", {"ref": e.get("ref") or {}, "text": x.get("answer", ""), "title": x.get("title", ""), "lead": x.get("answeredBy", "")})
-    print("sent back" if r.get("ok") else "could not be sent back now: " + str(r.get("error")))
+        r = subprocess.run([sys.argv[0], v, e["peer"]], capture_output=True, text=True)
+        print(r.stdout.strip() or r.stderr.strip()[:200]); sys.exit(r.returncode)
+    body = {"ref": e.get("ref") or {}, "text": x.get("answer", ""), "title": x.get("title", ""), "lead": x.get("answeredBy", "")}
+    with Pout() as q:   # on disk before the call: a crash or a dead link leaves it queued, never lost
+        item = {"peer": e.get("peer"), "path": "/peer/answer", "body": body, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "req": x.get("id")}
+        q.append(item)
+    if o.get("queue"): print("kept"); sys.exit()   # --queue (team-ask): only kept; `team-peer flush` sends it
+    r = call(e.get("peer"), "/peer/answer", body)
+    if not r.get("unreached"):
+        with Pout() as q: q[:] = [i for i in q if i != item]
+    if r.get("ok"): print("sent back")
+    elif r.get("unreached"): print("could not be sent back now (" + str(r.get("error")) + "): it is kept and sent again when the link is back (team-peer flush)")
+    else: print("the other building refused it: " + str(r.get("error")))
+elif c == "flush":   # try again what could not travel (answers, connection changes); the watchdog runs this
+    for line in flush_all(): print(line)
 else: print(__doc__)

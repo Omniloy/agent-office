@@ -21,24 +21,33 @@ Jira never says which teammate holds a card; this local list does. No network ca
   team-card ls [--owner x] [--team name] [--json]     every card
   team-card log KEY                            its history (who held it, hand-overs, approvals)
 
+Only the holder (or the holder's team lead, or __OWNER__ with --as __OWNER_ID__) passes, finishes or marks a card.
+KEY is a Jira-style key: letters and digits, a dash, a number (APP-123).
 The rule: a card is always held by exactly one teammate, the one who has to act next. If you stop while you
 hold cards that are not waiting, the watchdog tells your Product lead. So before you stop: pass it, mark it
 waiting, or finish it. Store: ~/.omniloy-team/cards.json"""
-import json, os, sys, fcntl, datetime, subprocess
-HOME = os.path.expanduser("~"); STORE = f"{HOME}/.omniloy-team/cards.json"; LOG = f"{HOME}/.omniloy-team/cards-log.jsonl"
-def _registry():  # the one list of floors (office-floors, next to this tool)
-    import importlib.machinery, importlib.util
-    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "office-floors")
-    l = importlib.machinery.SourceFileLoader("office_floors", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
-DIRS = [f["teamDir"] for f in _registry().load()]   # every floor in the registry (office-floors)
-NAMES = {}
-for d in DIRS:
-    try: tj = json.load(open(f"{d}/team.json"))
-    except Exception: continue
-    ps = list(tj["personas"])
-    try: ps += json.load(open(f"{d}/temps.json"))
-    except Exception: pass
-    for p in ps: NAMES[p["herdrName"]] = {"team": tj.get("name", ""), "name": p["name"]}
+import json, os, sys, fcntl, datetime, subprocess, re
+sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import teamlib as L
+HOME = L.HOME; STORE = f"{L.SHARED}/cards.json"; LOG = f"{L.SHARED}/cards-log.jsonl"
+NAMES = {n: {"team": p["team"], "name": p["name"], "lead": p.get("lead") or n} for n, p in L.people().items()}   # everyone on the floors, and their temps
+LEAVING = {n for n, p in L.people().items() if p.get("temp") and p.get("state") == "leaving"}   # temps being released: no new cards
+def can_hold(n):
+    """Checked again inside the cards lock, right before the write: someone on the floors now (a temp being released,
+    or already gone, is not). team-temp release lists the temp's cards under this same lock after marking it leaving,
+    so a card written before that is handed back, and one written after is refused here."""
+    if n == "__OWNER_ID__": return True
+    p = L.people().get(n)
+    return bool(p) and not p.get("leaving") and not (p.get("temp") and p.get("state") == "leaving")   # leaving: team-person remove
+KEY = re.compile(r"[A-Z][A-Z0-9]+-\d+")
+def key_ok(k):
+    if not KEY.fullmatch(k): sys.exit(f'"{k}" is not a card key: letters and digits, a dash, a number (APP-123)')
+    return k
+def may(c, me, what):
+    """The holder moves a card; so may the holder's team lead (fixing a stalled card) and __OWNER__."""
+    h = c.get("owner")
+    if not h or me in (h, "__OWNER_ID__") or (NAMES.get(h) or {}).get("lead") == me: return
+    sys.exit(f"{c.get('key', 'that card')} is held by {h}, not you: only {h} (or their lead) can {what} it")
 def now(): return datetime.datetime.now().isoformat(timespec="seconds")
 def opts(args):
     o, pos, i = {}, [], 0
@@ -51,23 +60,24 @@ def opts(args):
 class Box:
     def __enter__(self):
         self.lock = open(STORE + ".lock", "w"); fcntl.flock(self.lock, fcntl.LOCK_EX)
-        try: self.d = json.load(open(STORE))
-        except Exception: self.d = {}
+        self.d = L.load(STORE, {})   # unreadable: stop here, never write an empty store over it
         return self.d
     def __exit__(self, et, *_):
-        if et is None:
-            tmp = STORE + ".tmp"; json.dump(self.d, open(tmp, "w"), indent=1, ensure_ascii=False); os.replace(tmp, STORE)
+        if et is None: L.save(STORE, self.d)
         fcntl.flock(self.lock, fcntl.LOCK_UN)
 def log(key, ev, **kw): open(LOG, "a").write(json.dumps({"ts": now(), "key": key, "ev": ev, **kw}, ensure_ascii=False) + "\n")
-def who(o, k="as"):
+def who(o, k="as", owner=False):
     w = o.get(k) or sys.exit(f"--{k} <your Herdr name> is required")
-    if w not in NAMES: sys.exit(f"--{k} must be one of {sorted(NAMES)}")
+    if w not in NAMES and not (owner and w == "__OWNER_ID__"): sys.exit(f"--{k} must be one of {sorted(NAMES)}")
     return w
 def line(k, c): return f'{k:10} {c["owner"]:9} {("OWNER APPROVES: " if c["waiting"].get("kind") == "approval" else "WAITING: ") + c["waiting"]["on"] if c.get("waiting") else "active":32.32} since {c["since"][5:16]}  {c.get("title", "")[:60]}'
 
 a = sys.argv[1:]
 if not a or a[0] in ("-h", "--help"): print(__doc__); sys.exit(0)
 cmd = a[0]; o, pos = opts(a[1:])
+USAGE = {"log": "team-card log KEY", "take": 'team-card take KEY --as <you> ["title"]', "wait": 'team-card wait KEY --as <you> "what/who outside the team"',
+         "approval": 'team-card approval KEY --as <you> "PR links"', "resume": "team-card resume KEY --as <you>", "done": "team-card done KEY --as <you>"}
+if cmd in USAGE and not pos: sys.exit("usage: " + USAGE[cmd])
 if cmd == "mine":
     me = pos[0] if pos else who(o)
     with Box() as d: mine = {k: c for k, c in d.items() if c["owner"] == me}
@@ -86,24 +96,43 @@ elif cmd == "log":
             if x["key"] == pos[0]: print(x["ts"][5:16], x["ev"], " ".join(f"{k}={v}" for k, v in x.items() if k not in ("ts", "key", "ev")))
     except FileNotFoundError: pass
 elif cmd == "take":
-    me = who(o); key = pos[0]
+    me = who(o, owner=True); key = key_ok(pos[0])
+    if me in LEAVING: sys.exit(f"{me} is a temp being released: it cannot take cards.")
+    by = who(o, "by", owner=True) if o.get("by") else me   # --by: the lead or __OWNER__ giving the card to someone (team-temp)
     with Box() as d:
         prev = d.get(key, {})
-        d[key] = {"owner": me, "team": NAMES[me]["team"], "since": now(), "title": " ".join(pos[1:]) or prev.get("title", ""), "waiting": None}
-    log(key, "take", by=me, prev=prev.get("owner", "")); print(f"{key} is yours.")
+        may({**prev, "key": key}, by, "take")   # a card someone else holds is taken only by them, their lead or __OWNER__
+        if not can_hold(me): sys.exit(f"{me} is not on the floors any more (a temp being released?): {key} was not taken.")
+        d[key] = {"owner": me, "team": (NAMES.get(me) or {}).get("team") or prev.get("team", ""), "since": now(), "title": " ".join(pos[1:]) or prev.get("title", ""), "waiting": None}
+    log(key, "take", by=by, to=me, prev=prev.get("owner", "")); print(f"{key} is yours." if by == me else f"{key} is {me}'s now.")
 elif cmd == "pass":
     if len(pos) < 3: sys.exit('usage: team-card pass KEY <to> --from <you> "what you need from them"')
-    me = who(o, "from"); key, to, msg = pos[0], pos[1], " ".join(pos[2:])
+    me = who(o, "from", owner=True); key, to, msg = key_ok(pos[0]), pos[1], " ".join(pos[2:])
     if to not in NAMES: sys.exit(f"<to> must be one of {sorted(NAMES)} (for __OWNER__ use team-ask request --to __OWNER_ID__ --ticket {key})")
+    if to in LEAVING: sys.exit(f"{to} is a temp being released: it cannot take cards. Pass {key} to someone else.")
     if to == me: sys.exit("that is you already")
-    with Box() as d:
-        prev = d.get(key, {})
-        d[key] = {"owner": to, "team": NAMES[to]["team"], "since": now(), "title": o.get("title") or prev.get("title", ""), "waiting": None}
-    log(key, "pass", by=me, to=to, msg=msg)
-    r = subprocess.run([f"{HOME}/.local/bin/hc", "send", to, f'{key} is yours now, from {me}: {msg}  (Your cards: team-card mine {to}. Reply to {me} with: hc send {me} "..." or hand the card back with team-card pass.)'], capture_output=True, text=True)
-    print(f"{key} passed to {to}" + ("; they were told." if r.returncode == 0 else "; they are not running now, they will see it in `team-card mine` when they start."))
+    queued = None
+    try:
+        with Box() as d:
+            prev = d.get(key, {})
+            may({**prev, "key": key}, me, "pass")
+            # the message to the new holder is on disk (their outbox) BEFORE the card changes hands; it is only ever typed
+            # in while the card really is theirs (ifCard), and taken back if the card cannot be saved
+            if not can_hold(to): sys.exit(f"{to} is not on the floors any more (a temp being released?): {key} was not passed.")
+            queued = L.enqueue(to, f'{key} is yours now, from {me}: {msg}  (Your cards: team-card mine {to}. Reply to {me} with: hc send {me} -- "..." or hand the card back with team-card pass.)', "team-card", if_card=(key, to))
+            d[key] = {"owner": to, "team": NAMES[to]["team"], "since": now(), "title": o.get("title") or prev.get("title", ""), "waiting": None}
+    except SystemExit: raise
+    except Exception as e:
+        if queued:
+            try: L.dequeue(to, queued)
+            except Exception: pass
+        sys.exit(f"{key} was not passed ({type(e).__name__}: {str(e)[:120]}). Nothing changed; try again.")
+    try: log(key, "pass", by=me, to=to, msg=msg)
+    except Exception: pass   # the history line is a convenience
+    r = L.send_queued(to, queued)
+    print(f"{key} passed to {to}; " + L.said(r, to) + ("." if r == "delivered" else " (it is also in `team-card mine`)."))
 elif cmd == "wait":
-    me = who(o); key = pos[0]; on = " ".join(pos[1:]) or sys.exit("say what or who outside the team you are waiting for")
+    me = who(o); key = key_ok(pos[0]); on = " ".join(pos[1:]) or sys.exit("say what or who outside the team you are waiting for")
     if not o.get("req") and on.split()[0].lower().strip(":,.") in NAMES: sys.exit(f"{on.split()[0]} is a teammate: hand the card over instead (team-card pass {key} {on.split()[0].lower()} --from {me} \"...\"), so it is theirs and they know.")
     with Box() as d:
         c = d.get(key) or {"owner": me, "team": NAMES[me]["team"], "since": now(), "title": ""}
@@ -111,19 +140,32 @@ elif cmd == "wait":
         c["waiting"] = {"on": on, "since": now(), "req": o.get("req")}; d[key] = c
     log(key, "wait", by=me, on=on); print(f"{key} marked waiting.")
 elif cmd == "approval":
-    me = who(o); key = pos[0]; on = " ".join(pos[1:]) or "pull requests ready"
+    me = who(o); key = key_ok(pos[0]); on = " ".join(pos[1:]) or "pull requests ready"
     with Box() as d:
         c = d.get(key) or {"owner": me, "team": NAMES[me]["team"], "since": now(), "title": ""}
         if c["owner"] != me: sys.exit(f"{key} is held by {c['owner']}, not you")
         c["waiting"] = {"on": on, "since": now(), "req": None, "kind": "approval"}; d[key] = c
     log(key, "approval", by=me, on=on); print(f"{key} marked as waiting for __OWNER__'s approval. He sees it in the office; the watchdog leaves it alone. When he approves or merges: team-card resume {key} --as {me}.")
 elif cmd == "resume":
-    key = pos[0]
+    if not pos: sys.exit("usage: team-card resume KEY --as <you>")
+    key = key_ok(pos[0])
+    if o.get("req") is not None:   # team-ask, once the request the card waited on is answered or cancelled
+        reqs = (L.read_quiet(f"{L.SHARED}/requests.json", {}) or {}).get("items") or []
+        x = next((x for x in reqs if str(x.get("id")) == str(o["req"])), None)
+        if x is not None and x.get("status") == "open": sys.exit(f"request #{o['req']} is still open: {key} keeps waiting on it")
+        me = o.get("as", "")
+    else: me = who(o, owner=True)
     with Box() as d:
-        if key in d and (o.get("req") is None or (d[key].get("waiting") or {}).get("req") == o["req"]): d[key]["waiting"] = None; d[key]["since"] = now()
-    log(key, "resume", by=o.get("as", "")); print(f"{key} active again.")
+        if key in d:
+            w = d[key].get("waiting") or {}
+            if o.get("req") is None: may({**d[key], "key": key}, me, "resume")   # only the holder, their lead or __OWNER__
+            elif str(w.get("req")) != str(o["req"]): sys.exit(f"{key} is not waiting on request #{o['req']}: nothing changed")
+            d[key]["waiting"] = None; d[key]["since"] = now()
+    log(key, "resume", by=me); print(f"{key} active again.")
 elif cmd == "done":
-    key = pos[0]
-    with Box() as d: prev = d.pop(key, None)
-    log(key, "done", by=o.get("as", "")); print(f"{key} off the list." if prev else f"{key} was not on the list.")
+    key = pos[0]; me = who(o, owner=True)
+    with Box() as d:
+        if key in d: may({**d[key], "key": key}, me, "close")
+        prev = d.pop(key, None)
+    log(key, "done", by=me); print(f"{key} off the list." if prev else f"{key} was not on the list.")
 else: print(__doc__)

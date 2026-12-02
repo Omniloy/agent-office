@@ -31,7 +31,7 @@ you; your chat is served by every floor through `hub.mjs` (routes `/api/chat`, `
 - **Two apps, one per kind of floor** (a dev floor and a business floor). Each is a plain Node server (`server.mjs`, no dependencies) plus static files
   in `public/`. An app serves a different team when started with `TEAM_DIR=<team folder> PORT=<port>`.
 - **Shared files.** These are identical in both apps. Edit them in `team-office` and copy them to `biz-office`:
-  `hub.mjs`, `peers.mjs`, `public/phone.css`, `public/sw.js`, `public/js/{phone,attention,floors,people,voice,chat,compose}.js`, `voice/`.
+  `hub.mjs`, `menu.mjs`, `peers.mjs`, `public/phone.css`, `public/sw.js`, `public/js/{phone,attention,floors,people,voice,chat,compose}.js`, `voice/`.
   Check with `cmp` afterwards.
 - **Not shared** (each app has its own, similar but different): `server.mjs`, `public/index.html`,
   `public/js/main.js`, `public/js/world.js` (the 3D room), `requests.js`, and `inbox.js`/`drafts.js` where present.
@@ -47,6 +47,9 @@ you; your chat is served by every floor through `hub.mjs` (routes `/api/chat`, `
   `lead`; `space`; `tabPrefix`; runtimes), `PROTOCOL.md`, and `memory/<slug>.md`. A person's instructions are
   `~/.claude/agents/<slug>.md` (Codex people get the same text as their first message). Runtimes: `claude`, `codex` (whichever
   are installed; `omniloy-team runtime <name> <runtime>` switches a person).
+- **Skills de la planta** (team office only, `skills.mjs`): the owner marks a floor's most relevant skills from the
+  More menu. Saved in `<team dir>/skill-focus.json` and in `PROTOCOL.md` between `<!-- skills:begin -->` and
+  `<!-- skills:end -->` (previous file in `PROTOCOL.md.bak-skills`). Edit the list from the office, not that block by hand.
 - **Shared state** lives in `~/.omniloy-team/`: `requests.json` (requests and notes to __OWNER__, tool `team-ask`),
   `cards.json` (`team-card`), `push/` (phone notifications), `voice/stt.json` (transcription), `remote.json` (who may
   come in over Tailscale).
@@ -192,7 +195,7 @@ When this handbook is wrong or incomplete, fix it as part of the change.
 ## Artifacts server (added 2026-11-14)
 
 - Server: `~/.omniloy-office/artifacts/server.mjs` on 127.0.0.1:4340, kept alive by LaunchAgent `com.omniloy.artifacts`
-  (log: `~/.omniloy-team/artifacts/.server.log`). Restart: `launchctl kickstart -k gui/$(id -u)/com.omniloy.artifacts`.
+  (log: `~/.omniloy-team/artifacts/.server.log`). Restart: on macOS `launchctl kickstart -k gui/$(id -u)/com.omniloy.artifacts`; on Linux `systemctl --user restart omniloy-artifacts` (Linux has no `~/Library` and no `launchctl`).
   Phone: the same port through `tailscale serve`, same door as the offices (`remote.json`).
 - Store: `~/.omniloy-team/artifacts/<herdrName>/<slug>/` (`index.html|mdx|md`, `meta.json`). Deleted pages go to `.trash/` for 7 days.
 - Tool: `~/.local/bin/team-artifact` (`new`, `ls`, `path`, `rm`). Skill for everyone: `local-artifact`

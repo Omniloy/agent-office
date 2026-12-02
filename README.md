@@ -53,11 +53,12 @@ You do not install this by hand. Clone the repo, open it with your coding agent 
 
 > Set up the agent office from this repo.
 
-The agent follows [`setup/SETUP.md`](setup/SETUP.md): it checks your Mac, asks you the decisions (your name and
-language, Claude Code or Codex or both, Jira or not, phone access, voice, a second machine), installs what is
-missing with your go-ahead, and verifies each step.
+The agent follows [`setup/SETUP.md`](setup/SETUP.md) on a Mac, or [`setup/SETUP-linux.md`](setup/SETUP-linux.md) on
+Linux (it lists only what differs and points back to `SETUP.md` for the rest). It checks your computer, asks you the
+decisions (your name and language, Claude Code or Codex or both, Jira or not, phone access, voice, a second machine),
+installs what is missing with your go-ahead, and verifies each step.
 
-Requirements: a Mac (Apple Silicon recommended), a Claude or ChatGPT subscription for the agent CLI you choose, and
+Requirements: a Mac (Apple Silicon recommended) or a Linux computer, a Claude or ChatGPT subscription for the agent CLI you choose, and
 about 15 minutes. Everything else is installed during setup.
 
 ## Update
@@ -65,6 +66,7 @@ about 15 minutes. Everything else is installed during setup.
 `git pull`, then ask your agent to "update the agent office", or run:
 
     python3 setup/install.py --config ~/.omniloy-office/install.json
+    python3 setup/install.py --config ~/.omniloy-office/install.json --only-services   # background services, only when they changed
 
 Apps, tools, panels and skills are replaced. Your team folders (people, protocols, memory, requests) are never
 overwritten; when the repo has a newer protocol it is left next to yours as `PROTOCOL.md.new`.
@@ -95,7 +97,7 @@ Everything travels inside ssh tunnels between 127.0.0.1 ports; no new port is op
 
 | In the repo | Installed to | What |
 |---|---|---|
-| `offices/team-office`, `offices/biz-office` | `~/.omniloy-office/` | The office web apps (Node, no build step) |
+| `offices/team-office` | `~/.omniloy-office/team-office` | The office web app every floor runs (Node, no build step). `offices/biz-office` is the Business floor's app |
 | `services/artifacts` | `~/.omniloy-office/artifacts` | Local pages server (port 4340) |
 | `bin/` | `~/.local/bin/` | `team-ask`, `team-card`, `team-person`, `team-peer`, `omniloy-team`, `office-restart`, `office-up` (recover after a reboot), `office-floor` (turn a floor off and on), `office-new-floor` (build a new floor from a spec, with a preview first; `--questions` and `--suggest-llm` serve the new-floor wizard), `office-floors` (the floor registry, `~/.omniloy-team/floors.json`: the one list of floors every app and tool reads), `team-memory` and friends |
 | `teams/dev`, `teams/biz`, `teams/admin` | `~/.omniloy-team`, `~/.omniloy-biz`, `~/.omniloy-admin` | Team definition, protocol, memory |

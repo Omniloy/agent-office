@@ -14,7 +14,7 @@ function start() {
   const click = (sel) => { const b = $(sel); if (b) b.click(); return !!b; };
   // The other offices run on this same machine, one port each.
   const OFFICES = (Array.isArray(window.__FLOOR_LIST__) ? window.__FLOOR_LIST__ : []).map((f) => [f.name, Number(f.port)]); // the floor registry (hub.mjs floorList)
-  if (!OFFICES.some(([, p]) => String(p) === location.port)) OFFICES.push([document.title || 'This floor', Number(location.port)]);
+  if (!window.__GUEST__ && !OFFICES.some(([, p]) => String(p) === location.port)) OFFICES.push([document.title || 'This floor', Number(location.port)]);
   const ICON = {
     office: '<path d="M3 10.5 12 4l9 6.5V20H3z"/><path d="M9.5 20v-6h5v6"/>',
     team: '<circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5c.6-3.3 3-5 6-5s5.4 1.7 6 5"/><circle cx="17.2" cy="9.5" r="2.4"/><path d="M17 14.6c2.3.2 3.7 1.7 4.2 4.4"/>',
@@ -49,7 +49,7 @@ function start() {
     const skip = new Set(['btn-home', 'btn-board', 'btn-more', 'btn-reqs', 'btn-open', 'btn-drafts']);
     const extra = () => [...document.querySelectorAll('.tools > button')].filter((b) => b.id && !skip.has(b.id) && getComputedStyle(b).display !== 'none' || b.id === 'btn-trace' || b.id === 'btn-clients');
     for (const b of extra()) { const row = document.createElement('button'); row.type = 'button'; row.innerHTML = `${esc(b.textContent.trim())}<small>›</small>`; row.onclick = () => { open(null); b.click(); }; menu.append(row); }
-    const sw = document.createElement('button'); sw.type = 'button'; sw.innerHTML = 'Switch office<small>›</small>'; sw.onclick = () => open('offices'); menu.append(sw);
+    if (OFFICES.length > 1) { const sw = document.createElement('button'); sw.type = 'button'; sw.innerHTML = 'Switch office<small>›</small>'; sw.onclick = () => open('offices'); menu.append(sw); }
     const fb = $('#btn-feed'); if (fb) fb.addEventListener('click', () => { if (!fb.closest('.psheet') || !$('#feed') || !$('#feed').classList.contains('hidden')) open(null); }); // opening the feed closes this menu; closing it must not close what replaced it
   }
   sheets.offices.querySelector('.pmenu').innerHTML = OFFICES.map(([name, port]) => {
@@ -236,6 +236,7 @@ function start() {
   addEventListener('focusout', () => { clearTimeout(typingOff); typingOff = setTimeout(() => { if (!document.activeElement || !document.activeElement.matches('input, textarea')) { root.classList.remove('typing'); scrollTo(0, 0); sync(); } }, 120); });
   // The page must never be pinched or scrolled as a whole: only the room and the sheets move.
   for (const ev of ['gesturestart', 'gesturechange']) addEventListener(ev, (e) => e.preventDefault(), { passive: false });
-  addEventListener('resize', sync); addEventListener('office-chat', sync); addEventListener('orientationchange', () => setTimeout(sync, 300));
+  addEventListener('resize', sync);
+  addEventListener('office-chat', () => { if (root.classList.contains('chat-on') && mine) open(null); else sync(); }); // a chat opened from More (the superadmin) is the sheet now: More goes addEventListener('orientationchange', () => setTimeout(sync, 300));
   sync(); badge();
 }

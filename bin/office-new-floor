@@ -233,7 +233,7 @@ def suggest_llm(purpose, repo, kind=None, vibe=""):
     exe = claude_bin()
     if not exe: return fallback("Claude Code (claude) is not installed here")
     avoid = {p.get("herdrName") for td, t, temps in team_files() for p in (t.get("personas") or []) + temps if isinstance(p, dict) and p.get("herdrName")}
-    try: avoid |= set(re.search(r"RESERVED = (\{[^}]*\})", open(f"{repo}/setup/install.py").read()).group(1).strip("{}").replace('"', "").replace(" ", "").split(","))
+    try: avoid |= set(re.findall(r'"([^"]+)"', re.search(r"RESERVED = (\{[^}]*\})", open(f"{repo}/setup/install.py").read()).group(1)))
     except Exception: pass
     roles = [p["role"] for p in base["people"]]
     import tempfile
@@ -602,7 +602,7 @@ def plan(spec, repo):
     existing = {p.get("herdrName"): os.path.basename(td) for td, t, temps in team_files() for p in (t.get("personas") or []) + temps if isinstance(p, dict)}
     reserved = set()
     if repo and os.path.exists(f"{repo}/setup/install.py"):
-        reserved = set(re.search(r"RESERVED = (\{[^}]*\})", open(f"{repo}/setup/install.py").read()).group(1).strip("{}").replace('"', "").replace(" ", "").split(","))
+        reserved = set(re.findall(r'"([^"]+)"', re.search(r"RESERVED = (\{[^}]*\})", open(f"{repo}/setup/install.py").read()).group(1)))
     repo_slugs = {os.path.basename(f)[:-3] for f in glob.glob(f"{repo}/teams/*/agents/*.md")} if repo else set()
     owner_id = ((cfg or {}).get("owner") or {}).get("id")
     people, seen = [], {"name": set(), "slug": set(), "herdrName": set()}

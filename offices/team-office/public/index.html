@@ -10,7 +10,7 @@
 <script>/* touch + phone mode: see js/phone.js */(function () { var q = new URLSearchParams(location.search), e = document.documentElement, t = navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches; if (q.has('embed')) return; if (t || q.has('phone')) e.classList.add('touch'); if ((t && Math.min(screen.width, screen.height) <= 600) || q.has('phone')) e.classList.add('phone'); })();</script>
 <title>Omniloy HQ</title>
 <link rel="icon" href="data:,">
-<script>window.__TOKEN__ = '%%OFFICE_TOKEN%%'; window.__FLOORS__ = %%OFFICE_FLOORS%%; window.__FLOOR_LIST__ = %%OFFICE_FLOOR_LIST%%;</script>
+<script>window.__TOKEN__ = '%%OFFICE_TOKEN%%'; window.__THEME__ = '%%OFFICE_THEME%%'; window.__FLOORS__ = %%OFFICE_FLOORS%%; window.__FLOOR_LIST__ = %%OFFICE_FLOOR_LIST%%;</script>
 <script type="importmap">
 { "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }
 </script>
@@ -37,6 +37,7 @@ button { cursor: pointer; }
 .brand .logo { width: 22px; height: 22px; border-radius: 6px; background: #fff url(/logo.svg) center / 72% no-repeat; color: transparent; display: grid; place-items: center; font-weight: 800; font-size: 12px; }
 .brand b { font-size: 14px; font-weight: 650; letter-spacing: -.01em; }
 .brand small { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.brand .room { color: var(--muted); font-size: 12.5px; font-weight: 500; } /* the theme's name for the room */
 .live { width: 7px; height: 7px; border-radius: 50%; background: var(--offline); flex: none; }
 .live.on { background: var(--working); }
 .stats { flex: 1 1 0; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 18px; height: 20px; overflow: hidden; }
@@ -195,7 +196,7 @@ textarea:focus, #cmd input:focus { border-color: var(--accent); }
 body.panel-open #cmd { left: calc((100vw - var(--panel-w)) / 2); width: min(560px, calc(100vw - var(--panel-w) - 300px)); }
 
 /* toasts + banner */
-#toasts { position: fixed; top: calc(var(--bar) + 12px); left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; align-items: center; z-index: 9; pointer-events: none; }
+#toasts { position: fixed; top: calc(var(--bar) + 12px); left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; align-items: center; z-index: 58; pointer-events: none; } /* over For you, the chat and what ontop.js raises (40+), under the terminal (60): a toast can carry a button */
 .toast { padding: 9px 14px; display: flex; gap: 9px; align-items: center; font-size: 13px; animation: drop .3s ease-out; pointer-events: auto; }
 .toast.err { border-color: rgba(251, 113, 133, .5); }
 @keyframes drop { from { opacity: 0; transform: translateY(-10px); } }
@@ -234,6 +235,8 @@ body.embed .tag .bubble small { font-size: 12.5px; }
 .ask .atitle { margin-top: 5px; font-size: 14px; line-height: 1.38; overflow-wrap: anywhere; }
 .ask .abody { margin-top: 5px; color: var(--muted); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
 .ask .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.acts.arming { animation: menu-arm 1.5s linear forwards; } /* a card that just appeared: its buttons wake up (main.js menuArming) */
+@keyframes menu-arm { from { opacity: .35; } 90% { opacity: .35; } to { opacity: 1; } }
 .ask button { border: 1px solid var(--line); background: var(--glass-2); border-radius: var(--r-s); padding: 4px 10px; font-size: 12.5px; text-align: left; }
 .ask button:hover { border-color: var(--muted); }
 .ask button.pri { background: var(--text); color: var(--panel); border-color: var(--text); font-weight: 600; }
@@ -274,7 +277,7 @@ html body #requests, html body.panel-open #requests, html body.clients-open #req
 <div id="labels"></div>
 
 <header class="top">
-  <div class="brand"><div class="logo">O</div><b>Omniloy HQ</b><i class="live" id="live" title="Connection to the local server"></i><small id="clock">connecting…</small></div>
+  <div class="brand"><div class="logo">O</div><b>Omniloy HQ</b><span class="room" id="room-name" hidden></span><i class="live" id="live" title="Connection to the local server"></i><small id="clock">connecting…</small></div>
   <div class="stats" id="stats"></div>
   <div class="tools">
     <button id="btn-home" title="Whole office (0)">Overview</button>
@@ -328,7 +331,7 @@ body.embed #cards { display: none !important; }
 <aside id="cards" class="glass"></aside>
 <section id="feed" class="glass hidden"><h3>Team feed</h3><ol id="feed-list"></ol></section>
 <div id="banner" class="glass"></div>
-<div id="toasts"></div>
+<div id="toasts" role="status" aria-live="polite"></div>
 
 <aside id="panel" class="glass">
   <div class="phead" id="phead"></div>
@@ -366,6 +369,7 @@ body.embed #cards { display: none !important; }
 <script type="module" src="/js/floors.js"></script>
 <script type="module" src="/js/newfloor.js"></script>
 <script type="module" src="/js/people.js"></script>
+<script type="module" src="/js/skills.js"></script>
 <script type="module" src="/js/voice.js"></script>
 <script type="module" src="/js/chat.js"></script>
 <script type="module" src="/js/compose.js"></script>

@@ -1,5 +1,6 @@
 // Page logic: live state from the local server, roster, detail panel, messaging.
 import { createWorld } from './world.js';
+import { THEMES, themeById, isTheme, DEFAULT_THEME } from './themes/index.js';
 
 const TOKEN = window.__TOKEN__;
 const $ = (s) => document.querySelector(s);
@@ -89,6 +90,13 @@ let state = null, selected = null, tab = 'overview', booted = false, termTimer =
 const seenFeed = new Set();
 const talking = new Map();
 const openFeed = new Set(); // feed messages the reader expanded
+// The look of the room, one for the whole building (GET/POST /api/theme). The page arrives with it (no flash);
+// when the setting or the day's theme changes, the state says so and the page reloads with the new one.
+const THEME_ID = (() => { const v = window.__THEME__; if (isTheme(v)) return v; try { const x = sessionStorage.getItem('office.theme'); if (isTheme(x)) return x; } catch {} return DEFAULT_THEME; })();
+const theme = themeById(THEME_ID);
+// Role title in this theme; the shared files use it when it is there (chat.js, people.js). The Business floor
+// (port 4318, its own office app) is not themed: its people keep their real roles wherever this page lists them.
+window.officeRole = (r, team) => (team && String(team.port) === '4318' ? r : theme.title(r));
 // When the browser cannot give the page a 3D context (Chrome turns WebGL off after its GPU process crashes a few times,
 // e.g. while another tab runs a heavy game), the office still works without the room: panels, board, chat, live state.
 function startWorld(make) {
@@ -100,10 +108,10 @@ function startWorld(make) {
     return stub;
   }
 }
-const world = startWorld(() => createWorld($('#scene'), $('#labels'), { onSelect: (slug) => select(slug), format: (t) => rich(t), onBoard: (id) => boardClick(id) }));
+const world = startWorld(() => createWorld($('#scene'), $('#labels'), { onSelect: (slug) => select(slug), format: (t) => rich(t), onBoard: (id) => boardClick(id), theme }));
 const EMBED = new URLSearchParams(location.search).has('embed'); // rendered for the Herdr tab: scene only
 if (EMBED) document.body.classList.add('embed');
-window.office = { world, ready: false, focus: (slug) => world.focus(slug || null, true), pause: (p) => world.setPaused(!!p) };
+window.office = { world, ready: false, theme: THEME_ID, focus: (slug) => world.focus(slug || null, true), pause: (p) => world.setPaused(!!p) };
 
 async function api(path, body) {
   const r = await fetch(path, {
@@ -196,7 +204,8 @@ function renderStats() {
     + `<div class="stat"><b>${cards}</b><span>open ${cards === 1 ? 'card' : 'cards'}</span></div>`;
   const HQ = (state.team && state.team.name) || 'Omniloy HQ';
   { const bn = document.querySelector('.brand b'); if (bn && bn.textContent !== HQ) { bn.textContent = HQ; document.querySelector('.brand .logo').textContent = HQ[0]; } }
-  { const ci = $('#cmd-input'); if (ci && state.agents[0] && !ci.dataset.named) { ci.dataset.named = 1; ci.placeholder = `Message @${state.agents[0].herdrName}, or @all for everyone`; } }
+  { const ci = $('#cmd-input'); if (ci && state.agents[0] && !ci.dataset.named) { ci.dataset.named = 1; ci.placeholder = theme.texts.composer.replace('{name}', state.agents[0].herdrName); } }
+  { const rn = $('#room-name'), t = theme.texts.room || ''; if (rn && rn.textContent !== t) { rn.textContent = t; rn.hidden = !t; } }
   document.title = c.blocked ? `(${c.blocked}) ${HQ}` : HQ;
 }
 
@@ -214,7 +223,7 @@ function renderRoster() {
   $('#roster').innerHTML = state.agents.map((a, i) => `
     <button class="card glass ${a.slug === selected ? 'sel' : ''}" data-slug="${esc(a.slug)}" style="--c:${esc(a.color)};--s:${COLOR[shown(a)]}">
       <div class="avatar">${esc(initials(a))}</div>
-      <div class="who"><b>${esc(a.name)}</b><span>${esc(a.role)}</span>${prBadge(a)}</div>
+      <div class="who"><b>${esc(a.name)}</b><span>${esc(theme.title(a.role))}</span>${prBadge(a)}</div>
       <div class="line">${rosterLine(a)}</div><kbd>${i + 1}</kbd>
     </button>`).join('');
 }
@@ -283,7 +292,7 @@ function renderPanel(full) {
   const s = shown(a), panel = $('#panel');
   panel.style.setProperty('--c', a.color);
   $('#phead').innerHTML = `<div class="avatar" style="--c:${esc(a.color)};--s:${COLOR[s]}">${esc(initials(a))}</div>
-    <div><h2>${esc(a.name)}</h2><p>${esc(a.role)} · <span class="pill" style="--s:${COLOR[s]}"><i class="dot ${s}"></i>${LABEL[s]}</span></p></div>
+    <div><h2>${esc(a.name)}</h2><p>${esc(theme.title(a.role))} · <span class="pill" style="--s:${COLOR[s]}"><i class="dot ${s}"></i>${LABEL[s]}</span></p></div>
     <button class="x" id="close" title="Close (Esc)">✕</button>`;
   $('#close').onclick = () => select(null);
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
@@ -471,17 +480,162 @@ recapBox.id = 'recap'; recapBox.type = 'button'; recapBox.title = 'Dismiss';
 document.body.appendChild(recapBox);
 recapBox.onclick = () => recapBox.classList.remove('show');
 
+// ------------------------------------------------------------------ terminal menus (a Claude/Codex question waiting in a terminal)
+// What the agent asks is shown as written, in monospace and escaped, never through rich(): a command here must not
+// become a Run button. After an answer the menu id is hidden for 10 s, so a poll that started earlier cannot bring
+// the old card back; a different menu that comes right after is a new card, marked "new".
+const menuHide = new Map(), menuFresh = new Map(), menuQuiet = new Set(), menuBusy = new Set(); // quiet: a box you just ticked is the same question, not a new one
+const menuHidden = (id) => { const t = menuHide.get(id); if (t > Date.now()) return true; if (t) menuHide.delete(id); return false; };
+const menuIsNew = (id) => (menuFresh.get(id) || 0) > Date.now();
+// The follow-up question appears where the answered one was: for its first 1.5 s on screen it takes no tap, so a
+// second tap meant for the old card does not approve the next command.
+const ARM_MS = 1500, menuSeen = new Map();
+const menuArming = (id) => {
+  if (!id) return 0;
+  if (!menuSeen.has(id)) { if (!menuIsNew(id)) return 0; menuSeen.set(id, Date.now()); if (menuSeen.size > 300) menuSeen.delete(menuSeen.keys().next().value); }
+  return Math.max(0, ARM_MS - (Date.now() - menuSeen.get(id)));
+};
+const FREE = /type something|tell (Claude|Codex)|what to do differently|chat about this/i; // the option that takes your own words
+const BOX = /^(\d\.\s+)(\[[ xX✓✔]\]|[☐☑◻◼□▣])\s*/; // a multiple choice question: each number ticks one box, Enter confirms
+const isMulti = (x) => (x.options || []).some((o) => BOX.test(o));
+// An option that gives away more than this one question (always allow, don't ask again, auto mode, bypass) takes a
+// second tap: the first one only says what it does.
+const WIDE = /always allow|don't ask again|do not ask again|auto mode|bypass|dangerously/i;
+function sure(b, label) {
+  if (!WIDE.test(label) || b.dataset.sure === '1') return true;
+  const was = b.innerHTML; b.dataset.sure = '1'; b.classList.add('sure'); b.textContent = `¿Seguro? «${label}» vale también para lo que venga. Toca otra vez`;
+  setTimeout(() => { if (b.isConnected) { b.dataset.sure = ''; b.classList.remove('sure'); b.innerHTML = was; } }, 5000);
+  return false;
+}
+const ticked = (o) => { const b = BOX.exec(o); return !!b && !/\[ \]|[☐◻□]/.test(b[2]); };
+function menuBody(x) {
+  const ctx = x.context || [], shown = ctx.slice(0, 6);
+  return (x.question && x.question !== x.title ? `<div class="mq">${esc(x.question)}</div>` : '')
+    + (shown.length ? `<pre class="menuctx">${esc(shown.join('\n'))}${ctx.length > 6 ? `\n<i>… ${ctx.length - 6} líneas más en Live screen</i>` : ''}</pre>` : '')
+    + (x.said ? `<div class="msaid"><b>${esc(x.name || '')}:</b> ${esc(x.said)}</div>` : '');
+}
+async function answerMenuItem(x, label, extra = {}) {
+  if (menuBusy.has(x.from)) return null; // one answer at a time per person: a second tap never presses again
+  menuBusy.add(x.from);
+  try {
+    const multi = isMulti(x), r = await api('/api/requests/answer', { id: x.id || `menu:${x.from}`, text: label, menuId: x.menuId, terminalId: x.terminalId, via: PHONE ? 'phone' : 'office', ...extra });
+    const toggle = multi && r.next && isMulti(r.next);
+    menuHide.set(x.menuId, Date.now() + 10000);
+    if (extra.message && r.sent === false) toast(`<i class="dot blocked"></i><span>Se eligió «${esc(label)}», pero tu texto no se envió: <b>${esc(x.name || x.from)}</b> ya pregunta otra cosa.</span>`, 'err', 9000);
+    else toast(`<i class="dot" style="background:#4ade80"></i><span>${toggle ? (ticked(label) ? 'Desmarcado para' : 'Marcado para') : 'Enviado a'} <b>${esc(x.name || x.from)}</b>: ${esc(toggle ? label.replace(BOX, '$1') : label)}</span>`, 'ok', 5000);
+    if (r.next && toggle) menuQuiet.add(r.next.menuId);
+    if (r.next) { menuFresh.set(r.next.menuId, Date.now() + (toggle ? 0 : 20000)); if (!toggle) toast(`<i class="dot blocked"></i><span>Contestado. Ahora <b>${esc(r.next.name || x.name)}</b> pregunta: ${esc(String(r.next.title || '').slice(0, 90))}</span><button type="button" class="go" data-go="requests">Ver</button>`, '', 12000); }
+    return r;
+  } catch (e) {
+    if (/no longer on the screen/i.test(e.message)) menuHide.set(x.menuId, Date.now() + 10000);
+    throw e;
+  } finally { menuBusy.delete(x.from); }
+}
+const menuData = (x) => (x.menu ? ` data-menu-id="${esc(x.menuId)}" data-terminal-id="${esc(x.terminalId)}"` : '');
+
+// ------------------------------------------------------------------ answering: one card body and one click handler
+// for the person panel (#asks here) and For you (inbox.js), so a fix lands in both.
+//   a terminal menu   its options; the free one ("Type something.") opens a box in the card and sends option + text
+//                     together; a multiple choice one shows its boxes ticked or not; every card has Live screen
+//   a request         its options (one that carries a command is answered when you run it: term.js) and a box
+//   a message         Mark as read
+function answerActs(x) {
+  if (x.kind !== 'request') return '<div class="acts"><button type="button" data-read>Mark as read</button></div>';
+  const opts = x.options || [];
+  if (x.menu) {
+    const multi = isMulti(x), free = opts.find((o) => FREE.test(o)), arm = menuArming(x.menuId);
+    return `<div class="acts${arm ? ' arming' : ''}" role="group" aria-label="${esc(x.title || x.question || '')}"${arm ? ` style="animation-duration:${arm}ms"` : ''}>${opts.map((o, i) => `<button type="button" class="${multi ? (ticked(o) ? 'on' : '') : i ? '' : 'pri'}" data-answer="${esc(o)}"${multi && BOX.test(o) ? ` aria-pressed="${ticked(o)}"` : ''}>${esc(multi ? o.replace(BOX, (_, n, b) => `${n}${ticked(`${n}${b}`) ? '☑' : '☐'} `) : o)}</button>`).join('')}</div>`
+      + (multi ? '<div class="mhint">Varias respuestas: cada toque marca o desmarca una casilla. Para confirmar, pulsa Enter en Live screen.</div>' : '')
+      + (free ? `<div class="acts mfree" hidden><input placeholder="Tu respuesta para ${esc(x.name || '')}…" aria-label="Tu respuesta"><button type="button" class="pri" data-free="${esc(free)}">Enviar</button></div>` : '')
+      + `<div class="acts"><button type="button" class="mlive" data-live="${esc(x.from)}">Live screen ›</button></div>`;
+  }
+  const run = (o, i) => window.termRun && window.termRun.answer && window.termRun.answer(esc(o), i ? '' : 'pri');
+  return `${opts.length ? `<div class="acts">${opts.map((o, i) => run(o, i) || `<button type="button" class="${i ? '' : 'pri'}" data-answer="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
+    <div class="acts"><input placeholder="Write an answer…" aria-label="Your answer"><button type="button" data-send>Send</button></div>`;
+}
+// What team-ask said about the answer reaching them: the server passes its words on (or a `delivery` field).
+function deliveryOf(r) {
+  if (r && r.delivery) return String(r.delivery);
+  if (r && r.delivered === true) return 'delivered';
+  if (r && r.delivered === false) return 'missed';
+  const t = String((r && r.result) || '');
+  if (/delivered|entregad/i.test(t)) return 'delivered';
+  if (/queued|en cola|when (?:they|she|he) (?:is|are) free/i.test(t)) return 'queued';
+  if (/not running|not delivered|will see it|offline|blocked/i.test(t)) return 'missed';
+  return t ? 'other' : '';
+}
+function sayDelivered(r, from, text) {
+  const a = agentBy(from), name = a ? first(a) : from, how = deliveryOf(r), q = esc(String(text).length > 60 ? `${String(text).slice(0, 59)}…` : text);
+  if (how === 'delivered') return toast(`<i class="dot" style="background:#4ade80"></i><span>Entregado a <b>${esc(name)}</b>: «${q}»</span>`, 'ok', 5000);
+  if (how === 'queued') { // kept in the outbox: it is typed in as soon as they can take it
+    const blocked = a && a.status === 'blocked';
+    return toast(`<i class="dot blocked"></i><span>Guardado. <b>${esc(name)}</b> ${blocked ? 'está esperando una respuesta en el terminal: lo recibirá en cuanto la conteste' : 'está ocupado y lo recibirá en cuanto quede libre'}.</span>${blocked ? `<button type="button" class="go" data-live="${esc(from)}">Live screen</button>` : ''}`, '', 12000);
+  }
+  if (how === 'missed') {
+    const why = a && a.status === 'blocked' ? 'está esperando una respuesta en el terminal' : a && a.status === 'offline' ? 'no está en marcha' : 'no lo ha recibido todavía';
+    return toast(`<i class="dot offline"></i><span>Guardado, pero no le llegó: <b>${esc(name)}</b> ${why}. Lo verá en sus peticiones.</span>${a && a.status === 'blocked' ? `<button type="button" class="go" data-live="${esc(from)}">Live screen</button>` : ''}`, 'err', 12000);
+  }
+  return toast(`<i class="dot" style="background:#4ade80"></i><span>Contestado${how === 'other' ? `: ${esc(String(r.result).slice(0, 120))}` : ''}</span>`, 'ok', 5000);
+}
+// The person's Live screen, from a card or a toast. Someone of another floor: their floor opens on them.
+async function openLive(from, leave) {
+  const c = window.office.chat;
+  if (agentBy(from)) { if (leave) leave(); if (c && c.live && c.live(from)) return; select(agentBy(from).slug); return; }
+  const x = (asks.items || []).find((q) => q.from === from && q.floor); // the floors and their ports: the hub's list (floors.json)
+  const d = x ? await api('/api/attention').catch(() => null) : null, o = d && (d.offices || []).find((f) => f.name === x.floor);
+  if (o) { location.href = `${location.protocol}//${location.hostname}:${o.port}/#p=${encodeURIComponent(from)}`; return; }
+  toast(`${esc(from)} no está en esta planta.`, 'err', 6000);
+}
+// A click in a card. `list` is where the card's item is; `leave` closes the panel the card is in (For you) before a
+// chat or a Live screen opens over it. Returns true when something was sent (the caller refreshes its list).
+async function answerClick(e, card, list, leave) {
+  const b = e.target.closest('button'); if (!card || !b) return false;
+  const id = card.dataset.id, from = card.dataset.from;
+  if (b.dataset.live !== undefined) { openLive(b.dataset.live || from, leave); return false; }
+  const x = list.find((q) => (card.dataset.menuId ? q.menu && q.menuId === card.dataset.menuId : String(q.id) === id)) || { id, from, menuId: card.dataset.menuId, terminalId: card.dataset.terminalId, menu: !!card.dataset.menuId, options: [] };
+  if (card.dataset.menuId && b.dataset.answer !== undefined && FREE.test(b.dataset.answer)) { // your own words go with this option: write them first
+    const row = card.querySelector('.mfree'); if (row) { row.hidden = false; row.querySelector('input').focus(); }
+    return false;
+  }
+  const busy = () => { card.classList.add('busy'); card.querySelectorAll('button').forEach((q) => { q.disabled = true; }); };
+  const done = () => { card.classList.remove('busy'); card.querySelectorAll('button').forEach((q) => { q.disabled = false; }); };
+  if (b.dataset.free !== undefined) {
+    const input = card.querySelector('.mfree input'), message = input ? input.value.trim() : '';
+    if (!message) { if (input) input.focus(); return false; }
+    busy(); try { await answerMenuItem(x, b.dataset.free, { message }); } finally { done(); }
+    return true;
+  }
+  if (b.hasAttribute('data-read')) { await api('/api/requests/read', { id }); return true; }
+  const text = b.dataset.answer ?? (b.hasAttribute('data-send') ? (card.querySelector('.acts:not(.mfree) input') || {}).value?.trim() : null);
+  if (!text) return false;
+  if (card.dataset.menuId) {
+    if (menuArming(card.dataset.menuId)) return false; // just appeared: that tap was meant for the card before it
+    if (!sure(b, text)) return false; busy(); try { await answerMenuItem(x, text); } finally { done(); } return true;
+  }
+  busy();
+  try { const r = await api('/api/requests/answer', { id, text }); sayDelivered(r, from, text); } finally { done(); }
+  return true;
+}
+// A failed answer: what went wrong, and the way to the screen when the error points there.
+function answerFailed(err, card) {
+  const from = card && card.dataset.from, msg = String((err && err.message) || err || 'Could not answer.');
+  toast(`<span>${esc(msg)}</span>${from && /live screen/i.test(msg) ? `<button type="button" class="go" data-live="${esc(from)}">Abrir Live screen</button>` : ''}`, 'err', 10000);
+}
+// Enter in a card's box sends it (the free answer of a menu, or a written answer).
+function answerKey(e) {
+  if (e.key !== 'Enter' || e.target.tagName !== 'INPUT' || e.isComposing) return;
+  e.preventDefault(); const b = e.target.parentElement.querySelector('[data-free], [data-send]'); if (b) b.click();
+}
+document.addEventListener('click', (e) => { const b = e.target.closest('.toast [data-live]'); if (b) openLive(b.dataset.live, () => { const x = $('#inbox.show [data-close]'); if (x) x.click(); }); });
+
 function renderAsks() {
   const a = selected && agentBy(selected), list = a ? asksOf(a) : [];
   asksBox.classList.toggle('show', list.length > 0);
-  asksBox.innerHTML = list.map((x) => `<div class="ask ${x.kind === 'request' ? 'request' : 'note'}" data-id="${esc(x.id)}">
-    <div class="ahead"><b>${x.kind === 'request' ? 'Needs your answer' : 'Message for you'}</b><span>${esc(since(new Date(x.created).getTime()))}</span>
+  asksBox.innerHTML = list.map((x) => `<div class="ask ${x.kind === 'request' ? 'request' : 'note'}${x.menu ? ' tmenu' : ''}" data-id="${esc(x.id)}" data-from="${esc(x.from)}"${menuData(x)}>
+    <div class="ahead"><b>${x.menu ? 'Esperando en el terminal' : x.kind === 'request' ? 'Needs your answer' : 'Message for you'}</b>${x.menu && menuIsNew(x.menuId) ? '<i class="mnew">pregunta nueva</i>' : ''}<span>${esc(since(new Date(x.created).getTime()))}</span>
       ${x.ticket && asks.site ? `<a class="key" href="${esc(asks.site)}/browse/${esc(x.ticket)}" target="_blank" rel="noopener">${esc(x.ticket)}</a>` : ''}</div>
-    <div class="atitle">${rich(x.title || '')}</div>${x.body ? `<div class="abody">${md(x.body)}</div>` : ''}
-    ${x.kind === 'request'
-      ? `${x.options.length ? `<div class="acts">${x.options.map((o, i) => (window.termRun && window.termRun.option(esc(o))) || `<button type="button" class="${i ? '' : 'pri'}" data-answer="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
-         <div class="acts"><input placeholder="Write an answer…"><button type="button" data-send>Send</button></div>`
-      : '<div class="acts"><button type="button" data-read>Mark as read</button></div>'}
+    <div class="atitle">${x.menu ? esc(x.title || '') : rich(x.title || '')}</div>${x.menu ? menuBody(x) : x.body ? `<div class="abody">${md(x.body)}</div>` : ''}
+    ${answerActs(x)}
   </div>`).join('');
 }
 function applyAsks() {
@@ -493,16 +647,18 @@ function applyAsks() {
   renderStats(); renderRoster(); renderPanel(false);
   if (!asksBox.contains(document.activeElement)) renderAsks();
 }
+// One reader of /api/requests for the whole page: the person panel here, and For you (inbox.js, "office-requests").
 let asksSig = '', asksSeen = null;
 async function pollAsks() {
   try {
     const d = await api('/api/requests'), sig = JSON.stringify(d);
+    dispatchEvent(new CustomEvent('office-requests', { detail: d }));
     if (sig === asksSig) return;
     asksSig = sig;
-    asks = { items: d.items || [], more: d.withLucia ?? d.withLead ?? 0, site: d.site || '' };
-    const ids = new Set(asks.items.map((x) => x.id));
+    asks = { items: (d.items || []).filter((x) => !(x.menu && menuHidden(x.menuId))), more: d.withLucia ?? d.withLead ?? 0, site: d.site || '' };
+    const ids = new Set(asks.items.map((x) => x.notifyId || x.id));
     if (asksSeen) for (const x of asks.items) {
-      if (asksSeen.has(x.id) || x.kind !== 'request') continue;
+      if (asksSeen.has(x.notifyId || x.id) || x.kind !== 'request' || (x.menu && (menuIsNew(x.menuId) || menuQuiet.has(x.menuId)))) continue; // a follow-up menu already has its "Contestado. Ahora…" toast
       toast(`<i class="dot blocked"></i><b>${esc(x.name)}</b> has a question for you<button type="button" class="go" data-go="requests">Open</button>`, '', 12000); chime([880, 660]);
     }
     asksSeen = ids;
@@ -510,21 +666,10 @@ async function pollAsks() {
   } catch { /* server restarting */ }
 }
 asksBox.addEventListener('click', async (e) => {
-  const card = e.target.closest('.ask'), b = e.target.closest('button');
-  if (!card || !b) return;
-  const id = Number(card.dataset.id);
-  const text = b.dataset.answer ?? (b.hasAttribute('data-send') ? card.querySelector('input').value.trim() : null);
-  try {
-    if (b.hasAttribute('data-read')) await api('/api/requests/read', { id });
-    else if (text) await api('/api/requests/answer', { id, text });
-    else return;
-    if (document.activeElement) document.activeElement.blur();
-    asksSig = ''; pollAsks();
-  } catch (err) { toast(esc(err.message), 'err', 8000); }
+  try { if (await answerClick(e, e.target.closest('.ask'), asks.items)) { if (document.activeElement) document.activeElement.blur(); asksSig = ''; pollAsks(); } }
+  catch (err) { answerFailed(err, e.target.closest('.ask')); }
 });
-asksBox.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); e.target.parentElement.querySelector('[data-send]').click(); }
-});
+asksBox.addEventListener('keydown', answerKey);
 pollAsks(); setInterval(pollAsks, 3000);
 // The count in the top bar jumps to the next person who is waiting.
 $('#stats').addEventListener('click', (e) => {
@@ -564,7 +709,7 @@ function away(isAway) {
 }
 document.addEventListener('visibilitychange', () => away(document.hidden));
 window.office.pause = (p) => { world.setPaused(!!p); away(!!p); };
-Object.assign(window.office, { rich, md, selected: () => selected, zap: runZap, api, openCard, closeCard, boardSets, personName, agoOf, toast, chime, select, applyAsks, state: () => state, agents: () => (state ? state.agents : []), refreshAsks: () => { asksSig = ''; pollAsks(); } }); // for inbox.js
+Object.assign(window.office, { menus: { body: menuBody, answer: answerMenuItem, hidden: menuHidden, isNew: menuIsNew, hide: (id, ms = 10000) => menuHide.set(id, Date.now() + ms), next: (id, quiet) => (quiet ? menuQuiet.add(id) : menuFresh.set(id, Date.now() + 20000)) }, answers: { acts: answerActs, click: answerClick, key: answerKey, failed: answerFailed, live: openLive, said: sayDelivered }, forYouKeys: () => asks.items.map((x) => (x.menu ? x.notifyId : `r${x.id}`)), rich, md, selected: () => selected, zap: runZap, api, openCard, closeCard, boardSets, personName, agoOf, toast, chime, select, applyAsks, state: () => state, agents: () => (state ? state.agents : []), refreshAsks: () => { asksSig = ''; pollAsks(); } }); // for inbox.js
 window.office.recap = (sinceMs) => setTimeout(() => recap(sinceMs), 2500); // after a fresh page: let the first state and questions arrive
 
 // ------------------------------------------------------------------ state stream
@@ -575,9 +720,16 @@ function onState(s) {
     const was = before.get(`${a.slug}:${t.key}`);
     if (was && was !== t.status) world.pinCard(a.herdrName, `${t.key} → ${t.status}`);
   }
+  if (s.theme && isTheme(s.theme.effective) && s.theme.effective !== THEME_ID) themeChanged(s.theme.effective);
   world.setAgents(s.agents, { jira: s.jira, trace: pickTrace(s.trace) });
   if (cardsData) paintBoard();
-  { const w = s.watchdog || {}, b = $('#btn-watch'); if (b) { b.textContent = `Watchdog: ${!w.on ? 'off' : w.running ? 'on' : 'on (not running)'}`; b.dataset.on = w.on ? '1' : ''; } }
+  { const w = s.watchdog || {}, b = $('#btn-watch'); if (b) {
+    const down = w.on && !w.running, blind = w.on && w.running && w.error;
+    b.textContent = `Watchdog: ${!w.on ? 'off' : down ? '⚠ not running' : blind ? '⚠ cannot see Herdr' : 'on'}`; b.dataset.on = w.on ? '1' : '';
+    b.style.color = down || blind ? '#f87171' : '';
+    b.title = down ? `The watchdog is switched on for this office but is not running${w.checkedAt ? ` (last check ${dayTime(w.checkedAt)})` : ' (it has never run)'}, so nobody is caught. Start it with: team-watch start` + (w.checkedAt ? '' : '. Its login job (com.omniloy.watchdog) comes with setup/install.py.')
+      : blind ? `The watchdog runs but cannot read the terminals: ${w.error}` : 'The watchdog tells the lead when someone here stops while it is their move. Click to switch it off or on for this office only.';
+  } }
   const fresh = new Set();
   for (const f of s.feed) {
     if (seenFeed.has(f.id)) continue;
@@ -602,10 +754,77 @@ function onState(s) {
   if (!booted) loadProps();
   booted = true;
   window.office.ready = true;
-  $('#banner').classList.toggle('show', !s.hcOk);
-  if (!s.hcOk) $('#banner').textContent = 'Herdr is not answering, so statuses may be stale. Is the Herdr app running?';
+  $('#banner').classList.toggle('show', !s.hcOk || !!s.teamError);
+  if (s.teamError) $('#banner').textContent = s.teamError; // the floor's team.json cannot be read: say so instead of an empty room
+  else if (!s.hcOk) $('#banner').textContent = 'Herdr is not answering, so statuses may be stale. Is the Herdr app running?';
   renderStats(); renderRoster(); renderFeed(fresh); renderPanel(false);
 }
+// Another theme for the building: reload with it, once nobody is halfway through typing here.
+let themeWant = '';
+function themeChanged(id) {
+  if (themeWant === id) return;
+  themeWant = id;
+  let wait = 0; try { wait = 15000 - (Date.now() - Number(sessionStorage.getItem('office.themeReload') || 0)); } catch {}
+  if (wait > 0) { setTimeout(() => { themeWant = ''; if (state && state.theme && state.theme.effective === id) themeChanged(id); }, wait); return; } // never a reload loop
+  const go = () => {
+    const el = document.activeElement;
+    if (el && /INPUT|TEXTAREA/.test(el.tagName) && el.value && el.value.trim()) { setTimeout(go, 4000); return; }
+    try { sessionStorage.setItem('office.theme', themeWant); sessionStorage.setItem('office.themeReload', String(Date.now())); } catch {}
+    location.reload();
+  };
+  go();
+}
+// The picker: owner only (not visitors from another building, not the Herdr view). On a computer it is a button in
+// the top bar with its menu; on a phone it is a "Theme" row in the More sheet that opens the choices under it.
+if (!window.__GUEST__ && !EMBED) {
+  const items = [...THEMES.map((t) => ({ mode: 'fixed', theme: t.id, label: t.name })), { mode: 'daily', theme: '', label: 'Tema del día' }];
+  const cur = () => (state && state.theme) || { mode: 'fixed', theme: THEME_ID, effective: THEME_ID };
+  const nameOf = (id) => (THEMES.find((t) => t.id === id) || {}).name || '';
+  const isOn = (x, c) => (x.mode === 'daily' ? c.mode === 'daily' : c.mode !== 'daily' && c.theme === x.theme);
+  const noteOf = (x, c) => (x.mode === 'daily' ? (c.mode === 'daily' ? `today ${nameOf(c.effective)}` : 'changes every day') : isOn(x, c) ? '✓' : '');
+  async function choose(x, done) {
+    try {
+      const r = await api('/api/theme', { mode: x.mode, theme: x.theme || THEME_ID });
+      if (state) state.theme = r;
+      done();
+      if (r.effective !== THEME_ID) { toast(`Theme: <b>${esc(nameOf(r.effective) || r.effective)}</b> for every floor`); themeWant = ''; try { sessionStorage.removeItem('office.themeReload'); } catch {} themeChanged(r.effective); }
+      else { toast(x.mode === 'daily' ? 'Tema del día: a different theme every day' : 'Theme kept'); }
+    } catch (err) { toast(esc(err.message), 'err'); }
+  }
+  const css = document.createElement('style');
+  css.textContent = '#theme-menu { min-width: 210px; } #theme-menu button small { color: var(--dim); font-size: 11.5px; } #theme-menu button.on span { font-weight: 600; }'
+    + ' .pmenu > button.theme-opt { min-height: 46px; padding-left: 34px; font-size: 14.5px; } .pmenu > button.theme-opt.on span { font-weight: 600; color: var(--accent); }';
+  document.head.append(css);
+  if (!PHONE) {
+    const tools = $('.tools'), btn = document.createElement('button'), menu = document.createElement('div');
+    btn.type = 'button'; btn.id = 'btn-theme'; btn.title = 'The look of every floor of this building'; btn.textContent = 'Theme';
+    menu.className = 'menu glass'; menu.id = 'theme-menu';
+    tools.insertBefore(btn, $('#btn-more')); tools.append(menu);
+    const paint = () => { const c = cur(); menu.innerHTML = items.map((x, i) => `<button type="button" data-i="${i}"${isOn(x, c) ? ' class="on"' : ''}><span>${esc(x.label)}</span><small>${esc(noteOf(x, c))}</small></button>`).join(''); };
+    btn.onclick = (e) => { e.stopPropagation(); $('#more').classList.remove('open'); paint(); menu.style.left = `${btn.offsetLeft}px`; menu.style.right = 'auto'; menu.classList.toggle('open'); };
+    addEventListener('click', (e) => { if (!e.target.closest('#theme-menu')) menu.classList.remove('open'); });
+    menu.addEventListener('click', (e) => { const b = e.target.closest('button[data-i]'); if (b) choose(items[Number(b.dataset.i)], () => { menu.classList.remove('open'); paint(); }); });
+  } else { // phone.js builds the More sheet after this file runs: wait for it, then put the rows before "Switch office"
+    const wait = (n = 0) => {
+      const sheet = $('#sheet-more .pmenu'); if (!sheet) { if (n < 40) setTimeout(() => wait(n + 1), 300); return; }
+      const head = document.createElement('button'); head.type = 'button'; head.id = 'btn-theme';
+      const opts = items.map((x) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'theme-opt'; b.style.display = 'none'; b.onclick = () => choose(x, paint); return b; });
+      let open = false;
+      function paint() {
+        const c = cur();
+        head.innerHTML = `Theme<small>${esc(nameOf(c.effective || c.theme) || 'Oficina')}${c.mode === 'daily' ? ' · del día' : ''} ${open ? '⌄' : '›'}</small>`;
+        opts.forEach((b, i) => { const x = items[i]; b.classList.toggle('on', isOn(x, c)); b.innerHTML = `<span>${esc(x.label)}</span><small>${esc(noteOf(x, c))}</small>`; b.style.display = open ? '' : 'none'; });
+      }
+      head.onclick = () => { open = !open; paint(); if (open) requestAnimationFrame(() => opts[opts.length - 1].scrollIntoView({ block: 'end', behavior: 'smooth' })); }; // after the rows are laid out: the choices sit under the fold otherwise
+      const sw = [...sheet.children].find((x) => /Switch office/.test(x.textContent));
+      for (const el of [head, ...opts]) sheet.insertBefore(el, sw || null);
+      paint();
+      $('#tabbar') && $('#tabbar').addEventListener('click', () => { if (open) { open = false; paint(); } }); // the menu comes back closed
+    };
+    wait();
+  }
+}
+
 let stream = null;
 document.addEventListener('visibilitychange', () => { if (!document.hidden && stream && stream.readyState === EventSource.CLOSED) connect(); }); // a phone drops the stream when it sleeps
 function connect() {
@@ -613,7 +832,15 @@ function connect() {
   es.addEventListener('state', (e) => { $('#live').classList.add('on'); if (/Lost the local server/.test($('#banner').textContent)) $('#banner').classList.remove('show'); onState(JSON.parse(e.data)); });
   es.onerror = () => {
     $('#live').classList.remove('on');
-    if (es.readyState === EventSource.CLOSED) { fetch('/api/state', { headers: { 'x-office-token': TOKEN } }).then((r) => { if (r.status === 401) staleToken(); }).catch(() => {}); $('#banner').classList.add('show'); $('#banner').textContent = 'Lost the local server. Start it again and reload this page.'; }
+    if (es.readyState === EventSource.CLOSED) {
+      const say = (t) => { $('#banner').classList.add('show'); $('#banner').textContent = t; };
+      fetch('/api/state', { headers: { 'x-office-token': TOKEN } }).then((r) => {
+        if (r.status !== 401) return;
+        if (window.__GUEST__) say('This building does not know who you are: visit it from your own office (zoom out to the city and tap it), once the two buildings have met.');
+        else staleToken();
+      }).catch(() => {});
+      say('Lost the local server. Start it again and reload this page.');
+    }
   };
 }
 connect();
@@ -629,7 +856,7 @@ async function sendMessage(targets, text) {
     for (const r of results) {
       const a = agentBy(r.name), n = a ? first(a) : r.name;
       if (!r.ok) toast(`Could not reach <b>${esc(n)}</b>: ${esc(r.error)}`, 'err', 8000);
-      else toast(r.queued ? `Queued for <b>${esc(n)}</b>. It lands when their prompt is free.` : `Sent to <b>${esc(n)}</b>`);
+      else toast(r.held ? `Guardado para <b>${esc(n)}</b>: espera una respuesta en el terminal y lo recibirá en cuanto la contestes.` : r.queued ? `Queued for <b>${esc(n)}</b>. It lands when their prompt is free.` : `Sent to <b>${esc(n)}</b>`);
     }
     return results.some((r) => r.ok);
   } catch (e) { toast(esc(e.message), 'err', 8000); return false; }
@@ -703,7 +930,7 @@ $('#feed-list').addEventListener('click', (e) => {
   if (openFeed.has(id)) openFeed.delete(id); else openFeed.add(id);
   li.classList.toggle('open');
 });
-$('#btn-watch').onclick = async (e) => { const b = e.currentTarget, on = !b.dataset.on; try { await api('/api/watchdog', { on }); b.dataset.on = on ? '1' : ''; b.textContent = `Watchdog: ${on ? 'on' : 'off'}`; toast(on ? '⚡ Watchdog on for this office' : 'Watchdog off for this office'); } catch (err) { toast(esc(err.message), 'err'); } };
+$('#btn-watch').onclick = async (e) => { const b = e.currentTarget, on = !b.dataset.on; try { await api('/api/watchdog', { on }); b.dataset.on = on ? '1' : ''; b.textContent = `Watchdog: ${on ? (state && state.watchdog && !state.watchdog.running ? '⚠ not running' : 'on') : 'off'}`; toast(on ? '⚡ Watchdog on for this office' : 'Watchdog off for this office'); } catch (err) { toast(esc(err.message), 'err'); } };
 $('#btn-feed').onclick = (e) => { e.currentTarget.classList.toggle('on'); $('#feed').classList.toggle('hidden'); };
 // A new browser tab. From the Herdr terminal view this opens the real browser (office-tty hands new windows to it).
 $('#btn-more').onclick = (e) => { e.stopPropagation(); $('#more').classList.toggle('open'); };

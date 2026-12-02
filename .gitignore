@@ -5,3 +5,4 @@ node_modules/
 office.config.json
 .token
 __pycache__/
+*.pyc
