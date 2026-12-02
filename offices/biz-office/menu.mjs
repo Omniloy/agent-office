@@ -107,7 +107,7 @@ export function parseMenu(screen) {
   let at = -1;
   for (let i = lines.length - 1; i >= 0; i--) if (cursor.test(lines[i])) { at = i; break; }
   if (at < 0) for (let i = lines.length - 1; i >= 0; i--) if (option.test(lines[i])) { at = i; break; }
-  if (at < 0) return null;
+  if (at < 0) return navMenu(lines);
   let first = at, last = at;
   const inMenu = (line) => numbered.test(line) || !line.trim() || /^\s{3,}\S/.test(line) || /^\s*[─━╌┄—_=]{3,}\s*$/.test(line);
   // Back from the cursor only as far as its option 1: anything above that (a question, a list in the agent's
@@ -151,6 +151,32 @@ export function parseMenu(screen) {
   if (ctx.command) out.command = maskSecrets(ctx.command);
   if (ctx.file) out.file = ctx.file;
   const said = screenSaid(lines, first); if (said) out.said = maskSecrets(said);
+  out.title = menuTitle(out);
+  return out;
+}
+
+// A menu without numbers (Claude Code's "trust this folder" question): "› No, exit" with the cursor, the other
+// options under it at the same column, at most a hint line below. It is answered with the arrow keys and Enter, so
+// it says where the cursor is (`nav`, 1-based); its options are numbered here so the office shows them like any other.
+function navMenu(lines) {
+  const cur = /^(\s*)[❯›]\s+(\S.*)$/, rule = /^\s*[─╌━-]{20,}/;
+  let c = -1; for (let i = lines.length - 1; i >= 0; i--) if (cur.test(lines[i])) { c = i; break; }
+  if (c < 0) return null;
+  const col = lines[c].length - cur.exec(lines[c])[2].length;
+  const isOpt = (l) => !!l.trim() && !rule.test(l) && (cur.test(l) || l.length - l.trimStart().length === col);
+  let top = c, bot = c;
+  while (top > 0 && isOpt(lines[top - 1])) top--;
+  while (bot < lines.length - 1 && isOpt(lines[bot + 1])) bot++;
+  if (lines.slice(bot + 1).filter((l) => l.trim() && !rule.test(l)).length > 3) return null; // not the last thing on the screen
+  if (rule.test(lines[top - 1] || '') || rule.test(lines[bot + 1] || '')) return null; // between two rules: the input box, not a menu
+  const texts = lines.slice(top, bot + 1).map((l) => (cur.exec(l) ? cur.exec(l)[2] : l.trim()).slice(0, 200));
+  if (texts.length < 2 || texts.length > 9) return null;
+  let i = top - 1; while (i >= 0 && !lines[i].trim()) i--;
+  const above = []; for (let j = i; j >= 0 && j > i - 25 && !rule.test(lines[j]); j--) above.unshift(lines[j]);
+  const q = above.findIndex((l) => l.includes('?'));
+  const title = (q >= 0 ? above.slice(q, q + 2).map((l) => l.trim()).join(' ') : (lines[i] || '').trim()).slice(0, 200);
+  if (!title) return null;
+  const out = { question: maskSecrets(title), options: texts.map((t, k) => maskSecrets(`${k + 1}. ${t}`)), context: [], nav: c - top + 1 };
   out.title = menuTitle(out);
   return out;
 }

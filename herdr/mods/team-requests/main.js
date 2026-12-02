@@ -5,6 +5,12 @@ import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
 import { exec, readTextFile, theme, home, run, setShared } from "herdr";
 const openUrl = (u) => exec("sh", ["-c", 'if command -v xdg-open >/dev/null 2>&1; then xdg-open "$1"; else open "$1"; fi', "sh", u]);
 
+// Every floor of this computer, from the floor registry (`office-floors ls --json`); the built-in floors if the tool is missing.
+async function floorList() {
+  try { const r = await exec(`${home()}/.local/bin/office-floors`, ["ls", "--json"], { timeout: 10000 }); if (r.code === 0) { const l = JSON.parse(r.stdout); if (Array.isArray(l) && l.length) return l; } } catch {}
+  return [{ dir: ".omniloy-team", app: "team-office" }, { dir: ".omniloy-biz", app: "biz-office" }, { dir: ".omniloy-misc", app: "team-office" }];
+}
+
 // Text the person can select and copy (plain divs are not selectable).
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const refOf = (u) => { // a GitHub or Jira address reads as what it is: "PR #412 · repo", "SOC-472"
@@ -24,7 +30,6 @@ const linked = (s) => {
 };
 const sel = (id, s, color) => { const el = TextView.html(id, `<span>${linked(s)}</span>`).selectable(true).on_link_click((url) => { openUrl(url); }); return color ? el.text_color(color) : el; };
 
-const FLOORS = [".omniloy-team", ".omniloy-crm", ".omniloy-web", ".omniloy-lab"]; // when floors.json does not say otherwise
 const ago = (iso) => {
   const m = Math.max(0, (Date.now() - new Date(iso).getTime()) / 60000);
   return m < 1 ? "now" : m < 60 ? `${Math.round(m)}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
@@ -41,8 +46,8 @@ export default class TeamRequests extends View {
     cx.spawn(async (cx) => {
       try {
         if (!this.team || !this.teamAt || Date.now() - this.teamAt > 60000) {
-          // every floor of the building (~/.omniloy-team/floors.json, else these four; Business is retired) and the admin
-          let floors = FLOORS; try { const l = JSON.parse(await readTextFile(`${home()}/.omniloy-team/floors.json`)); if (Array.isArray(l) && l.length) floors = l.map((f) => f.dir); } catch {}
+          // every floor of the building (the floor registry, office-floors) and the admin
+          const floors = (await floorList()).map((f) => f.dir);
           const dev = JSON.parse(await readTextFile(`${home()}/.omniloy-team/team.json`)), personas = [], leads = [];
           for (const d of [...floors, ".omniloy-admin"]) {
             const dir = d.startsWith("/") ? d : `${home()}/${d}`;

@@ -66,7 +66,7 @@ owner's yes: `install.py --only-services`, never in a normal run.
   `omniloy-watchdog` (the watchdog, `team-watch run`). All three restart by themselves.
 - `omniloy-office-up` only with `--login-resume`, and only with the owner's yes: at login it restarts the people who
   were running (paid sessions). The installer never starts it.
-- There is no mail-round unit: the Business floor is retired in this version.
+- There is no mail-round unit on Linux yet: the Business floor's email rounds are a macOS LaunchAgent (run `team-mail-round` by hand or from cron).
 
 Check them with `systemctl --user list-units 'omniloy-*' --all`. Restart the pages server with
 `systemctl --user restart omniloy-artifacts`. User services run only while the user's session is active; to keep them

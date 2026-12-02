@@ -15,10 +15,28 @@ answers to the questions they ask you.
 ## What you get
 
 - **A Dev floor** (port 4317): Lucía (product lead), Daniel (development), Marta (verification), Kenji
-  (infrastructure). They plan, build, review and verify work through cards, with strict guardrails: no merge,
-  deploy or production change without you.
+  (infrastructure and gardener). They plan, build, review and verify work through cards (in your Jira, or on a local
+  board), the mstack way: a claim is done only when its evidence says so, and the board refuses to close a card
+  without it. Strict guardrails: no merge, deploy or production change without you.
+- **A Business floor** (port 4318): Irene (coordinator, triages your inbox), Pablo (clients), Elena (partners and
+  proposals). Irene runs an email round on a schedule (every 2 hours by default); they prepare drafts in your voice and never send anything.
+  Every status they give you cites its source: the thread, the draft, the event or the client register.
+- **A Miscelaneous floor** (optional, port 4322): Inés (product lead), Gonzalo (development), Lorena (verification),
+  Álvaro (infrastructure and gardener), on a local board. It is the **reference floor**: the most complete use of
+  mstack, routines included, and the pattern every new floor starts from.
+- **mstack on every floor**: verification-first skills, CLIs instead of checklists, an evidence ladder from tests and
+  video up to Bombadil, TLA+ and Lean, and a board that refuses to close a card without evidence. Each floor takes the
+  parts that fit its work. Credit below.
 - **Zeus**, your own assistant above the building: he does anything you ask from the chat, like Claude Code at your
   own terminal, and he is the one who changes the office system itself: new floors, new people, how things look and work.
+- **New floors in one step**: the new-floor wizard asks what the floor is for, its vibe, its kind, the people (a
+  suggestion from Claude Code when it is available, rule-based otherwise, yours to edit), the room layout, whether it
+  runs mstack (with Lauren Tan's credit and sources), whether its cards live in your Jira or on a local board, and the
+  props for its 3D room, made from the purpose and the vibe (designed by Claude Code, or from a small built-in
+  library; shown in a 3D preview, regenerate or none); then it shows `office-new-floor`'s preview and builds the floor
+  only after you confirm. It is in three places with the
+  same questions (`setup/new-floor-questions.json`): **+ New floor** in the building view (phone too), Zeus's chat,
+  and `python3 setup/install.py --new-floor`. Every floor is one entry in the floor registry (`~/.omniloy-team/floors.json`).
 - **Chat with every agent**, with markdown, tables, links to PRs and tickets, image attachments and dictation.
 - **Requests**: agents ask you questions with options; you answer from the office, the phone or the Herdr panel.
 - **A board** fed by Jira (optional) and local cards, pull requests waiting for you, and a traceability matrix.
@@ -79,10 +97,14 @@ Everything travels inside ssh tunnels between 127.0.0.1 ports; no new port is op
 
 | In the repo | Installed to | What |
 |---|---|---|
-| `offices/team-office` | `~/.omniloy-office/team-office` | The office web app every floor runs (Node, no build step). `offices/biz-office` is the retired Business floor's app: kept, not installed |
+| `offices/team-office` | `~/.omniloy-office/team-office` | The office web app every floor runs (Node, no build step). `offices/biz-office` is the Business floor's app |
 | `services/artifacts` | `~/.omniloy-office/artifacts` | Local pages server (port 4340) |
-| `bin/` | `~/.local/bin/` | `team-ask`, `team-card`, `team-person`, `team-peer`, `omniloy-team`, `office-restart`, `office-up` (recover after a reboot), `team-memory` and friends |
-| `teams/dev`, `teams/admin` | `~/.omniloy-team`, `~/.omniloy-admin` | Team definition, protocol, memory (`teams/biz`: the retired Business floor, not installed) |
+| `bin/` | `~/.local/bin/` | `team-ask`, `team-card`, `team-person`, `team-peer`, `omniloy-team`, `office-restart`, `office-up` (recover after a reboot), `office-floor` (turn a floor off and on), `office-new-floor` (build a new floor from a spec, with a preview first; `--questions` and `--suggest-llm` serve the new-floor wizard), `office-floors` (the floor registry, `~/.omniloy-team/floors.json`: the one list of floors every app and tool reads), `team-memory` and friends |
+| `teams/dev`, `teams/biz`, `teams/admin` | `~/.omniloy-team`, `~/.omniloy-biz`, `~/.omniloy-admin` | Team definition, protocol, memory |
+| `mstack/` | each floor's `.claude/skills/` and `.claude/agents/` | mstack: the 44 `mx-` skills and two helpers, project skills of every team folder |
+| `teams/misc` (optional) | `~/.omniloy-misc` | The Miscelaneous floor, the reference pattern: team, protocol, routines |
+| `ports/pstack/`, `THIRD_PARTY_NOTICES.md`, `docs/mstack.md` | not installed | Provenance, licenses and credit for mstack |
+| `services/launchd/` | `~/Library/LaunchAgents/` (by hand, with the owner's go) | The Miscelaneous floor's routine job |
 | `teams/*/agents` | `~/.claude/agents/` | Each person's instructions |
 | `skills/` | `~/.claude/skills`, `~/.codex/skills` | Skills every agent gets |
 | `herdr/` | `~/.config/herdr-app/` | Panels and layout for the Herdr app |
@@ -119,6 +141,18 @@ It does not depend on the agent remembering: a command in a plain code span or a
 button too, an address written without `https://` becomes a link, and `team-ask` refuses a request to the owner that
 asks for something to be run and carries no Run button (the refusal says how to write it).
 
+## Turning a floor off
+
+A floor you are not using can be turned off to free the computer: in the building view press ⏻ on its label (twice:
+the first press asks), or run `office-floor off 4318`. Everyone on it stops, and so do other named terminals working in
+its folder; each person's exact conversation is written down first, and the floor's server stops. `office-floor on 4318`
+(or ⏻ again) starts the server and resumes every person in their own conversation with a note that the floor was shut
+down. While it is off, a small stand-in answers on the port and sends whoever opens it (a bookmark, the phone) to the
+building view of a running floor. The last running floor cannot be turned off.
+
+The state is kept in `~/.omniloy-team/floors-off.json`; `office-up` (the login job) and `office-restart all` leave
+those floors off and start their stand-ins again after a reboot. `office-floor status` lists every floor.
+
 ## Calendar drafts
 
 The business team never creates an event with guests or answers an invitation on its own, because Google would
@@ -141,3 +175,20 @@ calls with the sign-in the Google Workspace connector already holds (it needs th
   someone on the team. A real person who shares a name with an agent is registered once with `team-names real`.
   Codex has no such check before each write: there the rule rests on the protocol and on those two tools.
 - Tokens live in the macOS Keychain or in each tool's own sign-in; they are not in this repo or in any file it writes.
+
+## Credits
+
+The office's way of working, **mstack** (every floor runs it; Miscelaneous is the reference floor), is our version of
+**pstack by Lauren Tan (@poteto)**: verification
+is all you need, per-repo verification skills with Feature Maps as materialized memory, "Build the Lever" (give agents
+CLIs, not markdown), stop-the-line loops, routines that reproduce user reports, the gardener and the bot-maker are her
+ideas. We moved, renamed and adapted her skills, and her Claude Code adapter, to Codex, Herdr, the Workflow tool and this
+office, and
+added an evidence ladder and an evidence gate. Where her text is kept, it is hers; where it changed, the mistakes are ours.
+
+- Her talk, "All Code Is Slop (Except Mine)": https://www.youtube.com/watch?v=O_zcc6Xl12g
+- Her article, "The Complete Guide to pstack Pt. 1": https://x.com/poteto/article/2094457600259842065
+- pstack: https://github.com/cursor/plugins/tree/main/pstack (MIT, Copyright (c) 2026 Lauren Tan). Companion skills from
+  cursor-team-kit (MIT, Copyright (c) 2026 Cursor).
+
+Full credit: [docs/mstack.md](docs/mstack.md). License notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -10,7 +10,7 @@
 <script>/* touch + phone mode: see js/phone.js */(function () { var q = new URLSearchParams(location.search), e = document.documentElement, t = navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches; if (q.has('embed')) return; if (t || q.has('phone')) e.classList.add('touch'); if ((t && Math.min(screen.width, screen.height) <= 600) || q.has('phone')) e.classList.add('phone'); })();</script>
 <title>Omniloy Business HQ</title>
 <link rel="icon" href="data:,">
-<script>window.__TOKEN__ = '%%OFFICE_TOKEN%%';</script>
+<script>window.__TOKEN__ = '%%OFFICE_TOKEN%%'; window.__FLOORS__ = %%OFFICE_FLOORS%%; window.__FLOOR_LIST__ = %%OFFICE_FLOOR_LIST%%;</script>
 <script type="importmap">
 { "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }
 </script>
@@ -369,6 +369,7 @@ html body #requests, html body.panel-open #requests, html body.clients-open #req
 <script type="module" src="/js/phone.js"></script>
 <script type="module" src="/js/attention.js"></script>
 <script type="module" src="/js/floors.js"></script>
+<script type="module" src="/js/newfloor.js"></script>
 <script type="module" src="/js/people.js"></script>
 <script type="module" src="/js/voice.js"></script>
 <script type="module" src="/js/chat.js"></script>

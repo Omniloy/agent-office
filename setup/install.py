@@ -14,9 +14,11 @@
   ... --skills-home DIR    write each skill once to DIR/<name> (a skills repo you keep) and link it into the runtimes'
                            skills folders, instead of copying it into each; a name already taken there is left alone
   ... --no-services        accepted for older instructions; a normal run already leaves the services alone
+  python3 setup/install.py --new-floor                            the new-floor wizard in the terminal: the questions,
+                                                                  the builder's preview, built only on your yes
 
 It copies the apps, tools, Herdr panels, skills and role instructions to their places, filling in the owner's
-name. It never overwrites a team folder that already exists (people, protocols, memory, requests): those are yours.
+name, and mstack (mstack/) into every floor's folder as that floor's own project skills. It never overwrites a team folder that already exists (people, protocols, memory, requests): those are yours.
 It does not install Herdr, Node, Claude Code, Codex or Tailscale, and it never starts agents: setup/SETUP.md
 tells the installing agent how to do those with the user's go-ahead.
 
@@ -34,7 +36,7 @@ Safe updates:
 - npm dependencies are installed again when an app's package.json or package-lock.json changed.
 - A LaunchAgent is reloaded only when its file changed. office-up (RunAtLoad: it can restart agents, which are paid
   sessions) is written but never started by the installer: it runs at the next login.
-- The retired Business floor (biz-office, ~/.omniloy-biz) is not installed or touched.
+- The Business floor (biz-office, ~/.omniloy-biz) is installed with the lighter mstack: the principles and cited sources.
 - The protocol sections that follow the repo are shown as a diff and applied only with a yes (or --protocol-sections).
 """
 import sys, os, json, re, shutil, subprocess, argparse, datetime, filecmp, glob, hashlib, difflib, shlex, stat
@@ -45,12 +47,17 @@ APPS = f"{HOME}/.omniloy-office"
 BIN = f"{HOME}/.local/bin"
 HERDR = f"{HOME}/.config/herdr-app"
 LA = f"{HOME}/Library/LaunchAgents"
-TEAMS = {"dev": f"{HOME}/.omniloy-team", "admin": f"{HOME}/.omniloy-admin"}   # Business (~/.omniloy-biz) is retired
+TEAMS = {"dev": f"{HOME}/.omniloy-team", "biz": f"{HOME}/.omniloy-biz", "admin": f"{HOME}/.omniloy-admin"}
+# Optional floors: installed only when the config lists them in "floors" (see setup/SETUP.md, "Miscelaneous floor").
+# Miscelaneous is the reference floor: the pattern a new floor starts from (teams/admin/HANDBOOK.md).
+OPTIONAL = {"misc": f"{HOME}/.omniloy-misc"}
+MSTACK = f"{REPO}/mstack"   # the shared skill set every floor runs (docs/mstack.md)
+MX_SKILLS = 44              # mx- skills in mstack/skills; --check and the tests count them on every floor
+REPO_ONLY = {"tests", "mstack-vendor"}   # bin/ entries that stay in the repo (dev tools and their tests)
 SU = f"{HOME}/.config/systemd/user"
 LINUX = sys.platform.startswith("linux")
 BIZ = f"{HOME}/.omniloy-biz"
-RESERVED = {"lucia", "daniel", "marta", "kenji", "irene", "pablo", "elena", "zeus", "val", "iker", "nora", "teo", "bruno", "lia",
-            "ines", "mateo", "kai", "olga", "all", "team", "owner"}
+RESERVED = {"lucia", "daniel", "marta", "kenji", "irene", "pablo", "elena", "zeus", "ines", "gonzalo", "lorena", "alvaro", "all", "team", "owner"}
 STAMP = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
 BACKUPS = f"{APPS}/backups/{STAMP}"
 MANIFEST = f"{APPS}/installed.json"
@@ -63,6 +70,13 @@ SECTIONS = [("## Names outside the office", "the rule that nothing outside the o
 # A new memory file: the two sections the protocol and team-memory ask for, never a dated log
 MEMORY = ("# {name}: memory\n\n## Open now\n(one line per thing in progress: its state and who you are waiting on; remove it when it closes)\n\n"
           "## How things work here\n(reusable lessons only, at most about 25 short bullets; edit lines in place instead of appending)\n")
+KNOWN_DIRS = {".omniloy-team", ".omniloy-biz", ".omniloy-admin", ".omniloy-misc"}   # team folders this repo knows about
+
+def registry():
+    """The floor registry tool (bin/office-floors) as a module: the one list of floors, ~/.omniloy-team/floors.json."""
+    import importlib.machinery, importlib.util
+    l = importlib.machinery.SourceFileLoader("office_floors", f"{REPO}/bin/office-floors")
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
 
 def which(cmd, extra=()):
     p = shutil.which(cmd)
@@ -103,8 +117,8 @@ class Run:
     def say(self, s):
         self.done.append(s)
         if not self.quiet: print(("would: " if self.dry else "ok: ") + s)
-    def render(self, text):
-        for k, v in self.tokens.items(): text = text.replace(k, v)
+    def render(self, text, extra=None):
+        for k, v in {**(extra or {}), **self.tokens}.items(): text = text.replace(k, v)
         return text
     def carry_sections(self, src, dst, heads):
         """Some sections of a protocol that is otherwise kept follow the repo (how to hand the owner a command, the rule
@@ -115,7 +129,10 @@ class Run:
         def cut(t, head):
             i = t.find("\n" + head)
             if i < 0: return None
-            j = t.find("\n## ", i + 1); return (i + 1, len(t) if j < 0 else j + 1)
+            # a section ends at the next heading, or where the floor's skills block starts (written by the office's
+            # skills panel, skills.mjs): that block is the owner's, never part of a section that follows the repo
+            ends = [k for k in (t.find("\n## ", i + 1), t.find("\n<!-- skills:begin", i + 1)) if k >= 0]
+            j = min(ends) if ends else -1; return (i + 1, len(t) if j < 0 else j + 1)
         new = self.render(open(src, encoding="utf-8").read()); old = out = open(dst, encoding="utf-8").read(); whats = []
         for head, what in heads:
             a, b = cut(new, head), cut(out, head)
@@ -174,12 +191,13 @@ class Run:
         if self.dry or not os.path.exists(dst): return
         rel = os.path.relpath(dst, HOME) if dst.startswith(HOME + "/") else dst.lstrip("/")
         os.makedirs(os.path.dirname(f"{BACKUPS}/{rel}"), exist_ok=True); shutil.copy2(dst, f"{BACKUPS}/{rel}"); self.backed += 1
-    def put(self, src, dst, mode=None, keep_existing=False, **_):
-        """Copy one file, filling in the placeholders when it is text. Returns True when dst changed."""
+    def put(self, src, dst, mode=None, keep_existing=False, tokens=None, **_):
+        """Copy one file, filling in the placeholders when it is text (tokens: a floor's own, see floor_tokens).
+        Returns True when dst changed."""
         raw = open(src, "rb").read()
-        try: data = self.render(raw.decode("utf-8")).encode("utf-8")
+        try: data = self.render(raw.decode("utf-8"), tokens).encode("utf-8")
         except UnicodeDecodeError: data = raw
-        return self.put_data(data, dst, mode, keep_existing)
+        return self.put_data(data, dst, mode, keep_existing, src=src)
     def link_in(self, dst):
         """The first symbolic link on the way from the home folder to dst (dst included), or ''."""
         p = os.path.abspath(dst)
@@ -190,7 +208,7 @@ class Run:
             cur = os.path.join(cur, part)
             if os.path.islink(cur): return cur
         return ""
-    def put_data(self, data, dst, mode=None, keep_existing=False):
+    def put_data(self, data, dst, mode=None, keep_existing=False, src=None):
         """Write bytes to dst. A live file that was edited since the last install (it matches neither the repo nor what
         was installed) is left alone and reported, unless --force; one named with --keep, or reached through a
         symbolic link, is never written. Returns True when dst changed."""
@@ -202,7 +220,8 @@ class Run:
             cur = open(dst, "rb").read()
             if cur == data:
                 self.wrote[dst] = sha(data)
-                if mode and not self.dry and (os.stat(dst).st_mode & 0o777) != mode: os.chmod(dst, mode)
+                want = mode if mode else (os.stat(src).st_mode & 0o777 if src and os.path.exists(src) else None)   # scripts the skills call by path keep their executable bit
+                if want and not self.dry and (os.stat(dst).st_mode & 0o777) != want: os.chmod(dst, want)
                 return False
             if keep_existing:
                 self.side_write(dst + ".new", data)
@@ -215,7 +234,7 @@ class Run:
             self.backup(dst)
         if not self.dry:
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            os.replace(fresh(dst, data, mode or (os.stat(dst).st_mode & 0o777 if os.path.exists(dst) else 0o644)), dst)
+            os.replace(fresh(dst, data, mode or (os.stat(src).st_mode & 0o777 if src and os.path.exists(src) else (os.stat(dst).st_mode & 0o777 if os.path.exists(dst) else 0o644))), dst)
         self.wrote[dst] = sha(data); self.changed.add(dst)
         return True
     def report_drift(self):
@@ -239,18 +258,18 @@ class Run:
         for dst, ln in self.linked:
             print(f"NOTE: {dst} was not written: {ln} is a link to {os.path.realpath(ln)} (the installer never writes through a link; update it there yourself if you want the repo's version)")
         for dst in self.kept: print(f"NOTE: {dst} was kept as it is (--keep)")
-    def tree(self, src, dst, **kw):
+    def tree(self, src, dst, skip=(), **kw):  # kw: put()'s mode, keep_existing, tokens
         n = 0
         for root, dirs, files in os.walk(src):
-            dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "__pycache__")]
+            dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "__pycache__") and not (root == src and d in skip)]
             for f in files:
-                if f in (".DS_Store",) or f.endswith((".log", ".pyc")) or ".bak" in f or f.startswith(".token"): continue   # .token*: a floor's page token, never copied
+                if f in (".DS_Store",) or f.endswith((".log", ".pyc")) or ".bak" in f or f.startswith(".token") or (root == src and f in skip): continue   # .token*: a floor's page token, never copied
                 s = os.path.join(root, f); n += self.put(s, os.path.join(dst, os.path.relpath(s, src)), **kw)
         return n
 
     # ---- steps
     def apps(self):
-        for name, src in (("team-office", "offices/team-office"), ("artifacts", "services/artifacts")):   # biz-office: Business is retired
+        for name, src in (("team-office", "offices/team-office"), ("biz-office", "offices/biz-office"), ("artifacts", "services/artifacts")):
             n = self.tree(f"{REPO}/{src}", f"{APPS}/{name}")
             self.say(f"{name}: {n} file(s) written to {APPS}/{name}")
             deps = {f"{APPS}/{name}/package.json", f"{APPS}/{name}/package-lock.json"} & self.changed   # B38: new or changed dependencies
@@ -261,27 +280,42 @@ class Run:
                     if r.returncode: self.warn.append(f"npm install failed in {APPS}/{name}: {r.stderr.strip()[-300:]}"); continue
                 self.say(f"{name}: dependencies installed")
     def tools(self):
-        n = self.tree(f"{REPO}/bin", BIN, mode=0o755)
+        n = self.tree(f"{REPO}/bin", BIN, skip=REPO_ONLY, mode=0o755)
         self.say(f"tools: {n} file(s) written to {BIN}")
+        # where the repo is, next to the tools (office-new-floor reads it: the wizard's questions, the floor templates),
+        # so an installed tool finds the repo even without ~/.omniloy-office/install.json
+        if not self.dry:
+            os.makedirs(BIN, exist_ok=True)
+            with open(f"{BIN}/.agent-office-repo", "w") as fh: fh.write(REPO + "\n")
+        self.say(f"repo path recorded in {BIN}/.agent-office-repo")
         for link, target in (("hc", herdr_core()), ("herdr-app", herdr_app())):
             dst = f"{BIN}/{link}"
             if target and not os.path.lexists(dst) and os.path.abspath(target) != dst:
                 if not self.dry: os.symlink(target, dst)
                 self.say(f"{link} linked to {target}")
         if BIN not in os.environ.get("PATH", "").split(":"): self.warn.append(f"{BIN} is not on PATH: add `export PATH=\"$HOME/.local/bin:$PATH\"` to your shell startup file (~/.zshrc or ~/.bashrc) (agents need the team-* tools)")
+    def floors(self):
+        """The fixed floors plus the optional ones this config asks for ("floors": ["misc"])."""
+        return {**TEAMS, **{k: v for k, v in OPTIONAL.items() if k in (self.cfg.get("floors") or [])}}
     def teams(self):
         c = self.cfg; have = c.get("runtimes") or ["claude"]
-        for kind, d in TEAMS.items():
+        for kind, d in self.floors().items():
             src = f"{REPO}/teams/{kind}"
             if not self.dry: os.makedirs(f"{d}/memory", exist_ok=True)
             if not os.path.exists(f"{d}/team.json"):
                 t = json.loads(self.render(open(f"{src}/team.json").read()))
                 t["owner"] = c["owner"]
-                if c.get("jira") and c["jira"].get("site"): t["jira"] = {"keychainService": "herdr-jira", **c["jira"]}
+                if kind != "misc" and c.get("jira") and c["jira"].get("site"):
+                    t["jira"] = {"keychainService": "herdr-jira", **c["jira"]}
+                    t.pop("localBoard", None)   # Dev's cards live in Jira when it is set up; the local board is for no Jira
                 if kind == "dev" and c.get("projects"): t["projects"] = c["projects"]
+                if kind == "biz": t["gmailAccount"] = c.get("gmailAccount") or ""
+                if kind == "biz" and c.get("mailRound"): t["mailRound"] = c["mailRound"]
                 for p in t["personas"]:
                     want = (c.get("assign") or {}).get(p["herdrName"]) or ("claude" if "claude" in have else have[0])
-                    p["runtime"] = want if want in have else have[0]
+                    p["runtime"] = want if want in have or (want == "claude-personal" and "claude" in have and want in t.get("runtimes", {})) else have[0]
+                if kind == "misc" and any(p["runtime"] == "codex" for p in t["personas"]):
+                    self.warn.append("Miscelaneous floor: its people are written for Claude Code (skills, subagents, Claude in Chrome); Codex is only their second-vendor seat")
                 if not self.dry: json.dump(t, open(f"{d}/team.json", "w"), indent=2, ensure_ascii=False)
                 self.say(f"{d}/team.json created ({', '.join(p['herdrName'] + ':' + p['runtime'] for p in t['personas'])})")
             else: self.say(f"{d}/team.json exists: kept as it is")
@@ -291,12 +325,14 @@ class Run:
             for p in json.load(open(f"{src}/team.json"))["personas"]:
                 m = f"{d}/memory/{p['slug']}.md"
                 if not os.path.exists(m) and not self.dry: open(m, "w").write(MEMORY.format(name=p["name"]))
-        for f in teamlib.floors():   # the other floors' protocols (CRM, Web, Lab...) get the same sections, with the same yes
-            if f["path"] not in TEAMS.values(): self.carry_sections(f"{REPO}/teams/dev/PROTOCOL.md", f"{f['path']}/PROTOCOL.md", SECTIONS)
+            self.mstack(kind, d)
+            if kind == "misc": self.misc(src, d)
+        for f in teamlib.floors():   # the other floors' protocols (made with office-new-floor, or by hand) get the same sections, with the same yes
+            if f["path"] not in self.floors().values() and os.path.exists(f"{f['path']}/PROTOCOL.md"): self.carry_sections(f"{REPO}/teams/dev/PROTOCOL.md", f"{f['path']}/PROTOCOL.md", SECTIONS)
         shared = TEAMS["dev"]
         for f, body in (("requests.json", {"next": 1, "items": []}),):
             if not os.path.exists(f"{shared}/{f}") and not self.dry: json.dump(body, open(f"{shared}/{f}", "w"))
-        sig = f"{BIZ}/signature.json"   # only where the retired Business floor's folder still exists (its mail tools read it)
+        sig = f"{BIZ}/signature.json"   # the Business floor's mail tools read it
         if os.path.isdir(BIZ) and not os.path.exists(sig):
             s = c.get("signature") or {}
             body = {"_about": "The owner's email signature as the business team writes it. In emails prepared from this app the links are joined by appSeparator; the signature the owner types uses ownSeparator, so app emails are recognisable at a glance.",
@@ -307,11 +343,67 @@ class Run:
         if ts.get("host") and ts.get("logins"):
             body = (json.dumps({"host": ts["host"], "logins": ts["logins"]}, indent=2)).encode()
             if self.put_data(body, f"{shared}/remote.json", 0o600): self.say(f"{shared}/remote.json written: the phone door is open for {len(ts['logins'])} Tailscale login(s)")
+    @staticmethod
+    def floor_tokens(d):
+        """The placeholders mstack's files carry for the floor they are installed on: its folder (as ~/... for prose and
+        as $HOME/... for shell lines) and its id (the folder's suffix: team, biz, misc, admin; team-routine --team)."""
+        rel = os.path.relpath(d, HOME)
+        return {"__TEAM_DIR__": f"~/{rel}", "__TEAM_HOME__": f"$HOME/{rel}", "__TEAM_ID__": rel.split("-", 1)[-1]}
+    def mstack(self, kind, d):
+        """mstack on every floor: the shared skills and the two helpers as project skills of the team folder, so the
+        floor's sessions (started there) see them and nothing else does; each path in them points at this floor.
+        A floor whose team.json has a `verification` block (it writes code) also gets the folders the levers write to."""
+        tok = self.floor_tokens(d)
+        n = self.tree(f"{MSTACK}/skills", f"{d}/.claude/skills", backup=True, tokens=tok)
+        n += self.tree(f"{MSTACK}/subagents", f"{d}/.claude/agents", backup=True, tokens=tok)
+        self.say(f"{d}: mstack skills and helpers, {n} file(s) written to .claude/")
+        self.work_dirs(d)
+    def work_dirs(self, d):
+        """The folders a floor works in (handovers, reports), and for a floor that writes code (a `verification` block in
+        its team.json) the ones the levers write to. office-new-floor calls this for a floor built without mstack."""
+        if self.dry: return
+        try: code = bool(json.load(open(f"{d}/team.json")).get("verification"))
+        except Exception: code = False
+        for sub in ("handovers", "reports") + (("evidence", "verify", "work/lanes", "garden", "proposals") if code else ()): os.makedirs(f"{d}/{sub}", exist_ok=True)
+        if not code: return
+        if not os.path.exists(f"{d}/verify/registry.json"): json.dump({"repos": {}}, open(f"{d}/verify/registry.json", "w"))
+        if not os.path.exists(f"{d}/garden/ledger.tsv"): open(f"{d}/garden/ledger.tsv", "w").write("ts\trepo\tpr\tsmell\tfile_line\tclass\tcard\n")
+    def misc(self, src, d):
+        """What only the Miscelaneous floor has besides mstack: its routines (inert until the team-routine launchd job is
+        loaded with the owner's go) and the folders they write to."""
+        if os.path.exists(f"{src}/routines.json") and self.put(f"{src}/routines.json", f"{d}/routines.json", keep_existing=True): self.say(f"{d}/routines.json written (not running: see setup/SETUP.md)")
+        if self.dry: return
+        for sub in ("routines", "history"): os.makedirs(f"{d}/{sub}", exist_ok=True)
+    def floors_file(self):
+        """The floor registry: written from this config when there is none, and each floor this config installs is added
+        to it when missing. Floors already in it (made with office-new-floor, or by hand) are never changed or removed.
+        A computer that already runs floors this repo does not know (team folders with no registry) is left alone: the
+        registry is written by hand there first (office-floors init, then office-floors add), see teams/admin/HANDBOOK.md."""
+        reg = registry(); have = reg.raw()
+        if have is None:
+            other = sorted(os.path.basename(os.path.dirname(t)) for t in glob.glob(f"{HOME}/.omniloy-*/team.json")
+                           if os.path.basename(os.path.dirname(t)) not in KNOWN_DIRS)
+            if other:
+                self.warn.append(f"floor registry NOT written: this computer has team folders the repo does not know ({', '.join(other)}). "
+                                 "Write ~/.omniloy-team/floors.json listing every floor first (`office-floors init`, then `office-floors add` for each), "
+                                 "or the tools will list only the built-in floors")
+                return
+        want = [d for d in reg.DEFAULTS if d["id"] in ("team", "biz") or d["id"] in (self.cfg.get("floors") or [])]
+        listed = {(int(x["port"]), x["dir"]) for x in (have or [])} | {x["dir"] for x in (have or [])}
+        new = [{k: v for k, v in d.items() if k != "look"} for d in want if d["dir"] not in listed]
+        if not new: self.say(f"floor registry {reg.path()}: every floor of this config is listed"); return
+        if not self.dry: reg.save((have or []) + new)
+        self.say(f"floor registry {reg.path()}: " + ", ".join(f"{d['name']} {d['port']}" for d in new) + (" added" if have else " (new file)"))
     def people(self):
-        n = 0
-        for kind in TEAMS:
-            for f in glob.glob(f"{REPO}/teams/{kind}/agents/*.md"): n += self.put(f, f"{HOME}/.claude/agents/{os.path.basename(f)}")
-        self.say(f"role instructions: {n} file(s) written to ~/.claude/agents (Codex people are sent the same text)")
+        n = 0; linked = 0
+        personal = f"{HOME}/.claude-personal/agents"
+        for kind in self.floors():
+            for f in glob.glob(f"{REPO}/teams/{kind}/agents/*.md"):
+                dst = f"{HOME}/.claude/agents/{os.path.basename(f)}"; n += self.put(f, dst)
+                if kind in OPTIONAL and os.path.isdir(personal) and not os.path.lexists(f"{personal}/{os.path.basename(f)}"):
+                    if not self.dry: os.symlink(dst, f"{personal}/{os.path.basename(f)}")
+                    linked += 1
+        self.say(f"role instructions: {n} file(s) written to ~/.claude/agents (Codex people are sent the same text)" + (f"; {linked} linked into {personal}" if linked else ""))
     def skills(self):
         have = self.cfg.get("runtimes") or ["claude"]
         if self.skills_home: return self.linked_skills(have)
@@ -360,7 +452,8 @@ class Run:
                 # Started at login and again by launchd if it dies; a second copy (office-up, office-restart, an old
                 # "watchdog" terminal) only stands by on its lock, so it never runs twice.
                 ("com.omniloy.watchdog", ["/usr/bin/python3", f"{BIN}/team-watch", "run"], TEAMS["dev"], f"{TEAMS['dev']}/logs/watchdog.log", True)]
-        # the retired Business floor's email rounds: no new job (an existing one is left as it is)
+        # the Business floor's email rounds (every 10 minutes it checks whether a round is due), when the config asks for them
+        if self.cfg.get("mailRound") and not LINUX: jobs.append(("com.omniloy.mail-round", ["/usr/bin/python3", f"{BIN}/team-mail-round"], HOME, f"{BIZ}/mail-round.log", False))
         if not self.resume:   # office-up restarts paid sessions at login: only with --login-resume (the owner's own yes)
             jobs = [j for j in jobs if j[0] != "com.omniloy.office-up"]
             if os.path.exists(f"{LA}/com.omniloy.office-up.plist"):
@@ -380,7 +473,9 @@ class Run:
         for label, args, cwd, log, keep in jobs:
             f = f"{LA}/{label}.plist"
             if not self.dry: os.makedirs(LA, exist_ok=True); os.makedirs(os.path.dirname(log), exist_ok=True)
-            changed = self.put_data(plist(label, args, cwd, log, keep).encode(), f, 0o644)
+            body = plist(label, args, cwd, log, keep)
+            if label == "com.omniloy.mail-round": body = body.replace("<key>RunAtLoad</key><true/>", "<key>RunAtLoad</key><true/><key>StartInterval</key><integer>600</integer>")
+            changed = self.put_data(body.encode(), f, 0o644)
             if f in [d for d, _, _ in self.drift] or (not changed and not os.path.exists(f)): continue   # left as it is (reported)
             if label == "com.omniloy.office-up":   # RunAtLoad and it may restart agents: never started from here
                 self.say(f"{label} {'written' if changed else 'unchanged'}: it runs at the next login (start it now only with the owner's yes: launchctl bootstrap gui/{uid} {f})")
@@ -446,10 +541,36 @@ def check():
     line(bool(shutil.which("lsof")), "lsof (office-restart finds the ports' owners)", "" if shutil.which("lsof") else "sudo pacman -S lsof" if LINUX else "built into macOS")
     cl, cx = which("claude"), which("codex")
     line(bool(cl or cx), "an agent CLI", ", ".join(x for x in (cl and "claude", cx and "codex") if x) or "install Claude Code or Codex")
-    for name in ("team-office", "artifacts"): line(os.path.exists(f"{APPS}/{name}/server.mjs") and os.path.isdir(f"{APPS}/{name}/node_modules"), f"app {name}")
-    for t in ("team-ask", "team-card", "team-person", "team-peer", "team-deliver", "team-watch", "omniloy-team", "office-restart", "office-up", "team-artifact", "team-memory", "team-names"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
+    for name in ("team-office", "biz-office", "artifacts"): line(os.path.exists(f"{APPS}/{name}/server.mjs") and os.path.isdir(f"{APPS}/{name}/node_modules"), f"app {name}")
+    line(os.path.exists(f"{APPS}/team-office/floor-off.mjs"), "stand-in for floors turned off (office-floor)")
+    for t in ("team-ask", "team-card", "team-person", "team-peer", "team-deliver", "team-watch", "omniloy-team", "office-restart", "office-up", "office-floor", "team-artifact", "team-memory", "team-names",
+              "team-board", "team-evidence", "team-verify", "team-lanes", "smells", "office-floors", "office-new-floor"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
     line(os.path.exists(f"{BIN}/teamlib.py"), "tool library teamlib.py (the team-* tools import it)")
+    try: mark = open(f"{BIN}/.agent-office-repo").read().strip()
+    except Exception: mark = ""
+    opt(os.path.exists(f"{mark}/setup/new-floor-questions.json"), "repo path for office-new-floor", mark or f"{BIN}/.agent-office-repo missing: run setup/install.py again")
     for kind, d in TEAMS.items(): line(os.path.exists(f"{d}/team.json"), f"team folder {d}")
+    reg = registry(); FLOORS = reg.load()
+    r = subprocess.run([sys.executable, f"{REPO}/bin/office-floors", "check"], capture_output=True, text=True)
+    line(r.returncode == 0, "floor registry", r.stdout.strip().replace("\n", "; ")[:300])
+    for f in FLOORS: line(f["present"], f"{f['name']} ({f['port']}): team folder ~/{f['dir']}")
+    for d in sorted({*TEAMS.values(), *(f["teamDir"] for f in FLOORS)}):   # mstack on every floor that is installed
+        if not os.path.exists(f"{d}/team.json"): continue
+        try: mx = json.load(open(f"{d}/team.json")).get("mstack", True)
+        except Exception: mx = True
+        if mx is False: opt(False, f"{d}: mstack is off for this floor (team.json \"mstack\": false)"); continue
+        n = len(glob.glob(f"{d}/.claude/skills/mx-*/SKILL.md"))
+        line(n == MX_SKILLS, f"{d}: the {MX_SKILLS} mstack skills", "" if n == MX_SKILLS else f"{n} found; rerun setup/install.py")
+        line(os.path.exists(f"{d}/.claude/agents/mx-worker.md"), f"{d}: mstack helpers (mx-worker, mx-comment-sicko)")
+        for s in ("mx-statechart/scripts/statechart", "mx-show-me-your-work/scripts/log.sh", "mx-mode/scripts/watch-pr/watch-pr", "mx-mode/scripts/worktree-audit.sh"):
+            f = f"{d}/.claude/skills/{s}"
+            if os.path.exists(f) and not os.access(f, os.X_OK): line(False, f"executable {f}", f"chmod +x {f} (or rerun setup/install.py)")
+    for kind, d in OPTIONAL.items():
+        if os.path.exists(f"{d}/team.json"):
+            line(os.access(f"{BIN}/team-routine", os.X_OK), "tool team-routine")
+            opt(os.path.exists(f"{LA}/com.omniloy.team-routine.plist"), "Miscelaneous routines scheduled (only after the owner's go)")
+            opt(os.access(f"{BIN}/bombadil", os.X_OK), "Bombadil (V3 evidence)", "setup/verify-tools.sh")
+            opt(bool(glob.glob(f"{HOME}/.local/share/tla/tla2tools-*.jar")), "TLA+ tools (V4 evidence)", "setup/verify-tools.sh")
     line(os.path.isdir(f"{HERDR}/mods/team-requests"), "Herdr panels")
     try: on = subprocess.run(["/usr/bin/python3", f"{BIN}/team-names", "status"], capture_output=True, text=True).stdout
     except Exception: on = ""
@@ -457,10 +578,14 @@ def check():
     def up(port, path="/health"):
         try: return urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=4).status == 200
         except Exception: return False
-    fl = teamlib.floors()   # floors.json, else Dev, CRM, Web, Lab (Business is retired)
-    for i, f in enumerate(fl):
-        has = os.path.exists(f"{f['path']}/team.json")
-        (line if i == 0 else opt)(up(f["port"]), f"{f['name']} floor answers on {f['port']}", "" if up(f["port"]) else ("office-restart all" if has else f"no team folder {f['path']}"))
+    try: off = json.load(open(f"{TEAMS['dev']}/floors-off.json"))  # floors turned off on purpose (office-floor off) are not a fault
+    except Exception: off = {}
+    for f in FLOORS:   # every floor in the registry (office-floors ls)
+        port, name = str(f["port"]), f["name"]
+        if port in off: opt(False, f"{name} floor is turned off on purpose", f"office-floor on {port}")
+        else: line(up(int(port)), f"{name} floor answers on {port}", "" if up(int(port)) else f"office-restart {port}")
+        line(os.path.exists(f"{f['appDir']}/server.mjs"), f"{name}: app {f['appDir']}")
+        if f["id"] != "team": line(os.access(f"{BIN}/{f['launcher']}", os.X_OK), f"{name}: launcher {f['launcher']}")
     line(up(4340, "/"), "artifacts server answers on 4340")
     # the watchdog: its lock (team-watch alive) says whether `team-watch run` is running; watch.json whether it checked lately
     try: w = subprocess.run(["/usr/bin/python3", f"{BIN}/team-watch", "alive"], capture_output=True, text=True, timeout=20)
@@ -475,8 +600,8 @@ def check():
     opt(bool(tailscale()), "Tailscale (optional, for the phone)", tailscale())
     if not LINUX: opt(os.path.exists(f"{LA}/com.omniloy.mail-round.plist"), "email rounds scheduled (optional)")
     opt(os.path.exists(f"{SU}/omniloy-peer-link.service" if LINUX else f"{LA}/com.omniloy.peer-link.plist"), "link to other buildings installed (optional, see setup/SETUP.md step 11)")
-    g = (fl[0]["port"] if fl else 4317) + 1000
-    opt(up(g), f"{fl[0]['name'] if fl else 'Dev'} floor's guest listener answers on {g} (what another building reaches)")
+    g = (FLOORS[0]["port"] if FLOORS else 4317) + 1000
+    opt(up(g), f"{FLOORS[0]['name'] if FLOORS else 'Dev'} floor's guest listener answers on {g} (what another building reaches)")
     opt(os.path.exists(f"{TEAMS['dev']}/remote.json"), "phone door remote.json (optional)")
     try:
         t = json.load(open(f"{TEAMS['dev']}/team.json")); j = t.get("jira") or {}
@@ -491,6 +616,156 @@ def check():
     except Exception: pass
     return 1 if bad else 0
 
+# ---------------------------------------------------------------- the new-floor wizard, in the terminal
+# The same questions as the building view and Zeus (setup/new-floor-questions.json), the same suggestions (the
+# builder's rules, and Claude Code's when it answers), the same preview (office-new-floor's plan), and the build only
+# after the owner types yes. Starting it (server, phone door, people: paid sessions) is a second, separate yes.
+def builder():
+    import importlib.machinery, importlib.util
+    l = importlib.machinery.SourceFileLoader("office_new_floor", f"{REPO}/bin/office-new-floor")
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
+
+def new_floor():
+    B = builder(); info = B.wizard_info(REPO)
+    if info is None: print("setup/new-floor-questions.json is missing from the repo"); return 1
+    if not info["installed"]: print("The office is not installed on this computer yet: run setup/install.py --config ... first."); return 1
+    Q = {q["id"]: q for q in info["questions"]}
+    def ask(prompt, default=""):
+        a = input(f"{prompt}{f' [{default}]' if default else ''}: ").strip()
+        return a or default
+    def yes(prompt, default):
+        a = input(f"{prompt} [{'Y/n' if default else 'y/N'}]: ").strip().lower()
+        return default if not a else a in ("y", "yes", "s", "si", "sí")
+    def choose(q, default):
+        for i, o in enumerate(q["options"], 1): print(f"  {i}. {o['label']}: {o.get('help', '')}" + ("   (suggested)" if o["value"] == default else ""))
+        while True:
+            a = ask("Number", str(next(i for i, o in enumerate(q["options"], 1) if o["value"] == default)))
+            if a.isdigit() and 1 <= int(a) <= len(q["options"]): return q["options"][int(a) - 1]["value"]
+            print("  one of the numbers above")
+    def head(q): print(f"\n{q['ask']}\n  {q['help']}")
+    S = {"mstack": True}; sug = {}
+    def suggest(kind=None):
+        nonlocal sug
+        sug = B.suggest(S["purpose"], kind, S.get("vibe", ""))
+        if yes_llm[0]:
+            print("  Asking Claude Code for names, roles and how the floor works (a few seconds)...")
+            s = B.suggest_llm(S["purpose"], REPO, kind, S.get("vibe", ""))
+            if s["_source"] == "llm": sug = s; print("  Claude Code suggested the team below.")
+            else: print(f"  Claude Code's suggestion was not used ({s.get('_why')}): the rule-based one instead."); yes_llm[0] = False
+        S.update(kind=sug["kind"], layout=sug["layout"], color=sug["color"], focus=sug.get("focus", ""))
+        S["people"] = [{"name": "" if re.fullmatch(r"Person \d+", p["name"]) else p["name"], "role": p["role"], "runtime": p["runtime"] if p["runtime"] in info["runtimes"] else info["runtimes"][0],
+                        "mstackRole": p.get("mstackRole", ""), "suggested": p["role"]} for p in sug["people"]]
+    yes_llm = [bool(B.claude_bin())]
+    def people_step(q):
+        head(q)
+        while True:
+            print("The team:")
+            for i, p in enumerate(S["people"], 1): print(f"  {i}. {p['name'] or '(no name yet)'}: {p['role']} ({p['runtime']})")
+            if S.get("focus"): print(f"How it works: {S['focus']}")
+            a = input("Enter to keep it, or: e<N> edit, a add, r<N> remove: ").strip().lower()
+            if not a:
+                bad = [p for p in S["people"] if len(p["name"].split()) < 2 or not p["role"]]
+                if not bad: return
+                print("  every person needs a first name and surname, and a role (e<N> to edit)"); continue
+            if a == "a" and len(S["people"]) < q.get("max", 8): S["people"].append({"name": "", "role": "", "runtime": info["runtimes"][0], "mstackRole": "", "suggested": ""}); a = f"e{len(S['people'])}"
+            m = re.fullmatch(r"([er])(\d+)", a)
+            if not m or not 1 <= int(m.group(2)) <= len(S["people"]): print("  e.g. e2 to edit the second person"); continue
+            i = int(m.group(2)) - 1
+            if m.group(1) == "r":
+                if len(S["people"]) > 1: S["people"].pop(i)
+                continue
+            p = S["people"][i]; p["name"] = ask("  Name (first name and surname)", p["name"]); p["role"] = ask("  Role", p["role"])
+            rt = ask(f"  Runtime ({', '.join(info['runtimes'])})", p["runtime"]); p["runtime"] = rt if rt in info["runtimes"] else p["runtime"]
+    def step(qid):
+        q = Q[qid]
+        if qid == "purpose":
+            head(q); was = S.get("purpose")
+            S["purpose"] = ""
+            while not S["purpose"]: S["purpose"] = " ".join(ask(">", was or "").split())
+            if S["purpose"] == was: return
+            if yes_llm[0]: yes_llm[0] = yes("Ask Claude Code to suggest names and roles", True)
+            suggest()
+        elif qid == "name": head(q); S["name"] = ask(">", S.get("name") or sug["name"])[:40]
+        elif qid == "vibe": head(q); S["vibe"] = ask(">", S.get("vibe", ""))
+        elif qid == "kind":
+            head(q); k = choose(q, S["kind"])
+            if k != S["kind"]: suggest(k)
+        elif qid == "people": people_step(q)
+        elif qid == "layout":
+            head(q); print(f"  (the team has {len(S['people'])})"); S["layout"] = choose(q, B.layout_for(len(S["people"])) if S.get("layout") == sug.get("layout") else S["layout"])
+        elif qid == "mstack":
+            head(q)
+            for l in q.get("links", []): print(f"  - {l['label']}: {l['url']}")
+            print(f"  Our credit page: {q.get('credit')} in the repo ({REPO}/{q.get('credit')})")
+            S["mstack"] = yes("Run it with mstack", S.get("mstack", True))
+        elif qid == "cards":
+            head(q); jira = False
+            if info["jiraSite"]: jira = choose(q, "jira" if "jira" in S.get("cards", {}) else "localBoard") == "jira"
+            else: print("  (Jira is not set up on this computer: a local board)")
+            if jira:
+                while True:
+                    k = ask(f"  Jira project key on {info['jiraSite']}", (S.get("cards", {}).get("jira") or {}).get("project", "")).upper()
+                    if re.fullmatch(r"[A-Z][A-Z0-9]{1,9}", k): S["cards"] = {"jira": {"site": info["jiraSite"], "project": k}}; break
+                    print("  capitals and digits, like LAB")
+            else:
+                while True:
+                    k = ask("  Board prefix (2 to 6 capitals)", (S.get("cards", {}).get("localBoard") or {}).get("prefix") or sug["cards"]["localBoard"]["prefix"]).upper()
+                    if re.fullmatch(r"[A-Z][A-Z0-9]{1,5}", k): S["cards"] = {"localBoard": {"prefix": k}}; break
+                    print("  2 to 6 capitals and digits, like LAB")
+        elif qid == "color":
+            head(q); print("  " + "  ".join(f"{i}. {c}" for i, c in enumerate(q["options"], 1)))
+            while True:
+                a = ask("  Number or #rrggbb", S["color"])
+                c = q["options"][int(a) - 1] if a.isdigit() and 1 <= int(a) <= len(q["options"]) else a.lower()
+                if re.fullmatch(r"#[0-9a-f]{6}", c): S["color"] = c; break
+                print("  a number above or a colour like #7c3aed")
+        elif qid == "props":   # props for the 3D room: Claude Code's design when it answers, the built-in library's otherwise
+            head(q); seed = 0
+            while True:
+                key = (S["purpose"], S.get("vibe", ""), S["kind"], S["color"], seed)
+                if S.get("props_for") != key or S.get("props") is None:
+                    if yes_llm[0]: print("  Asking Claude Code to design them (up to two minutes)...")
+                    r = (B.props_llm if yes_llm[0] else B.props_rules)(S["purpose"], S.get("vibe", ""), S["kind"], S["color"], seed)
+                    if r.get("_why"): print(f"  Claude Code's props were not used ({r['_why']}): the built-in library's instead.")
+                    S["props"] = {k: r[k] for k in ("version", "palette", "props")}; S["props_for"] = key
+                    S["props_src"] = "Claude Code" if r["_source"] == "llm" else "the built-in library"
+                print(f"  {len(S['props']['props'])} props, from {S['props_src']}:")
+                for l in B.props_lines(S["props"]): print("    " + l)
+                a = input("Enter to keep them, r for another set, n for no props: ").strip().lower()
+                if a == "r": seed += 1; continue
+                if a == "n": S["props"] = None; S["props_for"] = None; print("  No props: the room as every floor has it.")
+                return
+    def spec():
+        fid = sug["id"] if S["name"] == sug["name"] else B.ascii_word(S["name"].split(" ")[0])[:16]
+        out = {k: S[k] for k in ("name", "purpose", "vibe", "kind", "layout", "mstack", "cards", "color") if k in S}
+        out["id"] = fid
+        if S.get("focus"): out["focus"] = S["focus"]
+        if S.get("props"): out["props"] = S["props"]
+        out["people"] = []
+        for p in S["people"]:
+            h = B.ascii_word(p["name"].split(" ")[0])[:16]
+            out["people"].append({"name": p["name"], "role": p["role"], "runtime": p["runtime"], "herdrName": h, "slug": f"{h}-{fid}"[:41],
+                                  **({"mstackRole": p["mstackRole"]} if p["mstackRole"] and p["role"] == p["suggested"] else {})})
+        return out
+    print("New floor: a few questions, then the builder's preview. Nothing is built until you type yes.")
+    try:
+        for q in info["questions"]: step(q["id"])
+        while True:
+            sp = spec(); pl = B.plan(sp, REPO)
+            print("\n" + B.show(pl).replace("Ready: run again with --apply to build it.", "Ready to build."))
+            if pl["ok"] and input("\nType yes to build this floor (anything else to change or stop): ").strip().lower() == "yes": break
+            a = input(f"Change which answer? ({', '.join(Q)}; Enter to stop, nothing is built): ").strip().lower()
+            if a not in Q: print("Stopped. Nothing was built."); return 1
+            step(a)
+    except (EOFError, KeyboardInterrupt):
+        print("\nStopped. Nothing was built."); return 1
+    start = yes(f"Also start it now (its server, the phone door and {len(sp['people'])} people: paid agent sessions)", False)
+    d = f"{HOME}/.omniloy-team/new-floor"; os.makedirs(d, exist_ok=True)
+    f = f"{d}/spec-{sp['id']}-{STAMP}.json"; json.dump(sp, open(f, "w"), indent=2, ensure_ascii=False)
+    r = subprocess.run([sys.executable, f"{REPO}/bin/office-new-floor", f, "--apply"] + (["--start"] if start else []))
+    print(f"(the spec is kept in {f})")
+    return r.returncode
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config"); ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--check", action="store_true")
@@ -501,8 +776,10 @@ def main():
     ap.add_argument("--keep", action="append", default=[], metavar="PATH", help="never replace this live file, even with --force (repeatable)")
     ap.add_argument("--protocol-sections", action="store_true", help="apply the protocol sections that follow the repo without asking")
     ap.add_argument("--skills-home", metavar="DIR", help="write skills once to DIR/<name> and link them into the runtimes' skills folders")
+    ap.add_argument("--new-floor", action="store_true", help="the new-floor wizard in the terminal (questions, preview, build on yes)")
     a = ap.parse_args()
     if a.check: sys.exit(check())
+    if a.new_floor: sys.exit(new_floor())
     if not a.config: ap.error("--config is required (see setup/office.config.example.json)")
     if a.no_services and a.only_services: ap.error("--no-services and --only-services exclude each other")
     cfg = json.load(open(a.config))
@@ -511,9 +788,10 @@ def main():
     if o["id"] in RESERVED: sys.exit(f'config: owner id "{o["id"]}" is the name of someone on the team; pick another (for example add a surname initial)')
     bad = [r for r in cfg.get("runtimes") or [] if r not in ("claude", "codex")]
     if bad or not cfg.get("runtimes"): sys.exit('config: runtimes must list what is installed: ["claude"], ["codex"] or ["claude", "codex"]')
+    first = not os.path.exists(f"{APPS}/install.json")   # a first install ends with the offer of a new floor
     def steps(r):
         if a.only_services: r.services()   # the background services only ever change in their own step, with the owner's yes
-        else: r.apps(); r.tools(); r.teams(); r.people(); r.skills(); r.herdr(); r.names()
+        else: r.apps(); r.tools(); r.teams(); r.floors_file(); r.people(); r.skills(); r.herdr(); r.names()
     # 1. look: every destination is compared first, nothing is written
     if a.login_resume and not a.only_services: ap.error("--login-resume goes with --only-services")
     look = Run(cfg, True, force=a.force, sections=a.protocol_sections, keep=a.keep, quiet=True, resume=a.login_resume, skills_home=a.skills_home)
@@ -534,6 +812,10 @@ def main():
               "\nThey are a separate step, only with the owner's yes: the same command with --only-services.")
     guide = "setup/SETUP-linux.md" if LINUX else "setup/SETUP.md"
     print(f"\nNext: python3 setup/install.py --check   (then continue with {guide})")
+    if first and not a.dry_run and sys.stdin.isatty():
+        try: go = input("\nAdd a floor of your own now (the new-floor wizard; later: python3 setup/install.py --new-floor)? [y/N]: ").strip().lower() in ("y", "yes")
+        except EOFError: go = False
+        if go: new_floor()
     sys.exit(drift)
 
 if __name__ == "__main__": main()

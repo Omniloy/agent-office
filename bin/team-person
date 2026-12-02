@@ -17,7 +17,7 @@ import json, os, sys, subprocess, datetime, fcntl, re, shutil, time
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import teamlib as L
 HOME = L.HOME; HC = L.HC
-TEAMS = [(f["port"], f["path"]) for f in L.floors()]   # the floors (floors.json, else Dev, CRM, Web, Lab); Business is retired
+TEAMS = [(f["port"], f["path"]) for f in L.floors()]   # every floor in the registry (office-floors)
 MODELS = ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "inherit"]
 PALETTE = ["#e11d48", "#2563eb", "#16a34a", "#f59e0b", "#8b5cf6", "#06b6d4", "#ec4899", "#84cc16", "#f97316", "#14b8a6", "#6366f1", "#eab308"]
 def sh(*a, **k):

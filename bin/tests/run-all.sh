@@ -1,0 +1,31 @@
+#!/bin/bash
+# Runs every mstack lever test (T1, T3 to T10b). MSTACK_LIVE_CODEX=1 also runs the Codex seat once (spends tokens). Nothing here touches the live boards, team folders or ~/.local/bin.
+cd "$(dirname "$0")/../.." || exit 1
+S=mstack/skills; rc=0
+step() { echo "== $1"; shift; "$@" || { echo "FAILED: $*"; rc=1; }; }
+step "T1 vendored scripts" bin/mstack-vendor check
+step "T1 license byte for byte" cmp ports/pstack/LICENSE "$S/mx-statechart/LICENSE-pstack"
+step "T1 every skill has upstream: and a footer" bash -c 'for f in '"$S"'/*/SKILL.md; do grep -q "^upstream:" "$f" && tail -3 "$f" | grep -qE "Adapted from|Our own skill" || { echo "missing in $f"; exit 1; }; done'
+step "T3 log.sh neutralizes formulas" bash -c 'f=$(mktemp); '"$S"'/mx-show-me-your-work/scripts/log.sh "$f" p "=1+1" w e r && grep -q "'"'"'=1+1" "$f"'
+step "T4 team-evidence" python3 bin/tests/team-evidence.test.py
+step "T5 team-verify" python3 bin/tests/team-verify.test.py
+step "T6 team-board gate" bash bin/tests/team-board-gate.test.sh
+step "T7 team-lanes" bash bin/tests/team-lanes.test.sh
+step "T8 team-routine" python3 bin/tests/team-routine.test.py
+step "T9 smells" node --test "$S/mx-gardener/scripts/smells/smells.test.mjs"
+step "verify-kit template" node --test "$S/mx-create-verification-skill/templates/verify-kit/control-app.test.mjs"
+step "T1 every relative link in the skills resolves" python3 bin/tests/skill-links.test.py
+step "kit templates name no office tool or path" bash -c '! grep -rnE "mstack|mx-|omniloy-|__TEAM_|MSC-|team-evidence" '"$S"'/mx-create-verification-skill/templates'
+step "install.py: mstack on every floor (Dev and Business included), scripts executable, Dev board follows Jira, runtime fallback" python3 bin/tests/install-misc.test.py
+step "team-jira: the evidence gate on Jira moves; team-evidence uses team-jira on a Jira floor" python3 bin/tests/team-jira-gate.test.py
+step "T10b team-office on a floor with a local board and no jira" bash bin/tests/team-office-misc.test.sh
+step "office-floor: status, stand-ins, refusals (fake HOME, free ports)" bash bin/tests/office-floor.test.sh
+step "floor registry: one list for the apps and the tools; a registry-only floor is listed, restarted, off and on" bash bin/tests/floor-registry.test.sh
+step "office-new-floor: suggest, plan, apply (local board + mstack, Jira without mstack), refusals" python3 bin/tests/office-new-floor.test.py
+step "new-floor wizard: one question file; LLM suggestion and its fallback; hub plan/create need the confirm token; installer --new-floor" python3 bin/tests/new-floor-wizard.test.py
+step "wizard live fixes: repo found without install.json; --start leaves off floors off; floorList keeps look.dark; the stand-in reads the registry; suggestions pick an unused colour" python3 bin/tests/wizard-live-fixes.test.py
+step "floor props: one recipe validator (Python = page), library and Claude Code with fallback, written on apply, covered by the confirm token, served to the room" python3 bin/tests/floor-props.test.py
+if [ "${MSTACK_LIVE_CODEX:-}" = 1 ]; then
+  step "T13 Codex seat in a non-git folder" bash -c 'd=$(mktemp -d); codex exec -s read-only --skip-git-repo-check -C "$d" "Reply with the single word OK." < /dev/null > "$d/out" 2>/dev/null && grep -q OK "$d/out"'
+fi
+exit $rc

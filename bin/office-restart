@@ -3,12 +3,14 @@
 phones keep working. A floor that is not running is started. Tokens stay in memory and are never printed.
 Only the office's own listener on 127.0.0.1 is touched: Tailscale listens on the same ports and must not be killed.
 
-The floors are those of ~/.omniloy-team/floors.json (else Dev 4317, CRM 4319, Web 4320, Lab 4321).
+The floors are those of the floor registry (office-floors: ~/.omniloy-team/floors.json, else its built-in floors).
 - A floor that does not answer is stopped (SIGTERM, then SIGKILL) only when the listener is an office server.
 - Each server starts with a clean environment (HOME, PATH, PORT, the token, TEAM_DIR for its team), never the
   caller's terminal or agent session variables, and it counts as back only when the NEW process answers.
 - Run from a floor's own room terminal (a Run button), it restarts itself detached from that terminal first:
   the terminal closes with the floor, the restart carries on. Log: ~/.omniloy-team/logs/office-restart.log
+`all` leaves floors turned off on purpose (office-floor off) off; `office-restart <port>` starts one anyway
+(office-floor on is the way that also brings its people back).
 `all` also starts the watchdog when it is not running, but only once its login job is installed (the owner's yes:
 install.py --only-services). `status` also says whether the watchdog runs and what the outbox holds."""
 import sys, os, re, subprocess, time, urllib.request, signal, json
@@ -16,7 +18,9 @@ sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realp
 import teamlib as L
 H = os.path.expanduser
 APP = H('~/.omniloy-office/team-office')
-FLOORS = {str(f['port']): (f['name'], H(f['app']) if f.get('app') else APP, '' if f['path'] == L.SHARED else f['path']) for f in L.floors()}
+# port -> (name, app folder, team folder); the Dev floor runs without TEAM_DIR (it lists every floor's requests).
+# The list is the floor registry (office-floors): an optional floor counts only where its team folder exists.
+FLOORS = {str(f['port']): (f['name'], f.get('appDir') or APP, '' if f['path'] == L.SHARED else f['path']) for f in L.floors()}
 LSOF = '/usr/sbin/lsof' if os.path.exists('/usr/sbin/lsof') else 'lsof'
 LOGS = H('~/.omniloy-team/logs')
 def get(port, path): return urllib.request.urlopen(f'http://127.0.0.1:{port}{path}', timeout=5).read().decode()
@@ -63,6 +67,7 @@ def stop(pid, name, port):
     return not alive(pid) and not listener(port)
 def restart(port):
     name, cwd, team = FLOORS[port]; tok = ''
+    if not os.path.exists(os.path.join(cwd, 'server.mjs')): print(f'{name} ({port}): app not found at {cwd} (appDir in the floor registry, office-floors get {port})'); return False
     pid = listener(port)
     if pid:
         if not ours(pid): print(f'{name} ({port}): the port is held by another program (pid {pid}: {args(pid)[:60]}); not touched'); return False
@@ -117,6 +122,12 @@ if a == 'status':
     for p, (n, _, _) in FLOORS.items(): print(f'{n} ({p}): {"up" if up(p) else "DOWN"}')
     print(watchdog())
 elif ports:
+    if a == 'all':   # floors turned off on purpose stay off
+        try: OFF = json.load(open(H('~/.omniloy-team/floors-off.json')))
+        except Exception: OFF = {}
+        for p in OFF:
+            if p in FLOORS: print(f'{FLOORS[p][0]} ({p}): turned off, left off (office-floor on {p})')
+        ports = [p for p in ports if p not in OFF]
     if os.environ.get('OFFICE_RESTART_DETACHED'): signal.signal(signal.SIGHUP, signal.SIG_IGN)
     else:
         h = hosting(ports)

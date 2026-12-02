@@ -11,7 +11,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { createHub, OFFICES } from './hub.mjs';
+import { createHub, OFFICES, withFloors } from './hub.mjs';
 import { menuInstance, parseMenu, terminalId, maskSecrets } from './menu.mjs';
 import { catalogueCache, readFocus, validateFocus, saveFocus } from './skills.mjs';
 
@@ -26,6 +26,10 @@ process.env.PATH = `${LOCAL_BIN}:${process.env.PATH || ''}`;
 const bin = (n) => (existsSync(path.join(LOCAL_BIN, n)) ? path.join(LOCAL_BIN, n) : n);
 const HC = bin('hc');
 const TEAM_JIRA = bin('team-jira');
+const TEAM_BOARD = bin('team-board'); // the team's local board (team.json `localBoard`): same commands and output as team-jira, no Jira
+const localKey = (team, key) => !!(team && team.localBoard && String(key).startsWith(`${team.localBoard.prefix}-`));
+// a card's Jira link; '' for a local-board card, or for a floor with no `jira` block (Miscelaneous has none)
+const cardUrl = (team, key) => (localKey(team, key) || !(team && team.jira && team.jira.site) ? '' : `${team.jira.site}/browse/${key}`);
 const expand = (p) => (p && p.startsWith('~') ? path.join(HOME, p.slice(1)) : p);
 
 // The office is named after the Herdr space its tabs live in (the one holding a tab with this
@@ -44,9 +48,9 @@ async function spaceName(team) {
   } catch { /* keep the last name */ }
   return spaceCache.name || fallback;
 }
-function run(cmd, args, { timeout = 8000 } = {}) {
+function run(cmd, args, { timeout = 8000, env } = {}) {
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout, maxBuffer: 16 * 1024 * 1024, cwd: HOME }, (err, stdout, stderr) => {
+    execFile(cmd, args, { timeout, maxBuffer: 16 * 1024 * 1024, cwd: HOME, ...(env ? { env } : {}) }, (err, stdout, stderr) => {
       resolve({ ok: !err, stdout: stdout || '', stderr: (stderr || (err && err.message) || '').trim() });
     });
   });
@@ -302,14 +306,17 @@ async function refreshJira(team) {
   const held = Object.entries(cards).filter(([k, c]) => mine.has(c.owner) && /^[A-Z][A-Z0-9]+-\d+$/.test(k));
   const labels = [...mine];
   if (!held.length) { jira = { updatedMs: Date.now(), error: null, byLabel: Object.fromEntries(labels.map((l) => [l, []])) }; return; }
-  const jql = `key in (${held.map(([k]) => k).slice(0, 90).join(', ')}) ORDER BY updated DESC`;
-  const r = await run(TEAM_JIRA, ['search', jql, '100'], { timeout: 25000 });
+  const jql = (ks) => `key in (${ks.slice(0, 90).join(', ')}) ORDER BY updated DESC`;
+  const inJira = held.map(([k]) => k).filter((k) => !localKey(team, k)), inLocal = held.map(([k]) => k).filter((k) => localKey(team, k));
+  const r = inJira.length ? await run(TEAM_JIRA, ['search', jql(inJira), '100'], { timeout: 25000 }) : { ok: true, stdout: '' };
+  const rl = inLocal.length ? await run(TEAM_BOARD, ['search', jql(inLocal), '100'], { timeout: 8000, env: { ...process.env, TEAM_DIR } }) : { ok: true, stdout: '' };
+  if (!rl.ok) { jira = { ...jira, error: clip(oneLine(rl.stderr) || 'local board search failed', 200), updatedMs: Date.now() }; return; }
   if (!r.ok) { jira = { ...jira, error: clip(oneLine(r.stderr) || 'Jira search failed', 200), updatedMs: Date.now() }; return; }
   const byLabel = Object.fromEntries(labels.map((l) => [l, []]));
-  for (const line of r.stdout.split('\n')) {
+  for (const line of `${r.stdout}\n${rl.stdout}`.split('\n')) {
     const [key, status, type, labs, ...rest] = line.split('\t');
     if (!key || !/^[A-Z][A-Z0-9]+-\d+$/.test(key)) continue;
-    const t = { key, status, type, summary: rest.join(' '), url: `${team.jira.site}/browse/${key}` };
+    const t = { key, status, type, summary: rest.join(' '), url: cardUrl(team, key) };
     const c = cards[key]; if (c && c.waiting) t.status = `${t.status} · waiting`;
     if (c && byLabel[c.owner]) byLabel[c.owner].push(t);
   }
@@ -372,7 +379,7 @@ async function refreshPrs(team, force) { // true when it read GitHub (only then 
     if (!ghMe) { const r = await run('gh', ['api', 'user', '-q', '.login'], { timeout: 20000 }); if (r.ok) ghMe = r.stdout.trim(); }
     const me = ghMe;
     const projOf = (repo) => team.projects.filter((p) => (p.repos || []).includes(repo)).map((p) => p.name);
-    const keys = new Set(team.projects.map((p) => p.jiraProject).filter(Boolean));
+    const keys = new Set([...team.projects.map((p) => p.jiraProject), team.localBoard && team.localBoard.prefix].filter(Boolean));
     // merged today (local day): so a pull request that closed is seen as closed, not just gone
     const d = new Date(), today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const mergedP = Promise.all(repos.map(async (repo) => {
@@ -423,6 +430,13 @@ async function assignPrs(agents) {
 let state = { ts: 0, agents: [], feed: [], trace: [], hcOk: true };
 let stateJson = '';
 const clients = new Set();
+// A page that stops reading (a phone asleep, a stalled Tailscale link) keeps its connection open, and everything sent to it
+// waits in memory: hours of state updates grew the heap to 4 GB and the floor crashed. Past 4 MB queued it is cut off; the
+// page reconnects by itself (EventSource) when it wakes up and gets the current state.
+function send(res, msg) {
+  if (res.writableLength > 4_000_000 || res.destroyed) { clients.delete(res); res.destroy(); return; }
+  res.write(msg);
+}
 const lastStatus = new Map();
 const statusEvents = [];
 const youEvents = [];
@@ -460,7 +474,7 @@ async function buildAgent(p, team, names, shared) {
     turn: term ? term.turn : 0, startedMs: term ? term.created_ms : 0,
     screen: [], activity: [], nowDoing: '', lastSaid: '', nudges: [], menu: null,
     memory: await withPlate(await loadMemory(p.slug), hn, shared),
-    tickets: p.temp ? [Object.values(jira.byLabel).flat().find((t) => t.key === p.ticket) || { key: p.ticket, status: p.state === 'done' ? 'finished' : 'temp', type: '', summary: p.task, url: `${team.jira.site}/browse/${p.ticket}` }] : (jira.byLabel[p.herdrName] || []),
+    tickets: p.temp ? [Object.values(jira.byLabel).flat().find((t) => t.key === p.ticket) || { key: p.ticket, status: p.state === 'done' ? 'finished' : 'temp', type: '', summary: p.task, url: cardUrl(team, p.ticket) }] : (jira.byLabel[p.herdrName] || []),
   };
   if (!agent.online) return agent;
 
@@ -567,13 +581,19 @@ let doneCache = { at: 0, today: [], week: [] };
 async function doneCards(team) {
   if (Date.now() - doneCache.at < 300_000) return doneCache;
   const projects = [...new Set((team.projects || []).map((p) => p.jiraProject).filter(Boolean))];
-  if (!projects.length) return doneCache;
+  if (!projects.length && !team.localBoard) return doneCache;
   const q = async (since) => {
     const r = await run(TEAM_JIRA, ['search', `project in (${projects.join(', ')}) AND ((statusCategory = Done AND statusCategoryChangedDate >= ${since}) OR (status = Validation AND status CHANGED TO Validation AFTER ${since})) ORDER BY updated DESC`, '2000'], { timeout: 90000, maxBuffer: 16e6 });
     if (!r.ok) return null;
     return r.stdout.split('\n').map((l) => l.split('\t')).filter((x) => /^[A-Z][A-Z0-9]+-\d+$/.test(x[0] || '')).map(([key, status, type, , ...rest]) => ({ key, status, type, title: rest.join(' ') }));
   };
-  const [today, week] = await Promise.all([q('startOfDay()'), q('-7d')]);
+  const ql = async (since) => { // finished on the local board
+    if (!team.localBoard) return [];
+    const r = await run(TEAM_BOARD, ['search', `(statusCategory = Done OR status = Validation) AND statusCategoryChangedDate >= ${since} ORDER BY updated DESC`, '500'], { timeout: 8000, env: { ...process.env, TEAM_DIR } });
+    return r.ok ? r.stdout.split('\n').map((l) => l.split('\t')).filter((x) => /^[A-Z][A-Z0-9]+-\d+$/.test(x[0] || '')).map(([key, status, type, , ...rest]) => ({ key, status, type, title: rest.join(' ') })) : [];
+  };
+  let [today, week] = await Promise.all([projects.length ? q('startOfDay()') : [], projects.length ? q('-7d') : []]);
+  if (today && week) { const [lt, lw] = await Promise.all([ql('startOfDay()'), ql('-7d')]); today = [...lt, ...today]; week = [...lw, ...week]; }
   if (today && week) doneCache = { at: Date.now(), today, week };
   return doneCache;
 }
@@ -602,7 +622,7 @@ async function cardDetail(key, team) {
   try { log = (await tail(path.join(SHARED, 'cards-log.jsonl'), 2_000_000)).filter((l) => l.includes(`"${key}"`)).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((x) => x && x.key === key); } catch {}
   let j = detailCache.get(key);
   if (!j || Date.now() - j.at > 60_000) {
-    const r = await run(TEAM_JIRA, ['get', key], { timeout: 25000 });
+    const r = localKey(team, key) ? await run(TEAM_BOARD, ['get', key], { timeout: 8000, env: { ...process.env, TEAM_DIR } }) : await run(TEAM_JIRA, ['get', key], { timeout: 25000 });
     let info = { error: r.ok ? '' : clip(oneLine(r.stderr) || 'Jira read failed', 200) };
     if (r.ok) {
       const out = r.stdout, head = out.split('\n')[0] || '', m = /^(\S+) \[([^\]]*)\] (.*)$/.exec(head) || [];
@@ -615,7 +635,7 @@ async function cardDetail(key, team) {
     j = { at: Date.now(), info }; detailCache.set(key, j);
   }
   return {
-    key, url: `${team.jira.site}/browse/${key}`, card: cards[key] || null, log: log.slice(-40),
+    key, url: cardUrl(team, key), local: localKey(team, key), card: cards[key] || null, log: log.slice(-40),
     requests: (reqs.items || []).filter((x) => x.ticket === key).slice(-8).map((x) => ({ id: x.id, kind: x.kind, from: x.from, to: x.to || '__OWNER_ID__', title: x.title, status: x.status, answer: x.answer, created: x.created })),
     prs: prs.list.filter((x) => `${x.branch} ${x.title}`.includes(key)).map((x) => ({ repo: x.repo, number: x.number, title: x.title, url: x.url, state: prState(x) })),
     caught: (watch.events || []).filter((e) => (e.cards || []).includes(key)).slice(-5).map((e) => ({ ts: e.ts, agent: e.agent, idleMin: e.idleMin })),
@@ -629,7 +649,9 @@ let KEY_RE = null;
 async function keyRe() {
   if (KEY_RE) return KEY_RE;
   const pre = new Set();
-  for (const d of ['.omniloy-team']) for (const p of ((await readJsonOr(path.join(HOME, d, 'team.json'), {})).projects || [])) if (p.jiraProject) pre.add(p.jiraProject);
+  const dirs = OFFICES.map((o) => o.dir); // every floor's Jira project and local board prefix (the floor registry)
+  for (const d of dirs) for (const p of ((await readJsonOr(path.join(HOME, d, 'team.json'), {})).projects || [])) if (p.jiraProject) pre.add(p.jiraProject);
+  for (const d of dirs) { const lb = (await readJsonOr(path.join(HOME, d, 'team.json'), {})).localBoard; if (lb && lb.prefix) pre.add(lb.prefix); }
   KEY_RE = new RegExp(`\\b(?:${[...pre].join('|') || 'NOKEY'})-\\d+\\b`, 'g');
   return KEY_RE;
 }
@@ -736,7 +758,7 @@ async function refresh() {
       prs: await assignPrs(agents), prsError: prs.error, prsAt: prs.at, prsMerged: prs.merged,
       team: { name: await spaceName(team) }, theme: await themeSetting(),
       jira: { site: team.jira && team.jira.site, error: jira.error, updatedMs: jira.updatedMs },
-      projects: team.projects.map((p) => ({ id: p.id, name: p.name, key: p.jiraProject })),
+      projects: [...team.projects.map((p) => ({ id: p.id, name: p.name, key: p.jiraProject })), ...(team.localBoard ? [{ id: 'local-board', name: team.localBoard.name || 'Local board', key: team.localBoard.prefix, local: true }] : [])],
     };
     lastRefreshError = '';
     const json = JSON.stringify(next);
@@ -744,7 +766,7 @@ async function refresh() {
       stateJson = json;
       state = { ts: now, ...next };
       const msg = `event: state\ndata: ${JSON.stringify(state)}\n\n`;
-      for (const res of clients) res.write(msg);
+      for (const res of clients) send(res, msg);
     }
   } catch (e) {
     if (e.message !== lastRefreshError) console.error('refresh failed:', e.message); // once per new reason, not every 2.5 s
@@ -803,11 +825,6 @@ async function serveFile(res, rootDir, rel, cache) {
   } catch { json(res, 404, { error: 'not found' }); }
 }
 // A body over 64 KB (or not JSON) is a 400 once it has arrived, not a closed connection; past 1 MB the connection is cut.
-// The floors of this building for the page (building view, phone "Switch office", #go= links): the hub's list
-// (floors.json, else the defaults), with each floor's head count. The page has no ports of its own.
-async function floorList() {
-  return Promise.all(OFFICES.map(async (o) => { const t = await readJsonOr(path.join(HOME, o.dir, 'team.json'), null); return { name: o.name, port: o.port, people: t && Array.isArray(t.personas) ? t.personas.length : 0 }; }));
-}
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let s = '', n = 0, big = false;
@@ -937,7 +954,8 @@ async function answerMenu(body) {
     if (!live.ok || !menu || menu.id !== String(body.menuId || '') || live.terminalId !== String(body.terminalId || '')) return { code: 409, body: { error: 'That question is no longer on the screen (already answered, or it changed).', stale: true } };
     const label = String(body.text || '').trim(), m = /^(?:([1-9])\.\s)/.exec(label), digit = m && m[1];
     if (!digit || !menu.options.includes(label)) return { code: 400, body: { error: 'That option is no longer on screen.' } };
-    const key = await run(HC, ['keys', name, digit], { timeout: 30000 });
+    const n = Number(digit), keys = menu.nav ? [...Array(Math.abs(n - menu.nav)).fill(n > menu.nav ? 'down' : 'up'), 'enter'] : [digit]; // no numbers: walk the cursor there and confirm
+    const key = await run(HC, ['keys', name, ...keys], { timeout: 30000 });
     if (!key.ok) return { code: 502, body: { error: clip(oneLine(key.stderr || key.stdout), 240) || 'Could not press that option.' } };
     const started = Date.now();
     let after = null, goneAt = 0;
@@ -1050,7 +1068,7 @@ function remoteOk(req, host) {
 }
 
 // What waits for __OWNER__ in every office, and the phone notifications (hub.mjs).
-const hub = createHub({ port: PORT, stuck: () => [...state.agents.filter((x) => x.status === 'blocked'), ...(admin && admin.status === 'blocked' && admin.menu ? [admin] : [])], agents: () => state.agents, theme: themeSetting });
+const hub = createHub({ port: PORT, teamDir: TEAM_DIR, stuck: () => [...state.agents.filter((x) => x.status === 'blocked'), ...(admin && admin.status === 'blocked' && admin.menu ? [admin] : [])], agents: () => state.agents, theme: themeSetting });
 
 const term = createTerm({ teamDir: TEAM_DIR, owner: '__OWNER__' }); // the room's terminal (term.mjs): the owner's page only
 
@@ -1067,8 +1085,7 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
   try {
     if (p === '/' || p === '/index.html') {
-      const html = (await fs.readFile(path.join(ROOT, 'public', 'index.html'), 'utf8')).replace('%%OFFICE_TOKEN%%', TOKEN).replace('%%OFFICE_THEME%%', (await themeSetting()).effective)
-        .replace('</head>', `<script>window.__FLOORS__ = ${JSON.stringify(await floorList()).replace(/</g, '\\u003c')};</script></head>`);
+      const html = withFloors(await fs.readFile(path.join(ROOT, 'public', 'index.html'), 'utf8')).replace('%%OFFICE_TOKEN%%', TOKEN).replace('%%OFFICE_THEME%%', (await themeSetting()).effective);
       res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-store' });
       return res.end(html);
     }
@@ -1179,15 +1196,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { results });
     }
     if (p === '/api/requests') return json(res, 200, await loadRequests());
-    if (p === '/api/drafts') { // read only: what the business team has drafted in the person's name
-      const r = await run(bin('team-draft'), ['json']);
-      let d = { drafts: [] }; try { d = JSON.parse(r.stdout); } catch { /* no drafts yet */ }
-      const people = {};
-      for (const f of [path.join(HOME, '.omniloy-biz', 'team.json'), path.join(TEAM_DIR, 'team.json')]) {
-        try { for (const x of (await readJson(f)).personas || []) people[x.herdrName] = { name: x.name, color: x.color, role: x.role }; } catch { /* that team is not set up */ }
-      }
-      return json(res, 200, { drafts: d.drafts || [], people, readOnly: true });
-    }
+    // Drafts (/api/drafts*) are served by hub.mjs → drafts-api.mjs, the same on every floor.
     if (req.method === 'POST' && (p === '/api/requests/answer' || p === '/api/requests/read')) {
       if (!String(req.headers['content-type'] || '').includes('application/json')) return json(res, 415, { error: 'json only' });
       const body = await readBody(req);
@@ -1220,7 +1229,7 @@ const server = http.createServer(async (req, res) => {
 
 await refresh();
 setInterval(refresh, 2500).unref();
-setInterval(() => { for (const res of clients) res.write(': ping\n\n'); }, 20000).unref();
+setInterval(() => { for (const res of clients) send(res, ': ping\n\n'); }, 20000).unref();
 // A second copy must not touch anything (above all its floor's token file).
 server.on('error', (e) => {
   if (e.code === 'EADDRINUSE') { console.log(`Port ${PORT} is already serving the office; this copy is exiting.`); process.exit(0); }

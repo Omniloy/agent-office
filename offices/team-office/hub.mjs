@@ -8,25 +8,63 @@
 //               subscription is kept in ~/.omniloy-team/push/subs.json, and a new item is sent once (whichever
 //               office sees it first claims it). The text is encrypted for the phone; Apple/Google only relay it.
 import fs from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync, openSync, closeSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createPeers } from './peers.mjs';
 import { menuInstance, parseMenu } from './menu.mjs';
+import { draftsRoute } from './drafts-api.mjs';
 
 const APP = path.dirname(fileURLToPath(import.meta.url)); // this office app's folder
 const HOME = os.homedir(), SHARED = path.join(HOME, '.omniloy-team'), PUSH = path.join(SHARED, 'push');
+// The floors of this computer: the floor registry ~/.omniloy-team/floors.json (`office-floors`, which also documents
+// the format: [{ "name", "port", "dir", "app", "kind", "color", "look", "optional", ... }]). Without it, the built-in
+// floors below, an optional one (Miscelaneous) only where its team folder exists, so no menu leads to a dead port.
+// Keep DEFAULT_OFFICES and normalize() in step with bin/office-floors (bin/tests/floor-registry.test.sh compares them).
 const DEFAULT_OFFICES = [
-  { name: 'Dev', port: 4317, dir: '.omniloy-team' },
-  { name: 'CRM', port: 4319, dir: '.omniloy-crm' },
-  { name: 'Web', port: 4320, dir: '.omniloy-web' },
-  { name: 'Lab', port: 4321, dir: '.omniloy-lab' },
+  { id: 'team', name: 'Dev', port: 4317, dir: '.omniloy-team', app: 'team-office', kind: 'engineering', color: '#5b6ee1', look: { floor: '#ead7b4', wall: '#f3efe6', line: '#5b6ee1' } },
+  { id: 'biz', name: 'Business', port: 4318, dir: '.omniloy-biz', app: 'biz-office', kind: 'business', color: '#fb923c', look: { floor: '#3f8f88', wall: '#e9f1ee', line: '#fb923c' } },
+  { id: 'misc', name: 'Miscelaneous', port: 4322, dir: '.omniloy-misc', app: 'team-office', kind: 'engineering', color: '#0d9488', look: { floor: '#d8e6dc', wall: '#f0f5f1', line: '#0d9488' }, optional: true },
 ];
-// A computer with other floors says so in ~/.omniloy-team/floors.json: [{ "name", "port", "dir" }]
-export const OFFICES = (() => { try { const l = JSON.parse(readFileSync(path.join(SHARED, 'floors.json'), 'utf8')); return Array.isArray(l) && l.length ? l : DEFAULT_OFFICES; } catch { return DEFAULT_OFFICES; } })();
+const HEX = /^#[0-9a-fA-F]{6}$/;
+const mix = (c, t) => '#' + [1, 3, 5].map((i) => { const x = parseInt(c.slice(i, i + 2), 16); return Math.round(x + (255 - x) * t).toString(16).padStart(2, '0'); }).join('');
+const lookOf = (c) => ({ floor: mix(c, 0.78), wall: mix(c, 0.92), line: c.toLowerCase() });
+function normalize(e) { // one registry entry with every field filled in (a built-in floor gives its own values first)
+  const port = Number(e.port), dir = String(e.dir);
+  const base = DEFAULT_OFFICES.find((d) => d.port === port && d.dir === dir) || DEFAULT_OFFICES.find((d) => d.dir === dir) || {};
+  const o = { ...base, ...Object.fromEntries(Object.entries(e).filter(([, v]) => v != null && v !== '')), port, dir };
+  o.id = o.id || (dir.includes('-') ? dir.split('-').slice(1).join('-') : dir.replace(/^\./, ''));
+  if (!['team-office', 'biz-office'].includes(o.app)) o.app = o.kind === 'business' ? 'biz-office' : 'team-office';
+  if (!['engineering', 'business', 'research', 'custom'].includes(o.kind)) o.kind = o.app === 'biz-office' ? 'business' : 'engineering';
+  o.color = (HEX.test(o.color || '') ? o.color : (o.look && o.look.line) || '#5b6ee1').toLowerCase();
+  if (!o.look || !['floor', 'wall', 'line'].every((k) => HEX.test(o.look[k] || ''))) o.look = lookOf(o.color);
+  o.optional = !!o.optional; o.purpose = o.purpose || ''; o.vibe = o.vibe || '';
+  return o;
+}
+const present = (o) => existsSync(path.join(HOME, o.dir, 'team.json'));
+export const OFFICES = (() => {
+  let l = null; try { l = JSON.parse(readFileSync(path.join(SHARED, 'floors.json'), 'utf8')); } catch { /* no registry */ }
+  if (Array.isArray(l) && l.length && l.every((x) => x && x.port && x.dir)) return l.map(normalize).filter((o) => !o.optional || present(o));
+  const have = DEFAULT_OFFICES.map(normalize).filter(present); return have.length ? have : [normalize(DEFAULT_OFFICES[0])];
+})();
+// What the page needs to draw the building and list the floors (index.html: window.__FLOOR_LIST__). Desks: the
+// floor's people, read when the page is served so a new person shows without a restart.
+const num = (h) => parseInt(String(h).slice(1), 16);
+export function floorList() {
+  return OFFICES.map((o) => {
+    let n = 4; try { n = (JSON.parse(readFileSync(path.join(HOME, o.dir, 'team.json'), 'utf8')).personas || []).length || 4; } catch { /* not readable: the usual four */ }
+    // the rest of the look goes through as it is (dark: the night room floors.js draws; props, ...), colours as numbers
+    const rest = Object.fromEntries(Object.entries(o.look).filter(([k, v]) => !['floor', 'wall', 'line'].includes(k) && ['string', 'number', 'boolean'].includes(typeof v)));
+    if ('dark' in rest) { if (rest.dark) rest.dark = true; else delete rest.dark; }
+    return { ...rest, name: o.name, port: String(o.port), kind: o.kind, floor: num(o.look.floor), wall: num(o.look.wall), line: num(o.look.line), desks: Math.max(1, Math.min(8, n)) };
+  });
+}
+// Fill in the page's floor placeholders (server.mjs of both apps, and the guest page in peers.mjs).
+export const withFloors = (html) => html.replace('%%OFFICE_FLOORS%%', JSON.stringify(OFFICES.map((o) => String(o.port)))).replace('%%OFFICE_FLOOR_LIST%%', JSON.stringify(floorList()));
+const readFileSafe = (f) => { try { return Date.now() - JSON.parse(readFileSync(f, 'utf8')).ts < 30_000; } catch { return false; } }; // another floor is alive: it wrote its report lately
 const readJson = async (f, dflt) => { try { return JSON.parse(await fs.readFile(f, 'utf8')); } catch { return dflt; } };
 const writeJson = async (f, v) => { await fs.mkdir(path.dirname(f), { recursive: true, mode: 0o700 }); const t = `${f}.${process.pid}.tmp`; await fs.writeFile(t, JSON.stringify(v), { mode: 0o600 }); await fs.rename(t, f); };
 const clip = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
@@ -235,7 +273,7 @@ async function chatLog(name, pos, known, worker) {
 }
 const clipLong = (s) => (s.length > 12000 ? `${s.slice(0, 12000)}\n…` : s);
 
-export function createHub({ port, stuck, agents, theme }) { // theme: () => the building's theme setting (team office)
+export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: () => the building's theme setting (team office)
   const officeOf = (p) => OFFICES.find((o) => o.port === p) || OFFICES[0];
 
   // ---------------------------------------------------------------- attention
@@ -377,21 +415,155 @@ export function createHub({ port, stuck, agents, theme }) { // theme: () => the 
   const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
   // over the limit: a 400 once the body has arrived (the caller's catch answers e.status); past 1 MB the connection is cut
   const readBody = (req, max = 16_000) => new Promise((resolve, reject) => { let s = '', n = 0, big = false; req.on('data', (c) => { n += c.length; if (big) { if (n > 1e6) req.destroy(); return; } s += c; if (s.length > max) { big = true; s = ''; } }); req.on('end', () => { if (big) return reject(Object.assign(new Error('the body is too large'), { status: 400 })); try { resolve(JSON.parse(s || '{}')); } catch { reject(Object.assign(new Error('the body is not JSON'), { status: 400 })); } }); req.on('error', reject); });
-  const peers = createPeers({ port, agents, OFFICES, APP, chatLog, theme }); // other buildings: guest listener and connections
+  const peers = createPeers({ port, agents, OFFICES, APP, chatLog, theme, withFloors }); // other buildings: guest listener and connections
+
+  // ---------------------------------------------------------------- the new-floor wizard (public/js/newfloor.js)
+  // `office-new-floor` does the work; these routes carry the spec to it and back. The questions are the repo's
+  // setup/new-floor-questions.json, the same ones Zeus and the installer ask.
+  //   GET  questions   the questions, this computer's runtimes and Jira site
+  //   POST suggest     {purpose, vibe, kind, llm}: the rule-based suggestion at once, or with llm a job (Claude Code)
+  //   POST plan        {spec}: the builder's preview (text and JSON); when it would build, a confirm token for that
+  //                    exact spec (its hash), good for 30 minutes and once
+  //   POST create      {spec, confirm}: refused unless confirm came from plan for this very spec; then a job running
+  //                    `office-new-floor SPEC --apply --start` (the owner's yes on the preview is the go for that)
+  //   POST props       {purpose, vibe, kind, color, seed, llm}: props for the room (office-new-floor --props), at once,
+  //                    or with llm a job (Claude Code designs them; the library when that does not work). The chosen
+  //                    props go into the spec, so the preview's confirm token covers them too
+  //   GET  job?id=     a job's state, its output so far, and when it is a suggestion or props, the answer
+  // Same auth as every route here: the office token, checked by the caller (the owner's own pages; never the guest
+  // listener). Jobs live on disk (~/.omniloy-team/new-floor/jobs/<id>/: spec.json, out, rc) and run detached: the
+  // build restarts every floor, this one too, and the page keeps asking for the job on whichever floor answers.
+  const NEW_FLOOR = new Set(['questions', 'suggest', 'props', 'plan', 'create', 'job']);
+  const NF = path.join(SHARED, 'new-floor', 'jobs'), nfSecret = crypto.randomBytes(32), nfUsed = new Set();
+  const builder = () => path.join(HOME, '.local', 'bin', 'office-new-floor');
+  const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]` // the same spec always gives the same text, whatever the key order
+    : v && typeof v === 'object' ? `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}` : JSON.stringify(v ?? null));
+  const specOf = (s) => (s && typeof s === 'object' && !Array.isArray(s) ? JSON.parse(canon(Object.fromEntries(Object.entries(s).filter(([k]) => !k.startsWith('_'))))) : null); // "_about", "_source": notes, not the spec
+  const hashOf = (s) => crypto.createHash('sha256').update(canon(s)).digest('hex');
+  const sign = (h, exp) => crypto.createHmac('sha256', nfSecret).update(`${h}.${exp}`).digest('hex');
+  const confirmOf = (h) => { const exp = Date.now() + 30 * 60e3; return `${exp}.${sign(h, exp)}`; };
+  const confirmed = (h, c) => {
+    const m = /^(\d{13})\.([0-9a-f]{64})$/.exec(String(c || '')); if (!m || Number(m[1]) < Date.now() || nfUsed.has(c)) return false;
+    return crypto.timingSafeEqual(Buffer.from(sign(h, m[1]), 'hex'), Buffer.from(m[2], 'hex'));
+  };
+  const runBuilder = (args, input, timeout = 60_000) => new Promise((resolve) => {
+    const c = execFile(builder(), args, { timeout, maxBuffer: 8e6 }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : -1) : 0, out: String(stdout || ''), err: String(stderr || '') || (err ? String(err.message) : '') }));
+    c.stdin.on('error', () => {}); c.stdin.end(input == null ? '' : input);
+  });
+  const parsed = (s) => { try { return JSON.parse(s); } catch { return null; } };
+  async function startJob(kind, args, spec) {
+    const id = `${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`, dir = path.join(NF, id);
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    if (spec) await fs.writeFile(path.join(dir, 'spec.json'), JSON.stringify(spec, null, 2), { mode: 0o600 });
+    await fs.writeFile(path.join(dir, 'meta.json'), JSON.stringify({ kind, started: Date.now(), port }));
+    const fd = openSync(path.join(dir, 'out'), 'a');
+    // sh writes the builder's exit code when it ends, so the answer outlives this server
+    const ch = spawn('/bin/sh', ['-c', '"$@"; echo $? > "$0/rc.tmp"; mv "$0/rc.tmp" "$0/rc"', dir, builder(), ...args.map((x) => (x === '@spec' ? path.join(dir, 'spec.json') : x))],
+      { detached: true, stdio: ['ignore', fd, fd], env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !['PORT', 'TEAM_DIR', 'OFFICE_TOKEN'].includes(k))) });
+    ch.on('error', () => {}); ch.unref(); closeSync(fd);
+    for (const d of await fs.readdir(NF).catch(() => [])) { // jobs older than a day are forgotten
+      const st = await fs.stat(path.join(NF, d)).catch(() => null);
+      if (st && Date.now() - st.mtimeMs > 864e5) await fs.rm(path.join(NF, d), { recursive: true, force: true }).catch(() => {});
+    }
+    return id;
+  }
+  async function newFloor(req, res, cmd) {
+    const get = cmd === 'questions' || cmd === 'job';
+    if (get ? req.method !== 'GET' : req.method !== 'POST') { json(res, 405, { error: get ? 'get' : 'post' }); return true; }
+    if (cmd === 'questions') {
+      const r = await runBuilder(['--questions'], null, 20_000), d = parsed(r.out);
+      json(res, d ? 200 : 502, d || { error: `office-new-floor did not answer (${clip(r.err, 160) || 'is it installed? setup/install.py'})` });
+      return true;
+    }
+    if (cmd === 'job') {
+      const id = String(new URL(req.url, 'http://x').searchParams.get('id') || '');
+      if (!/^[a-z0-9]{6,12}-[0-9a-f]{8}$/.test(id)) { json(res, 400, { error: 'which job?' }); return true; }
+      const dir = path.join(NF, id), meta = await readJson(path.join(dir, 'meta.json'), null);
+      if (!meta) { json(res, 404, { error: 'no such job (jobs are kept for a day)' }); return true; }
+      const out = await fs.readFile(path.join(dir, 'out'), 'utf8').catch(() => ''), rc = await fs.readFile(path.join(dir, 'rc'), 'utf8').catch(() => null);
+      const state = rc != null ? 'done' : Date.now() - meta.started > 2 * 3600e3 ? 'lost' : 'running';
+      const result = state === 'done' && (meta.kind === 'suggest' || meta.kind === 'props') ? parsed(out) : null;
+      json(res, 200, { id, kind: meta.kind, state, rc: rc == null ? null : Number(rc), out: out.length > 20000 ? `…${out.slice(-20000)}` : out, result });
+      return true;
+    }
+    const b = await readBody(req, 100_000).catch(() => null);
+    if (!b) { json(res, 400, { error: 'a JSON body is needed' }); return true; }
+    if (cmd === 'suggest') {
+      const purpose = String(b.purpose || '').replace(/\s+/g, ' ').trim(), vibe = String(b.vibe || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+      if (purpose.length < 3 || purpose.length > 600) { json(res, 400, { error: 'Say what the floor is for (3 to 600 characters).' }); return true; }
+      const args = [b.llm ? '--suggest-llm' : '--suggest', purpose, ...(vibe ? ['--vibe', vibe] : []), ...(['engineering', 'business', 'research', 'custom'].includes(b.kind) ? ['--kind', b.kind] : [])];
+      if (b.llm) { json(res, 200, { job: await startJob('suggest', args) }); return true; }
+      const r = await runBuilder(args, null, 20_000), d = parsed(r.out);
+      json(res, d ? 200 : 502, d ? { spec: d } : { error: `no suggestion: ${clip(r.err, 160)}` });
+      return true;
+    }
+    if (cmd === 'props') {
+      const purpose = String(b.purpose || '').replace(/\s+/g, ' ').trim(), vibe = String(b.vibe || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+      if (purpose.length < 3 || purpose.length > 600) { json(res, 400, { error: 'Say what the floor is for (3 to 600 characters).' }); return true; }
+      const seed = Number.isInteger(b.seed) && b.seed >= 0 && b.seed < 1e9 ? b.seed : 0;
+      const args = [b.llm ? '--props-llm' : '--props', purpose, ...(vibe ? ['--vibe', vibe] : []), '--seed', String(seed),
+        ...(['engineering', 'business', 'research', 'custom'].includes(b.kind) ? ['--kind', b.kind] : []), ...(/^#[0-9a-fA-F]{6}$/.test(b.color || '') ? ['--color', b.color] : [])];
+      if (b.llm) { json(res, 200, { job: await startJob('props', args) }); return true; }
+      const r = await runBuilder(args, null, 20_000), d = parsed(r.out);
+      json(res, d ? 200 : 502, d ? { props: d } : { error: `no props: ${clip(r.err, 160)}` });
+      return true;
+    }
+    const spec = specOf(b.spec);
+    if (!spec) { json(res, 400, { error: 'spec must be a JSON object' }); return true; }
+    const h = hashOf(spec);
+    if (cmd === 'plan') {
+      const r = await runBuilder(['-', '--json'], JSON.stringify(spec)), d = parsed(r.out);
+      if (!d) { json(res, 502, { error: `office-new-floor did not answer: ${clip(r.err || r.out, 200)}` }); return true; }
+      json(res, 200, { ok: !!d.ok, preview: d.preview || '', plan: d, hash: h, confirm: d.ok ? confirmOf(h) : null });
+      return true;
+    }
+    // create: only the spec the owner saw in the preview, confirmed with the token that preview gave
+    if (!confirmed(h, b.confirm)) { json(res, 403, { error: 'Preview this exact floor first, then create it: the confirmation does not match this spec, was used already or expired.' }); return true; }
+    nfUsed.add(String(b.confirm));
+    json(res, 200, { job: await startJob('create', ['@spec', '--apply', '--start'], spec), hash: h });
+    return true;
+  }
+
+  // ---------------------------------------------------------------- this floor's props (public/js/props.js draws them)
+  // <team folder>/look/props.json, written by office-new-floor (--apply with props, or --set-props). The page cleans the
+  // recipe again before it draws it; no file is no props, and the room looks as it always did.
+  const TEAM = teamDir || process.env.TEAM_DIR || (() => { const o = OFFICES.find((x) => Number(x.port) === Number(port)); return o ? path.join(HOME, o.dir) : null; })();
+  async function lookProps(req, res) {
+    if (req.method !== 'GET') { json(res, 405, { error: 'get' }); return true; }
+    const f = TEAM && path.join(TEAM, 'look', 'props.json'), st = f && await fs.stat(f).catch(() => null);
+    json(res, 200, { props: st && st.size < 400_000 ? await readJson(f, null) : null });
+    return true;
+  }
   async function route(req, res, p) {
+    if (p === '/api/look/props') return lookProps(req, res);
+    if (p.startsWith('/api/drafts')) return draftsRoute(req, res, p); // every floor opens and edits drafts (drafts-api.mjs)
     if (p === '/api/buildings' || p === '/api/visits' || p.startsWith('/api/peers/')) return peers.route(req, res, p);
     if (p === '/api/attention') {
       const items = await attention();
-      const offices = [];
+      const offices = [], off = await readJson(path.join(SHARED, 'floors-off.json'), {});
       for (const o of OFFICES) { // how many people each floor has and how many are working, as each office last reported it
         const d = await readJson(path.join(PUSH, `local-${o.port}.json`), null), fresh = d && Date.now() - d.ts < 30_000 && d.people != null;
         let people = fresh ? d.people : null;
         if (people == null) { const t = await readJson(path.join(HOME, o.dir, 'team.json'), null), tm = await readJson(path.join(HOME, o.dir, 'temps.json'), []); people = t ? (t.personas || []).length + (Array.isArray(tm) ? tm.length : 0) : 0; }
-        offices.push({ name: o.name, port: o.port, count: items.filter((x) => x.port === o.port).length, people, working: fresh ? d.working : null });
+        offices.push({ name: o.name, port: o.port, count: items.filter((x) => x.port === o.port).length, people, working: fresh ? d.working : null, off: !!off[o.port], since: off[o.port] ? off[o.port].at : null });
       }
       json(res, 200, { here: port, items, offices });
       return true;
     }
+    if (p === '/api/floors/power') { // turn a whole floor off (its people and its server stop, conversations kept) or on again: `office-floor` does the work
+      const b = await readBody(req).catch(() => ({}));
+      const fl = OFFICES.find((o) => String(o.port) === String(b.port));
+      if (req.method !== 'POST' || !fl || typeof b.on !== 'boolean') { json(res, 400, { error: 'port and on are needed' }); return true; }
+      if (!b.on && !OFFICES.some((o) => o.port !== fl.port && readFileSafe(path.join(PUSH, `local-${o.port}.json`)))) { json(res, 409, { error: 'This is the last floor running: turn another one on first.' }); return true; }
+      const logs = path.join(SHARED, 'logs'); mkdirSync(logs, { recursive: true });
+      const fd = openSync(path.join(logs, 'office-floor.log'), 'a');
+      // detached: turning off the floor that serves this page stops this server, and the command must outlive it
+      const ch = spawn(path.join(HOME, '.local', 'bin', 'office-floor'), [b.on ? 'on' : 'off', String(fl.port)], { detached: true, stdio: ['ignore', fd, fd], env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !['PORT', 'TEAM_DIR', 'OFFICE_TOKEN'].includes(k))) }); // not this floor's settings
+      ch.unref();
+      json(res, 200, { ok: true, port: fl.port, on: b.on });
+      return true;
+    }
+    if (p.startsWith('/api/floors/') && NEW_FLOOR.has(p.slice('/api/floors/'.length))) return newFloor(req, res, p.slice('/api/floors/'.length));
     if (p === '/api/people' || p.startsWith('/api/people/')) { // who is on every team and what they are told: `team-person` does the work
       const cmd = p === '/api/people' ? 'json' : p.slice('/api/people/'.length);
       if (!['json', 'save', 'add', 'start', 'protocol', 'ask-remove'].includes(cmd) || (cmd !== 'json' && req.method !== 'POST')) { json(res, 404, { error: 'not found' }); return true; }

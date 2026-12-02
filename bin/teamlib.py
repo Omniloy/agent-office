@@ -1,6 +1,6 @@
 """teamlib: what the team-* tools share. Not a command: the tools next to it import it.
 
-  floors()            the floors of this building: ~/.omniloy-team/floors.json, else Dev, CRM, Web and Lab
+  floors()            the floors of this building, from office-floors (~/.omniloy-team/floors.json, else its defaults)
   people()            everyone on those floors (and their temps), with their team, lead and floor
   load(path, dflt)    a JSON store: dflt when the file does not exist yet; when it exists but cannot be read the
                       tool stops and writes nothing (a half-written or broken store is never replaced by an empty one)
@@ -14,10 +14,8 @@ import os, sys, json, fcntl, time, subprocess, datetime, re
 sys.dont_write_bytecode = True
 HOME = os.path.expanduser("~"); BIN = f"{HOME}/.local/bin"; HC = f"{BIN}/hc"
 SHARED = f"{HOME}/.omniloy-team"; ADMIN = f"{HOME}/.omniloy-admin"; OUTBOX = f"{SHARED}/outbox"
-# The floors that exist when floors.json does not say otherwise (same list as hub.mjs DEFAULT_OFFICES).
-# Business (4318, ~/.omniloy-biz) is retired: it is not a floor, so its people are nobody here.
-DEFAULT_FLOORS = [{"name": "Dev", "port": 4317, "dir": ".omniloy-team"}, {"name": "CRM", "port": 4319, "dir": ".omniloy-crm"},
-                  {"name": "Web", "port": 4320, "dir": ".omniloy-web"}, {"name": "Lab", "port": 4321, "dir": ".omniloy-lab"}]
+# Only used when office-floors is missing; the real defaults live in office-floors (DEFAULTS).
+DEFAULT_FLOORS = [{"name": "Dev", "port": 4317, "dir": ".omniloy-team"}, {"name": "Business", "port": 4318, "dir": ".omniloy-biz"}]
 KEEP_DAYS = 2   # a message nobody could take for this long is reported to the owner once (it is never dropped)
 
 def now(): return datetime.datetime.now().isoformat(timespec="seconds")
@@ -50,17 +48,19 @@ class Locked:
         try: fcntl.flock(self.f, fcntl.LOCK_UN)
         finally: self.f.close()
 
+def _registry():
+    """office-floors (next to this file): the one list of floors, with the built-in defaults."""
+    import importlib.machinery, importlib.util
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "office-floors")
+    l = importlib.machinery.SourceFileLoader("office_floors", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
 def floors():
-    """[{name, port, dir, path}] of this building."""
-    try: lst = read(f"{SHARED}/floors.json", None)
-    except Unreadable as e: print(f"{e}; using the default floors", file=sys.stderr); lst = None
-    if not isinstance(lst, list) or not lst: lst = DEFAULT_FLOORS
-    out = []
-    for f in lst:
-        if not isinstance(f, dict) or not f.get("dir") or not f.get("port"): continue
-        d = f["dir"] if os.path.isabs(f["dir"]) else f"{HOME}/{f['dir']}"
-        out.append({**f, "port": int(f["port"]), "path": d})
-    return out
+    """[{name, port, dir, path, ...}] of this building: the office-floors registry (~/.omniloy-team/floors.json, else
+    its built-in floors). Falls back to DEFAULT_FLOORS only when office-floors itself is missing."""
+    try: lst = [{**f, "path": f["teamDir"]} for f in _registry().load()]
+    except Exception as e:
+        print(f"office-floors could not be read ({type(e).__name__}); using the default floors", file=sys.stderr); lst = None
+    if lst is not None: return lst
+    return [{**f, "port": int(f["port"]), "path": f"{HOME}/{f['dir']}"} for f in DEFAULT_FLOORS]
 def team_dirs(admin=False):
     """The folder of every floor's team (and the admin's, when asked), in floor order."""
     return [f["path"] for f in floors()] + ([ADMIN] if admin else [])

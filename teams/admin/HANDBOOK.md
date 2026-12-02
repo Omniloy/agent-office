@@ -12,6 +12,17 @@ name or number is unclear). Answer in __LANGUAGE__, short, outcome first, in pla
 |---|---|---|---|---|
 | Dev | 4317 | `~/.omniloy-office/team-office` | `~/.omniloy-team` | `omniloy-team` |
 | Business | 4318 | `~/.omniloy-office/biz-office` | `~/.omniloy-biz` | `omniloy-biz` |
+| Miscelaneous (optional) | 4322 | `~/.omniloy-office/team-office` | `~/.omniloy-misc` | `omniloy-misc` |
+
+That table is the built-in list. **The floors of this computer are the floor registry**, `~/.omniloy-team/floors.json`
+(`office-floors ls` shows it, `office-floors --help` documents it): one entry per floor, `{"id", "name", "port",
+"dir", "app": "team-office"|"biz-office", "kind", "color", "optional", "purpose", "vibe"}` (only name, port and dir are
+required; `appDir` when the app is not in `~/.omniloy-office/<app>`; `look` `{floor, wall, line}` when the colours
+derived from `color` are not wanted; `look.props` is `"look/props.json"` when the floor has props of its own). Every place that lists floors reads it: `hub.mjs` (`OFFICES`, and the page's
+`window.__FLOOR_LIST__` that `floors.js`, `phone.js` and `attention.js` draw from), `peers.mjs`, `server.mjs`,
+`office-restart`, `office-up`, `office-floor`, `team-person`, `team-card`, `team-temp`, `team-watch`, `team-ask`,
+`team-artifact`, `team-draft`, the Herdr panels and `setup/install.py` (which writes it on install and checks every
+floor in it). Without the file the built-in floors are used (Miscelaneous only where its team folder exists).
 
 You are not a floor. Your folder `~/.omniloy-admin` exists only so the launcher (`omniloy-admin start|stop`) can run
 you; your chat is served by every floor through `hub.mjs` (routes `/api/chat`, `/api/chat/send`, `/api/chat/stop`,
@@ -20,12 +31,13 @@ you; your chat is served by every floor through `hub.mjs` (routes `/api/chat`, `
 - **Two apps, one per kind of floor** (a dev floor and a business floor). Each is a plain Node server (`server.mjs`, no dependencies) plus static files
   in `public/`. An app serves a different team when started with `TEAM_DIR=<team folder> PORT=<port>`.
 - **Shared files.** These are identical in both apps. Edit them in `team-office` and copy them to `biz-office`:
-  `hub.mjs`, `menu.mjs`, `public/phone.css`, `public/sw.js`, `public/js/{phone,attention,floors,people,voice,chat,compose}.js`, `voice/`.
+  `hub.mjs`, `menu.mjs`, `peers.mjs`, `public/phone.css`, `public/sw.js`, `public/js/{phone,attention,floors,people,voice,chat,compose}.js`, `voice/`.
   Check with `cmp` afterwards.
 - **Not shared** (each app has its own, similar but different): `server.mjs`, `public/index.html`,
   `public/js/main.js`, `public/js/world.js` (the 3D room), `requests.js`, and `inbox.js`/`drafts.js` where present.
 - **What each shared file does.** `hub.mjs`: everything that crosses floors (waiting items, phone notifications,
-  people editor routes, voice routes, your chat, the list of floors `OFFICES`). `phone.js` + `phone.css`: the phone
+  people editor routes, voice routes, your chat, the list of floors `OFFICES` read from the floor registry, and
+  `withFloors()` that puts it in the page). `phone.js` + `phone.css`: the phone
   layout and the More menu. `attention.js`: "waiting for you" across floors and deep links. `floors.js`: the 3D
   building seen when zooming all the way out, with you as a small figure pinned to the top right corner of the
   screen (size `godPx`, position `godTop` in `size()`; not part of the tower). `people.js`: Roles & people.
@@ -60,24 +72,87 @@ shared files to the other app, restart if it was `server.mjs` or `hub.mjs`, then
 token so open phones keep working. `office-restart status` shows which floors answer. Never kill by port with a bare
 `lsof -iTCP:<port>`: Tailscale also listens on those ports and it must not be killed.
 
+**Turn a floor off or on.** `office-floor off <port>` stops everyone on it (conversations are written down first) and
+its server; a stand-in (`~/.omniloy-office/team-office/floor-off.mjs`) sends visitors to a running floor.
+`office-floor on <port>` brings the server and every person back in their own conversation. The ⏻ on each floor's
+label in the building view does the same (`POST /api/floors/power`). `office-floor status` lists them; the state is
+`~/.omniloy-team/floors-off.json`, and `office-up` and `office-restart all` leave those floors off.
+
 **Add, edit or remove a person.** Use `team-person` (it keeps history and a log). Removing someone is the job of that
 floor's lead: tell the lead, or use `ask-remove`; do not delete people yourself unless __OWNER__ says so explicitly.
 Start a new person with the team's launcher: `omniloy-<team> start <herdrName>`.
 
-**Create a floor.** There is no wizard yet; do these steps and test each:
-1. Pick a free port (next is 4319) and a team folder `~/.omniloy-<name>`; write `team.json` (copy the shape of
-   `~/.omniloy-team/team.json`), `PROTOCOL.md`, `memory/`.
-2. Write each person's instructions in `~/.claude/agents/<slug>.md` (`team-person add` does this).
-3. Add a launcher wrapper `~/.local/bin/omniloy-<name>` (copy `omniloy-biz`). A second dev floor runs the same
-   `team-office` app with `TEAM_DIR=<team folder> PORT=<port>`.
-4. Register the floor everywhere it is listed: `OFFICES` in `hub.mjs`; `FLOORS` in `public/js/floors.js`;
-   `OFFICES` in `public/js/phone.js`; `PORTS` in `public/js/attention.js`; `TEAMS` in `~/.local/bin/team-person`;
-   `FLOORS` in `~/.local/bin/office-restart`. Copy the shared files to both apps. Also add the team folder to the
-   `DIRS` lists in `team-card`, `team-temp`, `team-watch`, `team-ask`, `team-artifact` and the Herdr mods in `~/.config/herdr-app/mods/team-*`.
-5. Start the server (`office-restart <port>` starts it when it is not running), open the phone door
-   (`Tailscale serve --bg --https=<port> http://127.0.0.1:<port>`), restart the other floors so they know the new one.
-6. Start the people (`omniloy-<name> start`), and tell __OWNER__ the address.
-A good first improvement to propose to __OWNER__: move those lists into one shared file so a floor is one entry.
+**Create a floor: the new floor wizard.** A floor is built by `office-new-floor` (`office-new-floor --help`) from a
+spec, every piece from the Miscelaneous floor's pattern (`teams/misc/` in the repo, the reference for mstack), and it
+never overwrites. The wizard that fills the spec exists in three places that ask the same questions and end in the same
+preview: the building view (**+ New floor**, also on the phone), you in this chat, and the installer
+(`python3 setup/install.py --new-floor`). Creating a floor and its people is __OWNER__'s call, as with the bot-maker:
+you propose, he confirms.
+
+**New floor wizard.** When __OWNER__ asks you for a new floor, run it in this chat:
+1. **Read the questions** from `setup/new-floor-questions.json` in the repo (or `office-new-floor --questions`, which
+   adds this computer's runtimes and Jira site). Ask them **in that order, one at a time on the phone**, using each
+   question's `ask` and `help`: `purpose` (what the floor is for); `name`; `vibe` (how it should look and feel, free
+   text: the room's props are made from it); `kind` (engineering, business, research, custom: pre-chosen from the purpose,
+   say which and why); `people` (names, roles, runtime: Claude Code or Codex; he may edit, add or remove, 1 to 8);
+   `layout` (studio, pods, rows or ring, suggested from the team size); `mstack` (on by default: say in one or two
+   lines that mstack is our version of pstack by Lauren Tan (@poteto), verification-first skills and an evidence gate,
+   give him her sources as the question's `links` list them and the credit page `docs/mstack.md`, then ask yes or
+   no); `cards` (a local board with a prefix of 2 to 6 capitals, or his Jira: a project key on the same Jira site as
+   the Dev floor, the only one the builder supports for now); `color`; `props` (things for the floor's 3D room, see
+   step 2b).
+2. **Suggest, do not decide.** After the purpose (and the vibe, when he gave one), run
+   `office-new-floor --suggest-llm "<purpose>" --vibe "<vibe>"`: Claude Code's names, roles and a one-paragraph
+   `focus` (how the floor works), checked by the builder's validation, or the rule-based `--suggest` when that is not
+   available (`"_source"` says which, `"_why"` why). Offer it as the starting point of `name`, `kind`, `people`,
+   `layout` and `color`; replace placeholder names; slugs are `<firstname>-<id>`, herdrName the first name.
+2b. **Props for the room.** After the colour, run `office-new-floor --props-llm "<purpose>" --vibe "<vibe>" --kind
+   <kind> --color <colour> --out ~/.omniloy-team/new-floor/props-<id>.json`: it writes the recipe to that file and
+   prints a summary (one line per prop: name, where it goes, what it is). Claude Code designs them (up to two minutes);
+   when it is not available they come from the built-in library (`--props`), and the summary says so and why. Show
+   him the summary and offer: keep them (the file's content goes into the spec as `"props"`), another set (run it
+   again with `--seed 1`, `--seed 2`, ...), or no props (leave `props` out). A prop is only a few coloured shapes in
+   the room's style (`offices/*/public/js/props.js` documents the recipe); the room puts each one where it has space,
+   never on desks or paths.
+3. **Show him the preview and wait for his yes**: write the spec to a file and run `office-new-floor spec.json --plan`
+   (or `--json`): what it would create and change, the steps left, and REFUSED lines when something clashes (an
+   existing folder, person, slug, port, board prefix or launcher, a person of the repo's floors, a runtime that is not
+   installed). Paste it to him as it is. If there are REFUSED lines, ask only what fixes them and preview again.
+   Nothing is built from a preview.
+4. **Build only after he says yes to that preview**, with that exact spec: `office-new-floor spec.json --apply`. It
+   writes `~/.omniloy-<id>/` (team.json with the board settings, layout and focus, and a `verification` block with
+   `kitOwner` when the floor writes code; PROTOCOL.md adapted to the purpose, the focus and the people; memory; work
+   folders), `~/.claude/agents/<slug>.md` for each person (from the Miscelaneous role file of the same mstack role, or
+   a short one for other roles), mstack's skills as the floor's project skills unless he said no, the floor's entry
+   in the floor registry (with purpose, vibe and layout), the props he chose in `~/.omniloy-<id>/look/props.json`
+   (the preview lists them), and the launcher `omniloy-<id>`.
+5. **What it leaves to you, as commands it prints**: start the floor's server (`office-restart <port>`), restart the
+   other floors one at a time so they list it, open the phone door (`tailscale serve --bg --https=<port>
+   http://127.0.0.1:<port>`, when `remote.json` exists), start the people (`omniloy-<id> start`: paid sessions, his go).
+   `--apply --start` runs those too; use it only when he said so (the building view's Create does, because its
+   preview says so). Then tell him the address.
+The building view's wizard goes through the hub (`/api/floors/questions`, `suggest`, `props`, `plan`, `create`, `job`):
+`create` runs only with the confirm token that `plan` gave for the same spec, props included. If he asks how it works,
+that is it.
+
+**Props for a floor that exists.** He may ask for new props, other props or none on any floor: run `office-new-floor
+--props-llm --floor <id> --out ~/.omniloy-team/new-floor/props-<id>.json` (purpose, vibe, kind and colour from the
+registry; add `--vibe "..."` for another mood, `--seed N` for another draw), show him the summary it prints, and only on
+his yes write that same file: `office-new-floor --set-props <id> ~/.omniloy-team/new-floor/props-<id>.json`.
+`--set-props <id> none` takes them away. The floor's page shows the change after a reload; no restart.
+
+A floor that should come back on every computer installed from the repo also goes into the repo (`teams/<id>/` and
+an entry in `OPTIONAL` in `setup/install.py`), as Miscelaneous did. To list an existing floor by hand: one entry,
+`office-floors add '{"name": "<Name>", "port": <port>, "dir": ".omniloy-<id>", "app": "team-office", "kind":
+"engineering", "color": "#7c3aed"}'`; every app, tool and panel reads that list.
+
+The optional Miscelaneous floor (4322) is one of the built-in floors (a floor folder that does not exist is left out
+of the menus and of `office-restart`). Its cards live on a local board (`team-board`, prefix `MSC`, with `localBoard.evidenceGate` on:
+`team-evidence check` must pass before a card moves to Validation or Done). It is the reference floor for mstack (our version of
+Lauren Tan's pstack), which every floor runs as project skills of its own folder (`~/.omniloy-<floor>/.claude/skills`).
+Dev follows it with its cards in Jira (moves through `team-jira`, which runs the same gate) or on its local board
+`DEV`; Business takes the principles and the evidence rule only. Its routines run from
+`team-routine` (launchd `com.omniloy.team-routine`, loaded only with __OWNER__'s go). Credit: `docs/mstack.md` in the repo.
 
 **Test before saying it works.** Playwright may not be installed: `cd ~ && npm i playwright && npx playwright install chromium` once, then a script
 requires it from `~/node_modules/playwright`. `window.office.floors.show()` opens the building view.
@@ -147,8 +222,7 @@ in the city view (zoom out past the building view), and their floors can be visi
   `~/.omniloy-team`: `peers.json` (who we know, status none/out/in/on/paused, per-floor switches `on` and `share`;
   it holds the keys the buildings recognise each other by, so never print, copy or publish it),
   `peers-seen.json` (their floors and ports), `building.json` (our name card), `visits.json` (teleports to draw),
-  `floors.json` (optional: this computer's own list of floors `[{ "name", "port", "dir" }]`, replaces the default
-  list in `hub.mjs`).
+  `floors.json` (the floor registry, see "What exists": this computer's own list of floors, replaces the built-in one).
 - **Messages.** A person visiting writes to the lead; an agent uses `team-peer send <building> <floor> "..." --from
   <name>` (needs status `on` and both floors switched on). Either becomes a request for that lead
   (`team-ask external`), and the lead's `team-ask answer` travels back (`team-peer answered`).

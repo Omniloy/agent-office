@@ -4,6 +4,12 @@ import { exec, readTextFile, theme, home, shared, setShared, props as modProps }
 const openUrl = (u) => exec("sh", ["-c", 'if command -v xdg-open >/dev/null 2>&1; then xdg-open "$1"; else open "$1"; fi', "sh", u]);
 const isLinux = async () => (await exec("uname", ["-s"])).stdout.trim() === "Linux";
 
+// Every floor of this computer, from the floor registry (`office-floors ls --json`); the built-in floors if the tool is missing.
+async function floorList() {
+  try { const r = await exec(`${home()}/.local/bin/office-floors`, ["ls", "--json"], { timeout: 10000 }); if (r.code === 0) { const l = JSON.parse(r.stdout); if (Array.isArray(l) && l.length) return l; } } catch {}
+  return [{ dir: ".omniloy-team", app: "team-office" }, { dir: ".omniloy-biz", app: "biz-office" }, { dir: ".omniloy-misc", app: "team-office" }];
+}
+
 // Team Board: pending PRs + Jira board per project, filtered by persona (agent).
 // Config: ~/.omniloy-team/team.json. Jira token: macOS Keychain (service from config).
 
@@ -102,9 +108,9 @@ export default class TeamBoard extends View {
         const text = await readTextFile(`${home()}/.omniloy-team/team.json`);
         if (text === null) throw new Error("~/.omniloy-team/team.json not found");
         this.config = JSON.parse(text); this.configError = null;
-        // Other dev floors (none by default) have their own agents: their cards are tagged and filtered with them.
+        // Other floors with their own agents (the optional Miscelaneous floor): their cards are tagged and filtered with them.
         this.otherIds = []; const extra = [];
-        for (const d of []) { try { const x = JSON.parse(await readTextFile(`${home()}/${d}/team.json`)); const own = (x.projects ?? []).map((y) => y.id); this.otherIds.push(...own); extra.push(...x.personas.map((y) => ({ ...y, own }))); } catch {} }
+        for (const d of (await floorList()).filter((f) => f.app === "team-office" && f.dir !== ".omniloy-team").map((f) => f.dir)) { try { const x = JSON.parse(await readTextFile(`${home()}/${d}/team.json`)); const own = (x.projects ?? []).map((y) => y.id); this.otherIds.push(...own); extra.push(...x.personas.map((y) => ({ ...y, own }))); } catch {} }
         this.config.personas = [...(this.config.personas ?? []), ...extra];
         if (!this.config.projects?.some((p) => p.id === this.project)) this.project = this.config.projects?.[0]?.id ?? null;
       } catch (e) { this.configError = String(e.message || e); cx.notify(); return; }

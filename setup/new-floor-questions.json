@@ -1,0 +1,61 @@
+{
+  "_about": "The new-floor wizard's questions, in the order they are asked. The one definition: the building view (offices/*/public/js/newfloor.js, through GET /api/floors/questions), Zeus (teams/admin/HANDBOOK.md, 'New floor wizard') and the installer (setup/install.py --new-floor) all read it. Every answer fills the spec field named in `field` (props: a recipe from office-new-floor --props or --props-llm); the spec goes to bin/office-new-floor, which previews it, and builds it only after the owner confirms. bin/tests/new-floor-questions.test.py checks this file against the builder and the handbook.",
+  "version": 1,
+  "questions": [
+    {"id": "purpose", "field": "purpose", "type": "longtext", "required": true,
+     "ask": "What is the floor for?",
+     "help": "One or two sentences: the work it does and for whom. The kind, the team and the name are suggested from it."},
+    {"id": "name", "field": "name", "type": "text", "required": true, "max": 40, "from": "suggest",
+     "ask": "What is it called?",
+     "help": "The floor's name in the menus and on the building (at most 40 characters). Its folder is ~/.omniloy-<id>, the id from the first word."},
+    {"id": "vibe", "field": "vibe", "type": "longtext", "required": false,
+     "ask": "What should it look and feel like?",
+     "help": "Free text: the mood, materials, things in the room. The room's props are made from it (and from the purpose) at the end."},
+    {"id": "kind", "field": "kind", "type": "choice", "required": true, "from": "suggest",
+     "ask": "What kind of floor is it?",
+     "help": "Pre-chosen from the purpose. Engineering floors write code and get the verification block; business floors run on the business app.",
+     "options": [
+       {"value": "engineering", "label": "Engineering", "help": "writes code: cards, PRs, verification kits, the evidence gate"},
+       {"value": "business", "label": "Business", "help": "clients, partners, email drafts (never sent by the team)"},
+       {"value": "research", "label": "Research", "help": "experiments and measured results"},
+       {"value": "custom", "label": "Custom", "help": "anything else"}]},
+    {"id": "people", "field": "people", "type": "people", "required": true, "min": 1, "max": 8, "from": "suggest",
+     "ask": "Who works there?",
+     "help": "A suggested team: change names and roles, add or remove people (1 to 8). Each one is a persistent agent session; the runtime is Claude Code or Codex. The first lead-like role leads the floor."},
+    {"id": "layout", "field": "layout", "type": "choice", "required": true, "from": "suggest",
+     "ask": "How are the desks arranged?",
+     "help": "The room's size and desk arrangement, suggested from the team size. Stored with the floor for the 3D room.",
+     "options": [
+       {"value": "studio", "label": "Studio", "help": "a small room, one shared table (1 to 3 people)", "min": 1, "max": 3},
+       {"value": "pods", "label": "Pods", "help": "a medium room, desks in facing pairs (4 to 6 people)", "min": 2, "max": 6},
+       {"value": "rows", "label": "Rows", "help": "a large room, two long rows of desks (5 to 8 people)", "min": 4, "max": 8},
+       {"value": "ring", "label": "Ring", "help": "a medium room, desks around the meeting rug (3 to 8 people)", "min": 3, "max": 8}]},
+    {"id": "mstack", "field": "mstack", "type": "bool", "required": true, "default": true,
+     "ask": "Run it with mstack?",
+     "help": "On by default. mstack is our version of pstack by Lauren Tan (@poteto): verification-first skills, CLIs instead of checklists, and an evidence gate on the board. The ideas are hers; her sources and our credit are below.",
+     "links": [
+       {"label": "Her talk: All Code Is Slop (Except Mine)", "url": "https://www.youtube.com/watch?v=O_zcc6Xl12g"},
+       {"label": "Her article: The Complete Guide to pstack Pt. 1", "url": "https://x.com/poteto/article/2094457600259842065"},
+       {"label": "Loops You Can Trust", "url": "https://x.com/poteto/status/2069824386283319343"},
+       {"label": "The gardener post", "url": "https://x.com/poteto/status/2090546476464451907"},
+       {"label": "pstack source (MIT, Lauren Tan)", "url": "https://github.com/cursor/plugins/tree/main/pstack"}],
+     "credit": "docs/mstack.md"},
+    {"id": "cards", "field": "cards", "type": "cards", "required": true,
+     "ask": "Where do its cards live?",
+     "help": "A local board (a prefix of 2 to 6 capitals, e.g. LAB) or Jira (a project key on this computer's Jira site: the builder supports only the same Jira site as the Dev floor for now).",
+     "options": [
+       {"value": "localBoard", "label": "Local board", "help": "on this computer (team-board), with the evidence gate"},
+       {"value": "jira", "label": "Jira", "help": "a project on the same Jira site as Dev (team-jira), with the evidence gate"}]},
+    {"id": "color", "field": "color", "type": "color", "required": true, "from": "suggest",
+     "ask": "Which colour?",
+     "help": "The floor's accent; its slab and walls are derived from it.",
+     "options": ["#2563eb", "#7c3aed", "#0d9488", "#16a34a", "#f59e0b", "#ea580c", "#e11d48", "#ec4899", "#06b6d4", "#84cc16"]},
+    {"id": "props", "field": "props", "type": "props", "required": false,
+     "ask": "These props for the room?",
+     "help": "Things for the floor's 3D room, made from its purpose and vibe: designed by Claude Code when it is available, from a small built-in library otherwise. Regenerate for another set, or build the floor without props. They are only shapes in the room's style, placed where the room has space (never on desks or paths), and they go into the preview you confirm."}
+  ],
+  "after": {
+    "preview": "The builder's preview (office-new-floor SPEC --plan): everything it would create and change, and REFUSED lines when something clashes. Nothing is built from a preview.",
+    "create": "Built only when the owner confirms this exact preview (office-new-floor SPEC --apply --start: the server, the phone door and the people, which are paid agent sessions)."
+  }
+}

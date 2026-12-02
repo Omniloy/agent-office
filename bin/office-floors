@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""office-floors: the one list of this computer's floors, read by every tool that needs to know them.
+
+  office-floors ls [--json] [--all]   the floors (--all: also optional ones whose team folder is not set up)
+  office-floors dirs                  each floor's team folder, one per line (~/.omniloy-<id>)
+  office-floors get <port|id> [--json]
+  office-floors check                 the registry is valid (unique ports, ids and folders; known apps); exit 1 if not
+  office-floors init [--dry]          write the registry from what this computer runs now (the built-in floors that
+                                      are set up); refuses when it already exists
+  office-floors add '<json entry>'    add one floor (refuses a port, id or folder already listed); office-new-floor uses it
+  office-floors remove <port>         take a floor out of the list (its team folder is not touched)
+
+The registry is ~/.omniloy-team/floors.json, a list of entries:
+  {"id": "misc", "name": "Miscelaneous", "port": 4322, "dir": ".omniloy-misc", "app": "team-office",
+   "kind": "engineering", "color": "#0d9488", "optional": true, "purpose": "", "vibe": ""}
+Only name, port and dir are required (the format the office apps already read); the rest is filled in:
+  id        the folder's suffix (.omniloy-<id>); the launcher is omniloy-<id> (Dev: omniloy-team)
+  app       team-office (a dev-kind floor) or biz-office (a business-kind floor); appDir overrides where the app lives
+            (default ~/.omniloy-office/<app>)
+  kind      engineering | business | research | custom
+  color     the floor's accent; `look` ({floor, wall, line}) is derived from it unless given
+  optional  listed only where its team folder has team.json
+  purpose, vibe, layout   written by the new-floor wizard (what the floor is for, how it should look, the room:
+                  studio | pods | rows | ring); kept for the 3D view
+Without the file, the built-in floors are used: Dev 4317, Business 4318, and Miscelaneous 4322 where its team.json
+exists. The office apps (hub.mjs) carry the same defaults; bin/tests/floor-registry.test.sh keeps the two in step.
+
+Other tools load this file as a module (they live next to it in ~/.local/bin), so the list exists once."""
+import json, os, re, sys
+
+# The built-in floors: what an install without floors.json runs. Keep in step with DEFAULT_OFFICES in hub.mjs.
+DEFAULTS = [
+    {"id": "team", "name": "Dev", "port": 4317, "dir": ".omniloy-team", "app": "team-office", "kind": "engineering",
+     "color": "#5b6ee1", "look": {"floor": "#ead7b4", "wall": "#f3efe6", "line": "#5b6ee1"}},
+    {"id": "biz", "name": "Business", "port": 4318, "dir": ".omniloy-biz", "app": "biz-office", "kind": "business",
+     "color": "#fb923c", "look": {"floor": "#3f8f88", "wall": "#e9f1ee", "line": "#fb923c"}},
+    {"id": "misc", "name": "Miscelaneous", "port": 4322, "dir": ".omniloy-misc", "app": "team-office", "kind": "engineering",
+     "color": "#0d9488", "look": {"floor": "#d8e6dc", "wall": "#f0f5f1", "line": "#0d9488"}, "optional": True},
+]
+APPS = ("team-office", "biz-office")
+KINDS = ("engineering", "business", "research", "custom")
+# what an entry may carry in the file (anything else is kept as it is, so a newer tool's fields survive)
+STORED = ("id", "name", "port", "dir", "app", "appDir", "kind", "color", "look", "optional", "purpose", "vibe", "layout")
+HEX = re.compile(r"#[0-9a-fA-F]{6}")
+
+def home(): return os.path.expanduser("~")
+def path(): return os.path.join(home(), ".omniloy-team", "floors.json")
+def id_of(d): return d.rsplit("/", 1)[-1].split("-", 1)[-1] if "-" in d else d.lstrip(".")
+def mix(c, t):
+    """c faded towards white by t (0..1): how a floor's slab and walls are derived from its accent colour."""
+    r, g, b = (int(c[i:i + 2], 16) for i in (1, 3, 5))
+    return "#" + "".join(f"{round(x + (255 - x) * t):02x}" for x in (r, g, b))
+def look_of(color): return {"floor": mix(color, 0.78), "wall": mix(color, 0.92), "line": color.lower()}
+def launcher(fid): return f"omniloy-{fid}"
+
+def normalize(e):
+    """One entry with every field filled in. A built-in floor (same port or folder) gives its own values first."""
+    e = dict(e); e["port"] = int(e["port"]); e["dir"] = str(e["dir"])
+    base = next((d for d in DEFAULTS if d["port"] == e["port"] and d["dir"] == e["dir"]), None) or \
+        next((d for d in DEFAULTS if d["dir"] == e["dir"]), {})
+    out = {**base, **{k: v for k, v in e.items() if v not in (None, "")}}
+    out["id"] = out.get("id") or id_of(out["dir"])
+    if out.get("app") not in APPS: out["app"] = "biz-office" if out.get("kind") == "business" else "team-office"
+    if out.get("kind") not in KINDS: out["kind"] = "business" if out["app"] == "biz-office" else "engineering"
+    color = out.get("color") if HEX.fullmatch(str(out.get("color") or "")) else ((out.get("look") or {}).get("line") or "#5b6ee1")
+    out["color"] = color.lower()
+    if not isinstance(out.get("look"), dict) or not all(HEX.fullmatch(str(out["look"].get(k) or "")) for k in ("floor", "wall", "line")):
+        out["look"] = look_of(out["color"])
+    out["optional"] = bool(out.get("optional"))
+    out["purpose"] = out.get("purpose") or ""; out["vibe"] = out.get("vibe") or ""
+    out["appDir"] = os.path.expanduser(out.get("appDir") or f"~/.omniloy-office/{out['app']}")
+    out["teamDir"] = os.path.join(home(), out["dir"])
+    out["launcher"] = launcher(out["id"])
+    out["present"] = os.path.exists(os.path.join(out["teamDir"], "team.json"))
+    return out
+
+def raw():
+    """The entries as written in floors.json, or None when there is no usable file."""
+    try: l = json.load(open(path()))
+    except Exception: return None
+    return l if isinstance(l, list) and l and all(isinstance(x, dict) and x.get("port") and x.get("dir") for x in l) else None
+
+def load(everything=False):
+    """The floors this computer runs, ground floor first. everything=True keeps optional floors that are not set up."""
+    r = raw()
+    l = [normalize(x) for x in (r if r is not None else DEFAULTS)]
+    have = [f for f in l if everything or f["present"] or not f["optional"]]
+    if r is None and not everything:   # no registry: the built-in floors that are set up, at least Dev
+        have = [f for f in l if f["present"]] or l[:1]
+    return have
+
+def get(key, everything=True):
+    k = str(key)
+    return next((f for f in load(everything) if str(f["port"]) == k or f["id"] == k), None)
+
+def problems(entries):
+    """What is wrong with a list of (normalized) entries: duplicate ports, ids or folders, bad names."""
+    out, seen = [], {}
+    for f in entries:
+        for what in ("port", "id", "dir"):
+            v = f[what]
+            if (what, v) in seen: out.append(f"{what} {v} is used by both {seen[(what, v)]} and {f['name']}")
+            seen[(what, v)] = f["name"]
+        if not re.fullmatch(r"\.omniloy-[a-z][a-z0-9]{1,15}", f["dir"]): out.append(f"{f['name']}: dir must be .omniloy-<id> (got {f['dir']})")
+        if not 1024 <= f["port"] <= 65535 - 1000: out.append(f"{f['name']}: port {f['port']} out of range (its guest listener is port + 1000)")
+        if not f["name"].strip(): out.append(f"port {f['port']}: no name")
+    return out
+
+def stored(e):
+    """What goes into the file for one entry: the fields given, never the ones derived on load."""
+    return {k: e[k] for k in e if k not in ("teamDir", "launcher", "present")}
+
+def save(entries):
+    os.makedirs(os.path.dirname(path()), exist_ok=True); t = path() + ".tmp"
+    with open(t, "w") as fh: json.dump([stored(e) for e in entries], fh, indent=2, ensure_ascii=False); fh.write("\n")
+    os.replace(t, path())
+
+def current():
+    """The registry as it is on disk, or as it would be written now (the built-in floors that are set up)."""
+    r = raw()
+    if r is not None: return [dict(x) for x in r]
+    return [{k: v for k, v in d.items() if k != "look"} for d in DEFAULTS
+            if os.path.exists(os.path.join(home(), d["dir"], "team.json")) or d is DEFAULTS[0]]
+
+def add(entry):
+    """Add one floor to the registry (writing the file from the built-in floors first when there is none).
+    Returns the list of problems; nothing is written when there is any."""
+    l = current()
+    errs = problems([normalize(x) for x in l + [entry]])
+    if errs: return errs
+    save(l + [entry]); return []
+
+def remove(port):
+    l = current(); n = [x for x in l if int(x["port"]) != int(port)]
+    if len(n) == len(l): return False
+    save(n); return True
+
+def main(a):
+    cmd = a[0] if a else ""
+    js = "--json" in a
+    if cmd == "ls":
+        l = load("--all" in a)
+        if js: print(json.dumps(l, ensure_ascii=False)); return 0
+        src = path() if raw() is not None else "built-in floors (no " + path().replace(home(), "~") + ")"
+        print(f"# {src}")
+        for f in l: print(f"{f['name']} ({f['port']}): {f['kind']}, app {f['app']}, folder ~/{f['dir']}{'' if f['present'] else ' (not set up)'}, launcher {f['launcher']}")
+        return 0
+    if cmd == "dirs":
+        for f in load(): print(f["teamDir"])
+        return 0
+    if cmd == "get" and len(a) > 1:
+        f = get(a[1])
+        if not f: print(f"no floor {a[1]}", file=sys.stderr); return 1
+        print(json.dumps(f, ensure_ascii=False) if js else "\n".join(f"{k}: {v}" for k, v in f.items())); return 0
+    if cmd == "check":
+        r = raw()
+        if r is None:
+            if os.path.exists(path()): print(f"{path()}: not a list of {{name, port, dir}} entries"); return 1
+            print("no registry: the built-in floors are used"); return 0
+        errs = problems([normalize(x) for x in r]) + [f"{x.get('name')}: unknown app {x['app']}" for x in r if x.get("app") and x["app"] not in APPS]
+        for e in errs: print("NO  " + e)
+        if not errs: print(f"ok  {len(r)} floor(s) in {path()}")
+        return 1 if errs else 0
+    if cmd == "init":
+        if raw() is not None: print(f"{path()} already exists: nothing written"); return 1
+        l = current()
+        if "--dry" in a: print(json.dumps(l, indent=2, ensure_ascii=False)); return 0
+        save(l); print(f"{path()} written with {len(l)} floor(s): " + ", ".join(f"{x['name']} {x['port']}" for x in l)); return 0
+    if cmd == "add" and len(a) > 1:
+        try: e = json.loads(a[1]); assert isinstance(e, dict) and e.get("name") and e.get("port") and e.get("dir")
+        except Exception: print('add needs one JSON entry with at least {"name", "port", "dir"}', file=sys.stderr); return 2
+        errs = add(e)
+        for x in errs: print("refused: " + x, file=sys.stderr)
+        if not errs: print(f"{e['name']} ({e['port']}) added to {path()}")
+        return 1 if errs else 0
+    if cmd == "remove" and len(a) > 1:
+        ok = remove(a[1]); print(f"floor {a[1]} " + ("removed from the registry (its team folder is untouched)" if ok else "is not in the registry")); return 0 if ok else 1
+    print(__doc__); return 2
+
+if __name__ == "__main__": sys.exit(main(sys.argv[1:]))

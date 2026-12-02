@@ -73,7 +73,7 @@ elif cmd == "start":
             else: sid = str(uuid.uuid4()); argv += ["--session-id", sid, p.get("kickoff", KICKOFF)]
         res = sh(L.HC,"run","--bg","--keep","--no-parent","--name",n,"--cwd",TEAM,
                  *(["--label",f"herdr.space={space}"] if space else []),"--label",f"herdr.tab={PREFIX}{n}",
-                 "--label",f'team.persona={p["slug"]}',"--label",f'team.runtime={p["runtime"]}',"--",*argv)
+                 "--label",f'team.persona={p["slug"]}',"--label",f'team.runtime={p["runtime"]}',"--","env",f"TEAM_DIR={TEAM}",*argv)
         print(f'{n} ({p["name"]}, {p["runtime"]}, {how}):', "started" if res.returncode == 0 else "FAILED " + res.stderr.strip()[:200])
         if res.returncode == 0 and not rt.get("promptFromFile"): remember(n, sid, p["runtime"])
         if res.returncode == 0 and p.get("tabName"):

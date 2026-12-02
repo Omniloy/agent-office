@@ -4,9 +4,20 @@
   team-jira comment KEY 'markdown-ish text'   team-jira create PROJECT Type 'Summary' 'Description' [label,label] [parentKey]
   team-jira label KEY +backend -frontend   team-jira transitions KEY   team-jira move KEY 'Status name'
   team-jira link KEY OTHERKEY [Relates]  team-jira attach KEY file...
-Auth: email in ~/.omniloy-team/team.json, token from keychain service herdr-jira."""
-import sys, json, base64, subprocess, urllib.request, urllib.parse, os, uuid, mimetypes
-cfg = json.load(open(os.path.expanduser("~/.omniloy-team/team.json"))).get("jira") or {}
+Auth: email in ~/.omniloy-team/team.json, token from keychain service herdr-jira.
+
+Evidence gate (only when ~/.omniloy-team/team.json has "verification": {..., "evidenceGate": true}), as on the local
+board (team-board): a move into Validation / Ready for release / Released (Feature, Implementation, Story and other
+work types), Done (Task, Bug, Sub-task) or Passed (Verification) runs `team-evidence check KEY` and is refused (exit 3)
+until the evidence is complete. A Feature, Implementation or Story with a repo-<name> label entering Ready for
+development runs `team-verify ready-check KEY` (the kit rule). Rejected and Duplicated are never gated; Epics neither.
+  team-jira move KEY 'Status' --override "reason"   __OWNER__'s only: moves anyway, comments "GATE OVERRIDE: reason"
+        and writes a line in ~/.omniloy-team/board/gate-overrides.jsonl.
+Moves made another way (the Atlassian connector, the Jira web page) skip the gate: the team moves cards with this."""
+import sys, json, base64, subprocess, urllib.request, urllib.parse, os, uuid, mimetypes, datetime
+TD = os.path.expanduser("~/.omniloy-team")
+TEAM = json.load(open(f"{TD}/team.json"))
+cfg = TEAM.get("jira") or {}
 if not cfg.get("site") or not cfg.get("email"):
     sys.exit("Jira is not set up on this Mac (no jira.site and jira.email in ~/.omniloy-team/team.json). Cards live in team-card only.")
 cfg.setdefault("keychainService", "herdr-jira")
@@ -37,6 +48,9 @@ def plain(node):
         return s + ("\n" if node.get("type") in ("paragraph","heading","listItem") else "")
     return ""
 a = sys.argv[1:]
+OVERRIDE = None
+if "--override" in a:
+    i = a.index("--override"); OVERRIDE = a[i + 1] if i + 1 < len(a) else ""; del a[i:i + 2]
 if not a or a[0] in ("-h","--help"): print(__doc__); sys.exit()
 c = a[0]
 # In Jira everything reads as __OWNER__: no signatures, no labels that point at a teammate or an agent.
@@ -58,6 +72,29 @@ def _names(*texts):
     if r.returncode == 1: sys.exit("refused: " + r.stderr.strip())
 if c == "comment" and len(a) > 2: _names(a[2])
 if c == "create" and len(a) > 3: _names(*a[3:5])
+# ---- the evidence gate (opt-in: verification.evidenceGate), the same rules as team-board's
+GATED = {"feature": {"validation", "ready for release", "released"}, "implementation": {"validation", "ready for release", "released"},
+         "task": {"done"}, "bug": {"done"}, "sub-task": {"done"}, "subtask": {"done"}, "verification": {"passed"}}
+OTHER = {"validation", "ready for release", "released", "done", "passed"}   # other work types (Story...): every finished status
+def tool(n):
+    e = os.environ.get(n.upper().replace("-", "_") + "_BIN")   # TEAM_EVIDENCE_BIN / TEAM_VERIFY_BIN, for tests
+    return e or (os.path.expanduser(f"~/.local/bin/{n}") if os.path.exists(os.path.expanduser(f"~/.local/bin/{n}")) else n)
+def gate(key, to):
+    """What is missing before KEY may enter status `to`, or None. Reads the card; changes nothing."""
+    if not (TEAM.get("verification") or {}).get("evidenceGate"): return None
+    f = req("GET", f"/rest/api/3/issue/{key}?fields=issuetype,labels")["fields"]
+    typ, labels, to = f["issuetype"]["name"].lower(), f.get("labels") or [], to.lower()
+    env = {**os.environ, "TEAM_DIR": TD}
+    if to in GATED.get(typ, set() if typ in ("epic", "validation") else OTHER):
+        r = subprocess.run([tool("team-evidence"), "check", key, "--json"], capture_output=True, text=True, env=env)
+        if not r.returncode: return None
+        try: why = "\n".join(f"  rule {p['rule']}: {p['missing']}\n    fix: {p['fix']}" for p in json.loads(r.stdout)["problems"])
+        except Exception: why = "  " + (r.stderr.strip() or r.stdout.strip() or f"team-evidence exit {r.returncode}")
+        return f"the evidence for {key} is not complete:\n{why}"
+    if to == "ready for development" and typ in ("feature", "implementation", "story") and any(l.startswith("repo-") for l in labels):
+        r = subprocess.run([tool("team-verify"), "ready-check", key], capture_output=True, text=True, env=env)
+        if r.returncode: return "the kit rule: " + (r.stderr.strip() or r.stdout.strip())
+    return None
 if c == "search":
     want = int(a[2]) if len(a)>2 else 50; got = 0; tok = None   # Jira gives at most 100 per page: ask for the next ones
     while got < want:
@@ -93,7 +130,15 @@ elif c == "move":
     ts=req("GET",f"/rest/api/3/issue/{a[1]}/transitions")["transitions"]
     t=[t for t in ts if a[2].lower() in (t["name"].lower(), t["to"]["name"].lower())]
     if not t: sys.exit("no transition to "+a[2]+"; options: "+", ".join(x["to"]["name"] for x in ts))
+    why = gate(a[1].upper(), t[0]["to"]["name"])
+    if why and OVERRIDE is None:
+        print(f"refused: {a[1].upper()} cannot move to {t[0]['to']['name']}: {why}\n(only __OWNER__ may write --override \"reason\")", file=sys.stderr); sys.exit(3)
+    if why and not OVERRIDE.strip(): sys.exit("refused: --override needs a reason")
     req("POST",f"/rest/api/3/issue/{a[1]}/transitions",{"transition":{"id":t[0]["id"]}}); print("moved to", t[0]["to"]["name"])
+    if why:
+        req("POST",f"/rest/api/3/issue/{a[1]}/comment",{"body":adf(f"GATE OVERRIDE: {OVERRIDE}")})
+        os.makedirs(f"{TD}/board", exist_ok=True)
+        with open(f"{TD}/board/gate-overrides.jsonl", "a") as f: f.write(json.dumps({"at": datetime.datetime.now().isoformat(timespec="seconds"), "key": a[1].upper(), "to": t[0]["to"]["name"], "reason": OVERRIDE, "missing": why}) + "\n")
 elif c == "link":
     req("POST","/rest/api/3/issueLink",{"type":{"name":a[3] if len(a)>3 else "Relates"},"inwardIssue":{"key":a[1]},"outwardIssue":{"key":a[2]}}); print("linked")
 elif c == "attach":

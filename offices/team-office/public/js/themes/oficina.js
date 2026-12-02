@@ -301,11 +301,14 @@ export default {
   tick(k, dt) {
     const robot = k.my.robot;
     if (!robot) return;
+    const rx0 = robot.position.x, rz0 = robot.position.z;
     robot.position.x += Math.sin(k.my.robotDir) * dt * 0.9; robot.position.z += Math.cos(k.my.robotDir) * dt * 0.9;
     const rz = Math.min(5, k.frontZ() + 1.5);
     if (robot.position.x < -5.5 || robot.position.x > 7 || robot.position.z < rz || robot.position.z > 7.2) {
       robot.position.x = Math.min(7, Math.max(-5.5, robot.position.x)); robot.position.z = Math.min(7.2, Math.max(rz, robot.position.z));
       k.my.robotDir += 2 + Math.random() * 2;
+    } else if ((k.propSpots ? k.propSpots() : []).some(([x, z, r]) => { const d = Math.hypot(robot.position.x - x, robot.position.z - z); return d < r && d < Math.hypot(rx0 - x, rz0 - z); })) {
+      robot.position.x = rx0; robot.position.z = rz0; k.my.robotDir += 2 + Math.random() * 2; // around the floor's generated props
     } else if (k.my.prop && k.my.prop.visible && Math.abs(robot.position.x - PROP.x) < PROP.r + 0.35 && Math.abs(robot.position.z - PROP.z) < PROP.r + 0.35) {
       robot.position.x -= Math.sin(k.my.robotDir) * dt * 0.9; robot.position.z -= Math.cos(k.my.robotDir) * dt * 0.9; // back out of the centrepiece
       k.my.robotDir += 2 + Math.random() * 2;

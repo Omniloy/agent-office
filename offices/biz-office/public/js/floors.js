@@ -15,13 +15,10 @@ function start() {
   const office = () => window.office || {};
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const here = location.port;
-  // ground floor first; the colours echo each room
-  const FLOORS = [
-    { name: 'Dev', port: '4317', floor: 0xead7b4, wall: 0xf3efe6, line: 0x5b6ee1, desks: 4 },
-    { name: 'CRM', port: '4319', floor: 0x2f6f6a, wall: 0xe6f4f2, line: 0x14b8a6, desks: 3 },
-    { name: 'Web', port: '4320', floor: 0xc9a27a, wall: 0xf7eee6, line: 0xf97316, desks: 3 },
-    { name: 'Lab', port: '4321', floor: 0x1e1b4b, wall: 0xeef0fb, line: 0x6366f1, desks: 4 },
-  ];
+  // ground floor first; the colours echo each room. The list is the floor registry, as the server put it in the page
+  // (hub.mjs floorList: name, port, floor/wall/line colours, desks); a page from an older server shows its own floor.
+  const FLOORS = Array.isArray(window.__FLOOR_LIST__) && window.__FLOOR_LIST__.length ? window.__FLOOR_LIST__.map((f) => ({ ...f, port: String(f.port) }))
+    : [{ name: document.title || 'This floor', port: here, floor: 0xead7b4, wall: 0xf3efe6, line: 0x5b6ee1, desks: 4 }];
   const PEOPLE = [0xf87171, 0x60a5fa, 0x34d399, 0xfbbf24, 0xa78bfa, 0xf472b6];
   const GAP = 4.0, FW = 10, FD = 7, MID = ((FLOORS.length - 1) * GAP) / 2 + 0.5;
   const GOD = -2, GODH = 4.4; // the superadmin: a small figure in the top right corner of the screen (GODH: his height in scene units, clouds to halo)
@@ -43,6 +40,13 @@ function start() {
 #floors .fl small.w.busy::before { background: #34d399; box-shadow: 0 0 0 3px rgba(52, 211, 153, .2); }
 #floors .fl em { font-style: normal; font-weight: 700; font-size: 11.5px; min-width: 20px; height: 20px; line-height: 20px; text-align: center; border-radius: 99px; background: #fbbf24; color: #201600; animation: fl-pulse 1.6s ease-in-out infinite; }
 #floors .fl em:empty { display: none; }
+#floors .fl .pw { grid-column: 3; grid-row: 1; justify-self: end; margin: -4px -6px -4px 4px; min-width: 30px; height: 30px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; border-radius: 99px; font-style: normal; font-size: 13px; font-weight: 700; color: #8d97b0; background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .10); white-space: nowrap; }
+#floors .fl .pw:hover { color: #e8eaf2; background: rgba(255, 255, 255, .14); }
+#floors .fl .pw.ask { color: #fff; background: #dc2626; border-color: transparent; font-size: 11.5px; }
+#floors .fl .pw.wait { opacity: .6; pointer-events: none; }
+#floors .fl.off { border-left-color: #4b5263; background: rgba(15, 19, 34, .5); }
+#floors .fl.off b { color: #7d869c; }
+#floors .fl.off .pw { color: #6ee7b7; background: rgba(52, 211, 153, .14); border-color: rgba(52, 211, 153, .3); }
 #floors .fl.here { background: rgba(28, 35, 62, .9); border-color: rgba(255, 255, 255, .28); border-left-color: var(--c); }
 #floors .fl.hot, #floors .fl:active { background: rgba(40, 49, 84, .95); border-color: rgba(255, 255, 255, .4); border-left-color: var(--c); }
 #floors.going .fl:not(.pick), #floors.going .hint, #floors.going .title { opacity: 0; }
@@ -71,6 +75,17 @@ function start() {
 #floors .cbar button.pri { background: var(--accent, #6c7cff); border-color: transparent; color: var(--on-accent, #fff); }
 #floors .cbar button:disabled { opacity: .55; cursor: default; }
 #floors.going .bl, #floors.going .cbar { opacity: 0; }
+#floors.flatmode > .fl, #floors.flatmode > .bl { display: none !important; }
+#floors .flat { position: absolute; inset: 0; overflow-y: auto; user-select: text; padding: calc(var(--bar, 48px) + 52px) 16px calc(var(--tab, 0px) + 24px); touch-action: pan-y; }
+#floors .flat .grid { max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
+#floors .flat .note { max-width: 640px; margin: 0 auto 14px; color: #8d97b0; font: 500 12.5px/1.5 var(--sans, system-ui, sans-serif); text-align: center; }
+#floors .flat .close { margin-left: 8px; min-height: 30px; padding: 0 12px; border-radius: 99px; border: 1px solid rgba(255, 255, 255, .18); background: rgba(15, 19, 34, .82); color: #e8eaf2; font: 600 12.5px var(--sans, system-ui, sans-serif); cursor: pointer; }
+#floors .flat h3 { max-width: 640px; margin: 22px auto 8px; color: #c9cfe0; font: 600 12px var(--sans, system-ui, sans-serif); letter-spacing: .12em; text-transform: uppercase; }
+#floors .flat .fl { position: relative; display: grid; grid-template-columns: 1fr auto auto; width: 100%; min-height: 56px; will-change: auto; }
+#floors .flat .fl .pw { grid-column: 3; grid-row: 1 / span 2; align-self: center; margin: 0 0 0 8px; }
+#floors .flat .fl .go { grid-column: 2; grid-row: 1 / span 2; align-self: center; color: #8d97b0; font-size: 18px; font-style: normal; }
+#floors .flat .fl.off .go { visibility: hidden; }
+#floors .flat .fl em { grid-column: 2; grid-row: 1; justify-self: end; margin-right: 8px; }
 body.embed #floors { display: none !important; }`;
   document.head.append(css);
 
@@ -203,7 +218,7 @@ body.embed #floors { display: none !important; }`;
   const labels = FLOORS.map((f) => {
     const b = document.createElement('button'); b.type = 'button'; b.className = `fl ${f.port === here ? 'here' : ''}`; b.dataset.port = f.port;
     b.style.setProperty('--c', `#${f.line.toString(16).padStart(6, '0')}`);
-    b.innerHTML = `<b>${esc(f.name)}</b><em></em><small></small><small class="w"></small>`;
+    b.innerHTML = `<b>${esc(f.name)}</b><em></em><i class="pw" data-act="power" title="Turn this floor off or on">⏻</i><small></small><small class="w"></small>`;
     el.append(b); return b;
   });
   const gl = document.createElement('button'); gl.type = 'button'; gl.className = 'fl god'; gl.style.setProperty('--c', '#fbbf24'); gl.innerHTML = '<b></b><small></small>'; gl.hidden = true; el.append(gl);
@@ -213,9 +228,13 @@ body.embed #floors { display: none !important; }`;
     FLOORS.forEach((f, i) => {
       const n = three ? three.floors[i].count : 0, b = labels[i];
       b.querySelector('em').textContent = n || '';
-      b.querySelector('small').textContent = [f.port === here ? 'you are here' : '', n ? `${n} waiting for you` : ''].filter(Boolean).join(' · ');
-      const fl = three ? three.floors[i] : null, w = b.querySelector('small.w');
-      w.textContent = fl && fl.working != null ? `${fl.working} of ${fl.total} working` : fl ? `${fl.total} people` : '';
+      const fl = three ? three.floors[i] : null, w = b.querySelector('small.w'), pw = b.querySelector('.pw'), off = !!(fl && fl.off), pend = power.pending[f.port];
+      b.classList.toggle('off', off);
+      pw.className = `pw${power.ask === f.port ? ' ask' : ''}${pend ? ' wait' : ''}`;
+      pw.textContent = pend ? '…' : power.ask === f.port ? 'Turn off?' : '⏻';
+      pw.title = off ? `Turn ${f.name} on: its people continue where they were` : `Turn ${f.name} off: everyone on it stops and its server shuts down (conversations are kept)`;
+      b.querySelector('small').textContent = pend ? (pend === 'on' ? 'turning on…' : 'turning off…') : off ? 'turned off · ⏻ to turn on' : [f.port === here ? 'you are here' : '', n ? `${n} waiting for you` : ''].filter(Boolean).join(' · ');
+      w.textContent = off || pend ? '' : fl && fl.working != null ? `${fl.working} of ${fl.total} working` : fl ? `${fl.total} people` : '';
       w.classList.toggle('busy', !!(fl && fl.working));
     });
   }
@@ -225,7 +244,8 @@ body.embed #floors { display: none !important; }`;
     let d; try { d = await api('/api/attention'); } catch { return; }
     for (const o of d.offices || []) {
       const f = three.floors.find((x) => x.port === String(o.port)); if (!f) continue;
-      f.count = o.count || 0;
+      f.count = o.count || 0; f.off = !!o.off;
+      const pend = power.pending[String(o.port)]; if (pend && (pend === 'on') === !o.off && Date.now() - power.at[String(o.port)] > 4000) delete power.pending[String(o.port)]; // it happened
       if (o.people != null) { f.total = o.people; f.working = o.working ?? null; f.seat(o.people, f.working); } // a hire or a temp shows up here by itself
     }
     paintLabels();
@@ -328,7 +348,7 @@ body.embed #floors { display: none !important; }`;
       : mode === 'city' ? (touch ? 'Tap a building · drag to turn' : 'Click a building · drag to turn · Esc for your building')
       : (touch ? 'Tap a floor to go there · drag to turn' : 'Click a floor to go there · drag to turn · Esc for the city');
     let html = '';
-    if (city && mode === 'home') html = `<button type="button" data-act="city">City · ${n} more building${n === 1 ? '' : 's'}</button>`;
+    if (mode === 'home') html = (city ? `<button type="button" data-act="city">City · ${n} more building${n === 1 ? '' : 's'}</button>` : '') + NEWFLOOR;
     else if (city && mode === 'city') html = '<button type="button" data-act="home">My building</button>';
     else if (tw) {
       const s = tw.b.status || 'none', dis = acting ? ' disabled' : '';
@@ -388,6 +408,30 @@ body.embed #floors { display: none !important; }`;
     acting = false; paintCity(); pollCity();
   }
   const say = (html) => { if (office().toast) office().toast(html); };
+  // A new floor: the wizard (newfloor.js) asks the questions, shows the builder's preview, builds only on the owner's yes.
+  const NEWFLOOR = window.__GUEST__ ? '' : '<button type="button" data-act="newfloor" title="Add a floor to this building: a few questions, a preview, then you confirm">+ New floor</button>';
+  const newFloor = () => { const w = office().newFloor; if (w) w.open(); else say('The new-floor wizard is not available on this page.'); };
+  cbar.addEventListener('click', (e) => { if (e.detail === 0 && e.target.closest('[data-act=newfloor]')) newFloor(); }); // the keyboard (pointer presses are handled below)
+  // Turning a floor off or on (the ⏻ on its label). Off asks once more on the same button; the floor this page is on
+  // can be turned off too: the page then moves to a floor that is still running.
+  const power = { ask: '', askTimer: 0, pending: {}, at: {} };
+  async function togglePower(port) {
+    const i = FLOORS.findIndex((f) => f.port === port), fl = three && three.floors[i]; if (i < 0 || !fl || power.pending[port]) return;
+    const turnOn = !!fl.off;
+    if (!turnOn && power.ask !== port) { power.ask = port; clearTimeout(power.askTimer); power.askTimer = setTimeout(() => { power.ask = ''; paintLabels(); }, 4000); paintLabels(); return; }
+    power.ask = ''; clearTimeout(power.askTimer);
+    power.pending[port] = turnOn ? 'on' : 'off'; power.at[port] = Date.now(); paintLabels();
+    try {
+      const r = await office().api('/api/floors/power', { port: Number(port), on: turnOn });
+      if (r && r.error) throw new Error(r.error);
+      say(`${esc(FLOORS[i].name)} is turning ${turnOn ? 'on: its people continue where they were' : 'off: everyone on it stops'}.`);
+      if (!turnOn && port === here) { // this page's own server is going away
+        const next = three.floors.find((f, k) => !f.off && FLOORS[k].port !== port);
+        if (next) setTimeout(() => { location.href = `${location.protocol}//${location.hostname}:${next.port}/`; }, 2500);
+      }
+      setTimeout(() => { if (power.pending[port]) { delete power.pending[port]; paintLabels(); } }, 90_000); // never stuck on "turning…"
+    } catch (err) { delete power.pending[port]; paintLabels(); say(esc(err.message || 'Could not do that.')); }
+  }
   addEventListener('office-peers', () => { if (on) pollCity(); }); // the Connections sheet changed something
 
   // ---------------------------------------------------------------- showing, turning, choosing
@@ -552,12 +596,69 @@ body.embed #floors { display: none !important; }`;
     if (going && gt >= 1) arrive();
     else if (ppick && pgt >= 1) { cancelAnimationFrame(raf); location.href = `${location.protocol}//${location.hostname}:${ppick.door}/`; }
   }
+  // ---------------------------------------------------------------- without 3D: the building as a list
+  // When the browser has no WebGL (Chrome turns it off after its graphics process crashes), the same floors, people
+  // and ⏻ show as a plain list, and other buildings as rows with a link to each of their floors.
+  let flatEl = null, flatTimer = 0, flatData = { offices: [], buildings: [] };
+  function flatShow() {
+    if (!flatEl) {
+      el.querySelector('canvas').style.display = 'none'; hintEl.textContent = ''; cbar.style.display = 'none';
+      flatEl = document.createElement('div'); flatEl.className = 'flat'; el.append(flatEl); el.classList.add('flatmode');
+      flatEl.addEventListener('click', (e) => {
+        if (e.target.closest('[data-close]')) return back();
+        if (e.target.closest('[data-newfloor]')) return newFloor();
+        const pw = e.target.closest('[data-act=power]'); if (pw) { e.stopPropagation(); return flatPower(pw.closest('.fl').dataset.port); }
+        const row = e.target.closest('.fl'); if (!row) return;
+        if (row.dataset.door) { location.href = `${location.protocol}//${location.hostname}:${row.dataset.door}/`; return; }
+        const f = FLOORS.find((x) => x.port === row.dataset.port), o = flatData.offices.find((x) => String(x.port) === row.dataset.port);
+        if (o && o.off) return say(`${esc(f.name)} is turned off. Use ⏻ to turn it on.`);
+        if (row.dataset.port === here) return back();
+        location.href = `${location.protocol}//${location.hostname}:${row.dataset.port}/`;
+      });
+    }
+    el.classList.add('on'); requestAnimationFrame(() => el.classList.add('in'));
+    flatPaint(); flatPoll(); clearInterval(flatTimer); flatTimer = setInterval(flatPoll, 5000);
+  }
+  async function flatPoll() {
+    const api = office().api; if (!api || !on) return;
+    try { flatData.offices = (await api('/api/attention')).offices || []; } catch {}
+    try { flatData.buildings = (await api('/api/buildings')).buildings || []; } catch {}
+    for (const [p, v] of Object.entries(power.pending)) { const o = flatData.offices.find((x) => String(x.port) === p); if (o && (v === 'on') === !o.off && Date.now() - power.at[p] > 4000) delete power.pending[p]; }
+    flatPaint();
+  }
+  function flatPaint() {
+    if (!flatEl) return;
+    const hex = (n) => `#${n.toString(16).padStart(6, '0')}`;
+    const rows = FLOORS.slice().reverse().map((f) => {
+      const o = flatData.offices.find((x) => String(x.port) === f.port) || {}, pend = power.pending[f.port], off = !!o.off;
+      const sub = pend ? (pend === 'on' ? 'turning on…' : 'turning off…') : off ? 'turned off · ⏻ to turn on'
+        : [f.port === here ? 'you are here' : '', o.working != null ? `${o.working} of ${o.people} working` : o.people != null ? `${o.people} people` : ''].filter(Boolean).join(' · ');
+      const btn = power.ask === f.port ? '<i class="pw ask" data-act="power">Turn off?</i>' : `<i class="pw${pend ? ' wait' : ''}" data-act="power" title="${off ? 'Turn on' : 'Turn off'}">⏻</i>`;
+      return `<button type="button" class="fl${off ? ' off' : ''}${f.port === here ? ' here' : ''}" data-port="${f.port}" style="--c:${hex(f.line)}"><b>${esc(f.name)}</b>${o.count && !off ? `<em>${o.count}</em>` : '<i class="go">›</i>'}${btn}<small class="w${o.working ? ' busy' : ''}">${esc(sub)}</small></button>`;
+    }).join('');
+    const others = flatData.buildings.map((b) => `<h3>${esc(b.name || 'Building')}${b.online ? '' : ' · offline'}</h3><div class="grid">${(b.floors || []).map((f) =>
+      `<button type="button" class="fl${b.online && f.door ? '' : ' off'}" ${b.online && f.door ? `data-door="${esc(f.door)}"` : ''} style="--c:#5b6ee1"><b>${esc(f.name || 'Floor')}</b><i class="go">›</i><small class="w${f.working ? ' busy' : ''}">${esc(!b.online ? 'offline' : !f.door ? 'no door yet' : f.working != null ? `${f.working} of ${f.people} working` : f.people != null ? `${f.people} people` : '')}</small></button>`).join('')}</div>`).join('');
+    flatEl.innerHTML = `<div class="note">3D is turned off in this browser, so the building shows as a list. Restart the browser to get the 3D view back. <button type="button" class="close" data-close>Close</button> <button type="button" class="close" data-newfloor>+ New floor</button></div><div class="grid">${rows}</div>${others}`;
+  }
+  async function flatPower(port) {
+    const i = FLOORS.findIndex((f) => f.port === port), o = flatData.offices.find((x) => String(x.port) === port); if (i < 0 || power.pending[port]) return;
+    const turnOn = !!(o && o.off);
+    if (!turnOn && power.ask !== port) { power.ask = port; clearTimeout(power.askTimer); power.askTimer = setTimeout(() => { power.ask = ''; flatPaint(); }, 4000); flatPaint(); return; }
+    power.ask = ''; clearTimeout(power.askTimer); power.pending[port] = turnOn ? 'on' : 'off'; power.at[port] = Date.now(); flatPaint();
+    try {
+      const r = await office().api('/api/floors/power', { port: Number(port), on: turnOn }); if (r && r.error) throw new Error(r.error);
+      say(`${esc(FLOORS[i].name)} is turning ${turnOn ? 'on: its people continue where they were' : 'off: everyone on it stops'}.`);
+      if (!turnOn && port === here) { const next = FLOORS.find((f) => f.port !== port && !(flatData.offices.find((x) => String(x.port) === f.port) || {}).off); if (next) setTimeout(() => { location.href = `${location.protocol}//${location.hostname}:${next.port}/`; }, 2500); }
+      setTimeout(() => { if (power.pending[port]) { delete power.pending[port]; flatPaint(); } }, 90_000);
+    } catch (err) { delete power.pending[port]; flatPaint(); say(esc(err.message || 'Could not do that.')); }
+  }
+
   function show(v) {
     if (v === on) return; on = v;
     clearInterval(timer); clearInterval(cityTimer);
     const w = office().world;
     if (v) {
-      if (!three) { try { build(); } catch { on = false; return; } }
+      if (flatEl || !three) { if (!flatEl) { try { build(); } catch (e) { console.warn('Floors without 3D:', e.message); } } if (!three) { flatShow(); return; } }
       pick = -1; hot = -1; yaw = yawTo = -0.62 - 0.5; yawTo = -0.62; for (const f of three.floors) { f.alpha = 0; f.lift = 0; }
       mode = 'home'; focus = -1; moving = false; ppick = null; el.dataset.mode = 'home';
       if (city) for (const tw of city.list) { tw.born = 0; tw.vis = 0; tw.linkA = 0; for (const f of tw.floors) { f.alpha = 0; f.lift = 0; } }
@@ -568,7 +669,7 @@ body.embed #floors { display: none !important; }`;
       pollCity(); cityTimer = setInterval(pollCity, 10000);
       if (w && w.setPaused) w.setPaused(true); // the room is hidden behind this: stop drawing it
     } else {
-      el.classList.remove('in');
+      el.classList.remove('in'); clearInterval(flatTimer);
       if (w && w.setPaused) w.setPaused(false);
       setTimeout(() => { if (!on) { el.classList.remove('on', 'going'); cancelAnimationFrame(raf); } }, 300);
     }
@@ -587,6 +688,7 @@ body.embed #floors { display: none !important; }`;
       ppick = { tw, i: fi, door, at: performance.now() }; el.classList.add('going'); return;
     }
     if (mode !== 'home') return setMode('home'); // this building, seen from the city
+    if (three.floors[i] && three.floors[i].off) { say(`${esc(FLOORS[i].name)} is turned off. Use ⏻ on its label to turn it on.`); return; }
     pick = i; pickAt = performance.now(); el.classList.add('going');
   }
   function arrive() {
@@ -620,12 +722,14 @@ body.embed #floors { display: none !important; }`;
     if (out) { if (mode !== 'city') setMode('city'); } else if (mode === 'city') setMode('home'); else if (mode === 'home') back();
   }
   el.addEventListener('pointerdown', (e) => {
+    if (flatEl) return; // the list (no 3D) is plain buttons and scrolls
     ptrs.set(e.pointerId, [e.clientX, e.clientY]);
     if (ptrs.size === 1) { down = [e.clientX, e.clientY, yawTo, tilt]; drag = false; downAct = e.target.closest ? e.target.closest('[data-act]') : null; const i = labelOf(e); hot = downIdx = downAct ? -1 : i >= 0 || i === GOD ? i : floorAt(e.clientX, e.clientY); }
     else if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch0 = Math.hypot(a[0] - b[0], a[1] - b[1]); drag = true; hot = -1; }
     try { el.setPointerCapture(e.pointerId); } catch { /* fine */ }
   });
   el.addEventListener('pointermove', (e) => {
+    if (flatEl) return;
     if (!ptrs.has(e.pointerId)) { if (!touch && pick < 0) { const i = labelOf(e); hot = e.target.closest && e.target.closest('.cbar button') ? -1 : i >= 0 || i === GOD ? i : floorAt(e.clientX, e.clientY); el.style.cursor = hot >= 0 || hot === GOD ? 'pointer' : 'grab'; } return; }
     ptrs.set(e.pointerId, [e.clientX, e.clientY]);
     if (ptrs.size === 2) { const [a, b] = [...ptrs.values()], dp = Math.hypot(a[0] - b[0], a[1] - b[1]) - pinch0; if (pick < 0 && (dp > 46 || (city && dp < -46))) { ptrs.clear(); zoomStep(dp < 0); } return; }
@@ -635,10 +739,10 @@ body.embed #floors { display: none !important; }`;
     if (drag) { yawTo = down[2] + dx * 0.009; tilt = Math.max(0.18, Math.min(0.95, down[3] + dy * 0.004)); }
   });
   const up = (e) => {
-    if (!ptrs.has(e.pointerId)) return;
+    if (flatEl || !ptrs.has(e.pointerId)) return;
     ptrs.delete(e.pointerId);
     if (e.type === 'pointerup' && !drag && down && ptrs.size === 0) {
-      if (downAct) { const a = downAct.dataset.act; if (!downAct.disabled && downAct.isConnected) { if (a === 'city') setMode('city'); else if (a === 'home') setMode('home'); else act(a); } }
+      if (downAct) { const a = downAct.dataset.act; if (!downAct.disabled && downAct.isConnected) { if (a === 'power') { const lb = downAct.closest('.fl'); if (lb) togglePower(lb.dataset.port); } else if (a === 'newfloor') newFloor(); else if (a === 'city') setMode('city'); else if (a === 'home') setMode('home'); else act(a); } }
       else choose(downIdx); // the floor (or label) the press started on
     }
     if (ptrs.size === 0) { down = null; drag = false; downAct = null; if (touch && pick < 0) hot = -1; }
@@ -646,12 +750,13 @@ body.embed #floors { display: none !important; }`;
   el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
   let wheel = 0;
   el.addEventListener('wheel', (e) => {
+    if (flatEl) return;
     e.preventDefault();
     if (!city) { wheel = e.deltaY < 0 ? wheel + 1 : 0; if (wheel >= 3 && pick < 0) { wheel = 0; back(); } return; }
     const dir = e.deltaY < 0 ? 1 : -1; wheel = Math.sign(wheel) === dir ? wheel + dir : dir; // three notches the same way make one step
     if (Math.abs(wheel) >= 3) { wheel = 0; zoomStep(dir < 0); }
   }, { passive: false });
-  addEventListener('keydown', (e) => { if (e.key === 'Escape' && on && pick < 0 && !ppick) { if (mode === 'peer') setMode('city'); else if (mode === 'city') setMode('home'); else back(); } });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && on && pick < 0 && !ppick && !(office().newFloor && office().newFloor.isOpen())) { if (flatEl) back(); else if (mode === 'peer') setMode('city'); else if (mode === 'city') setMode('home'); else back(); } });
   addEventListener('resize', () => { if (on) size(); });
 
   // The room says how far out the camera is; at the limit the building takes over.
@@ -665,6 +770,18 @@ body.embed #floors { display: none !important; }`;
   }, 180);
   // Asked for by hand (the Floors or Buildings button): whatever is open over the room closes first, or the rule above would shut this again at once.
   const clear = () => { const o = office(), root = document.documentElement; if (document.querySelector('#panel.open') && o.select) o.select(null); const x = document.querySelector('#inbox.show [data-close]'); if (x) x.click(); if (document.querySelector('#cards.show') && o.closeCard) o.closeCard(); root.classList.remove('reqs-open'); document.querySelectorAll('.psheet.on').forEach((s) => s.classList.remove('on')); };
+  // Sent here from a floor that is turned off (floor-off.mjs): open the building, say which floor is off.
+  const offHash = /^#floors(?:-off=(\d+))?$/.exec(location.hash);
+  if (offHash) {
+    const go = (n = 0) => {
+      const o = office(); if (!o.ready || !o.api) { if (n < 75) setTimeout(() => go(n + 1), 200); return; }
+      history.replaceState(null, '', location.pathname + location.search);
+      show(true);
+      const f = FLOORS.find((x) => x.port === offHash[1]);
+      if (f) setTimeout(() => say(`${esc(f.name)} is turned off. Join another floor, or turn it on with ⏻.`), 600);
+    };
+    go();
+  }
   window.office && (window.office.floors = { show: () => { if (!on) clear(); show(true); }, hide: back, refresh: pollCity, view: (m, id) => { if (m && city) { const b = city.list.findIndex((t) => t.b.id === id); setMode(m === 'peer' && b < 0 ? 'city' : m, b); } return mode; } }); // for tests, and for the Connections sheet
 }
 

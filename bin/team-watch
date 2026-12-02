@@ -13,7 +13,7 @@ unless it catches someone; then it sends ONE message to the floor's lead (or to 
                             it is loaded, else in the Herdr terminal "watchdog", else in the background. office-up and
                             office-restart call this.
 
-Every floor is watched: Dev, CRM, Web and Lab (~/.omniloy-team/floors.json when it exists), Claude and Codex
+Every floor is watched: every floor in the registry (office-floors, ~/.omniloy-team/floors.json), Claude and Codex
 people alike. Someone is caught when they have not been working for `idleAfter` seconds AND
   - they hold cards that are not marked waiting, or
   - a teammate's request addressed to them is still open.
@@ -45,7 +45,7 @@ def rj(p, d):
     try: return json.load(open(p))
     except Exception: return d
 def cfg(): return {**DEF, **rj(f"{T}/watch-config.json", {})}
-def floors(): return [(d, tj) for d, tj, _ in L.teams()]   # every floor of floors.json (Business is retired)
+def floors(): return [(d, tj) for d, tj, _ in L.teams()]   # every floor of floors.json
 def people(fl): return {n: {"name": p["name"].split(" ")[0], "lead": p["lead"], "team": p["team"]} for n, p in L.people().items()}
 def mins(s): return f"{int(s // 60)} min" if s >= 60 else f"{int(s)} s"
 def in_hours(c):

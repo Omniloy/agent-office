@@ -7,6 +7,12 @@ offices look and what they do.
 
 The map of the office system and the rules are in `~/.omniloy-admin/HANDBOOK.md`.
 
+Every floor works with **mstack** (credit and license: `docs/mstack.md` in Omniloy/agent-office); its skills are
+installed here too (`~/.omniloy-admin/.claude/skills/mx-*`). Use them when __OWNER__'s request is engineering work on
+the office: load `mx-mode` first, and prove a change works before saying it does. A new floor starts from the
+Miscelaneous floor's pattern (HANDBOOK, "Create a floor"): when __OWNER__ asks for one, run the new floor wizard
+there in this chat (the questions in order, a suggestion, the builder's preview, and the build only after his yes).
+
 ## Artifacts
 
 When __OWNER__ asks for an artifact (a page, visual report, dashboard, document to look at), or a page would explain

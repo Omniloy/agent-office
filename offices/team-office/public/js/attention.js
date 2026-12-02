@@ -11,7 +11,7 @@ function start() {
   const office = () => window.office || {};
   const PHONE = root.classList.contains('phone');
   const LABEL = { request: 'needs your answer', note: 'left you a message', draft: 'has a draft to check', stuck: 'is waiting for you' };
-  const PORTS = new Set((Array.isArray(window.__FLOORS__) ? window.__FLOORS__ : []).map((f) => String(f.port))); // the server's floors list
+  const PORTS = new Set([...(Array.isArray(window.__FLOORS__) ? window.__FLOORS__ : []).map(String), location.port]); // the floors this machine runs (the floor registry)
 
   const css = document.createElement('style');
   css.textContent = `

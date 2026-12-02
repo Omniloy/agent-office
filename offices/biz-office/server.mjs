@@ -11,7 +11,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createHub } from './hub.mjs';
+import { createHub, OFFICES, withFloors } from './hub.mjs';
 import { menuInstance, parseMenu, terminalId } from './menu.mjs';
 
 const HOME = os.homedir();
@@ -298,6 +298,13 @@ async function loadClients() {
 let state = { ts: 0, agents: [], feed: [], clients: { clients: [] }, hcOk: true };
 let stateJson = '';
 const clients = new Set();
+// A page that stops reading (a phone asleep, a stalled Tailscale link) keeps its connection open, and everything sent to it
+// waits in memory: hours of state updates grew the heap to 4 GB and the floor crashed. Past 4 MB queued it is cut off; the
+// page reconnects by itself (EventSource) when it wakes up and gets the current state.
+function send(res, msg) {
+  if (res.writableLength > 4_000_000 || res.destroyed) { clients.delete(res); res.destroy(); return; }
+  res.write(msg);
+}
 const lastStatus = new Map();
 const statusEvents = [];
 const youEvents = [];
@@ -395,7 +402,7 @@ async function refresh() {
       stateJson = json;
       state = { ts: now, ...next };
       const msg = `event: state\ndata: ${JSON.stringify(state)}\n\n`;
-      for (const res of clients) res.write(msg);
+      for (const res of clients) send(res, msg);
     }
   } catch (e) {
     console.error('refresh failed:', e.message);
@@ -446,7 +453,6 @@ function readBody(req) {
 // Pending requests for __OWNER__ (written by `team-ask`); the office shows them and can answer.
 const TEAM_ASK = bin('team-ask');
 const TEAM_DRAFT = bin('team-draft');
-const threadCache = new Map(); // draft id -> { at, d }
 // Drafts sent or deleted in Gmail itself drop off the list on their own.
 setInterval(() => { run(TEAM_DRAFT, ['sync'], { timeout: 60000 }).catch(() => {}); }, 60000).unref();
 const shortName = (n) => { const m = /^(\S+) (\d+) \(temp\)/.exec(String(n)); return m ? `${m[1]} ${m[2]}` : String(n).split(' ')[0]; }; // a temp keeps its number: "Nora 3"
@@ -499,7 +505,8 @@ async function answerMenu(body) {
     if (!live.ok || !menu || menu.question !== question || JSON.stringify(menu.options) !== JSON.stringify(options) || menu.id !== String(body.menuId || '') || live.terminalId !== String(body.terminalId || '')) return { code: 409, body: { error: 'The question changed; open Live screen.' } };
     const label = String(body.text || '').trim(), m = /^(?:([1-9])\.\s)/.exec(label), digit = m && m[1];
     if (!digit || !menu.options.includes(label)) return { code: 400, body: { error: 'That option is no longer on screen.' } };
-    const key = await run(HC, ['keys', name, digit], { timeout: 30000 });
+    const n = Number(digit), keys = menu.nav ? [...Array(Math.abs(n - menu.nav)).fill(n > menu.nav ? 'down' : 'up'), 'enter'] : [digit]; // no numbers: walk the cursor there and confirm
+    const key = await run(HC, ['keys', name, ...keys], { timeout: 30000 });
     if (!key.ok) return { code: 502, body: { error: clip(oneLine(key.stderr || key.stdout), 240) || 'Could not press that option.' } };
     await new Promise((resolve) => setTimeout(resolve, 1500));
     const after = await liveMenu(name);
@@ -541,7 +548,7 @@ function remoteOk(req, host) {
 }
 
 // What waits for __OWNER__ in every office, and the phone notifications (hub.mjs).
-const hub = createHub({ port: PORT, stuck: () => state.agents.filter((x) => x.status === 'blocked'), agents: () => state.agents });
+const hub = createHub({ port: PORT, teamDir: TEAM_DIR, stuck: () => state.agents.filter((x) => x.status === 'blocked'), agents: () => state.agents });
 
 const term = createTerm({ teamDir: TEAM_DIR, owner: '__OWNER__' }); // the room's terminal (term.mjs): the owner's page only
 
@@ -552,7 +559,7 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
   try {
     if (p === '/' || p === '/index.html') {
-      const html = (await fs.readFile(path.join(ROOT, 'public', 'index.html'), 'utf8')).replace('%%OFFICE_TOKEN%%', TOKEN);
+      const html = withFloors(await fs.readFile(path.join(ROOT, 'public', 'index.html'), 'utf8')).replace('%%OFFICE_TOKEN%%', TOKEN);
       res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-store' });
       return res.end(html);
     }
@@ -618,71 +625,7 @@ const server = http.createServer(async (req, res) => {
       scheduleRefresh();
       return json(res, r.ok ? 200 : 502, r.ok ? { ok: true, result: oneLine(r.stdout) } : { error: clip(oneLine(r.stderr || r.stdout), 240) });
     }
-    // Drafts: outgoing messages the team prepared for __OWNER__ (`team-draft`). Nothing is sent from here.
-    if (p === '/api/drafts') {
-      const r = await run(TEAM_DRAFT, ['json']);
-      let d = { drafts: [] }; try { d = JSON.parse(r.stdout); } catch { /* no drafts yet */ }
-      const people = {};
-      for (const f of [path.join(TEAM_DIR, 'team.json'), path.join(HOME, '.omniloy-team', 'team.json')]) {
-        try { for (const x of (await readJson(f)).personas || []) people[x.herdrName] = { name: x.name, color: x.color, role: x.role }; } catch { /* that team is not set up */ }
-      }
-      return json(res, 200, { drafts: d.drafts, signature: d.signature || null, people });
-    }
-    if (p === '/api/drafts/thread') { // the mail a draft answers: read live from Gmail for the owner, kept two minutes in memory, never on disk
-      const id = String(Number(url.searchParams.get('id')) || '');
-      if (!id) return json(res, 400, { error: 'id is required' });
-      const hit = threadCache.get(id);
-      if (hit && Date.now() - hit.at < 120000) return json(res, 200, hit.d);
-      const r = await run(TEAM_DRAFT, ['thread', id], { timeout: 60000 });
-      if (!r.ok) return json(res, 502, { error: clip(oneLine(r.stderr || r.stdout), 240) });
-      let d = { messages: [] }; try { d = JSON.parse(r.stdout); } catch { /* nothing readable */ }
-      threadCache.set(id, { at: Date.now(), d }); if (threadCache.size > 30) threadCache.delete(threadCache.keys().next().value);
-      return json(res, 200, d);
-    }
-    if (p === '/api/drafts/event') { // a calendar draft: what else is in the calendar at that time, read live, kept one minute in memory, never on disk
-      const id = String(Number(url.searchParams.get('id')) || '');
-      if (!id) return json(res, 400, { error: 'id is required' });
-      const key = 'ev' + id, hit = threadCache.get(key);
-      if (hit && Date.now() - hit.at < 60000 && !url.searchParams.has('fresh')) return json(res, 200, hit.d);
-      const r = await run(TEAM_DRAFT, ['event', id], { timeout: 60000 });
-      if (!r.ok) return json(res, 502, { error: clip(oneLine(r.stderr || r.stdout), 240) });
-      let d = { conflicts: [] }; try { d = JSON.parse(r.stdout); } catch { /* nothing readable */ }
-      threadCache.set(key, { at: Date.now(), d }); if (threadCache.size > 30) threadCache.delete(threadCache.keys().next().value);
-      return json(res, 200, d);
-    }
-    if (req.method === 'POST' && ['/api/drafts/edit', '/api/drafts/ask', '/api/drafts/status', '/api/drafts/send'].includes(p)) {
-      if (!String(req.headers['content-type'] || '').includes('application/json')) return json(res, 415, { error: 'json only' });
-      const body = await readBody(req);
-      const id = String(Number(body.id) || '');
-      if (!id) return json(res, 400, { error: 'id is required' });
-      let args;
-      if (p.endsWith('/edit') && body.event && typeof body.event === 'object') { // a calendar draft: the fields of the event
-        const e = {}; for (const k of ['title', 'start', 'end', 'location', 'description', 'response']) if (typeof body.event[k] === 'string') e[k] = body.event[k].slice(0, k === 'description' ? 8000 : 300);
-        if (typeof body.event.guests === 'string') e.guests = body.event.guests.slice(0, 4000);
-        if (typeof body.event.meet === 'boolean') e.meet = body.event.meet;
-        const tmp = path.join(os.tmpdir(), `biz-event-${id}-${Date.now()}.json`);
-        await fs.writeFile(tmp, JSON.stringify(e));
-        threadCache.delete('ev' + id);
-        args = ['edit', id, '--event-file', tmp];
-      } else if (p.endsWith('/edit')) {
-        const text = String(body.body || '').trim();
-        if (!text || text.length > 20000) return json(res, 400, { error: 'the message is empty or too long' });
-        const tmp = path.join(os.tmpdir(), `biz-draft-${id}-${Date.now()}.txt`);
-        await fs.writeFile(tmp, text);
-        args = ['edit', id, '--body-file', tmp, ...(typeof body.subject === 'string' ? ['--subject', body.subject.slice(0, 300)] : [])];
-      } else if (p.endsWith('/ask')) {
-        const text = String(body.text || '').trim();
-        if (!text || text.length > 2000) return json(res, 400, { error: 'the question is empty or too long' });
-        args = ['ask', id, text];
-      } else if (p.endsWith('/send')) {
-        args = ['send', id, '--by-owner']; // __OWNER__'s click in the popup; the Gmail draft goes out as it reads there
-      } else {
-        if (!['sent', 'discarded'].includes(body.status)) return json(res, 400, { error: 'status must be sent or discarded' });
-        args = [body.status === 'sent' ? 'sent' : 'discard', id, '--by-owner'];
-      }
-      const r = await run(TEAM_DRAFT, args, { timeout: 90000 });
-      return json(res, r.ok ? 200 : 502, r.ok ? { ok: true } : { error: clip(oneLine(r.stderr || r.stdout), 240) });
-    }
+    // Drafts (/api/drafts*) are served by hub.mjs → drafts-api.mjs, the same on every floor.
     return json(res, 404, { error: 'not found' });
   } catch (e) {
     return json(res, 500, { error: e.message });
@@ -691,7 +634,7 @@ const server = http.createServer(async (req, res) => {
 
 await refresh();
 setInterval(refresh, 2500).unref();
-setInterval(() => { for (const res of clients) res.write(': ping\n\n'); }, 20000).unref();
+setInterval(() => { for (const res of clients) send(res, ': ping\n\n'); }, 20000).unref();
 // A second copy must not touch anything (above all the token file the Herdr tab reads).
 server.on('error', (e) => {
   if (e.code === 'EADDRINUSE') { console.log(`Port ${PORT} is already serving the office; this copy is exiting.`); process.exit(0); }

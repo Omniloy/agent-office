@@ -12,9 +12,9 @@ function start() {
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const office = () => window.office || {};
   const click = (sel) => { const b = $(sel); if (b) b.click(); return !!b; };
-  // The other offices run on this same machine, one port each: the server's list (floors.json). A visitor from
-  // another building gets none (their own floors are not here).
-  const OFFICES = (Array.isArray(window.__FLOORS__) ? window.__FLOORS__ : []).map((f) => [String(f.name), Number(f.port)]);
+  // The other offices run on this same machine, one port each.
+  const OFFICES = (Array.isArray(window.__FLOOR_LIST__) ? window.__FLOOR_LIST__ : []).map((f) => [f.name, Number(f.port)]); // the floor registry (hub.mjs floorList)
+  if (!window.__GUEST__ && !OFFICES.some(([, p]) => String(p) === location.port)) OFFICES.push([document.title || 'This floor', Number(location.port)]);
   const ICON = {
     office: '<path d="M3 10.5 12 4l9 6.5V20H3z"/><path d="M9.5 20v-6h5v6"/>',
     team: '<circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5c.6-3.3 3-5 6-5s5.4 1.7 6 5"/><circle cx="17.2" cy="9.5" r="2.4"/><path d="M17 14.6c2.3.2 3.7 1.7 4.2 4.4"/>',

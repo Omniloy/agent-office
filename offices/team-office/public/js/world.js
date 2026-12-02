@@ -11,6 +11,8 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { CopyShader } from 'three/addons/shaders/CopyShader.js';
 import { themeById, DEFAULT_THEME } from './themes/index.js';
 import { rect, route, freeSpot as freeOf } from './paths.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { buildProps } from './props.js';
 
 const BACK_Z = -9, LEFT_X = -13, DESK_Z = -5.4, SEAT_Z = -6.55, AISLE_Z = -3.3, WALL_H = 7.2, ROW_D = 4.4;
 const STAND_Y = 0.53, SEAT_Y = 0.72;
@@ -203,6 +205,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
   // The room itself comes from the theme (themes/index.js has the contract; themes/oficina.js is the default look).
   const room = new THREE.Group();
   scene.add(room);
+  let floorProps = null, propSpots = []; // the floor's own props (setProps), and where they stand: [x, z, radius]
   const myTheme = {};
   // The coffee spot: idle people walk there, stand with a mug for a while and go back. theme.spots.coffee may move it:
   // { x, z, yaw }, or a function of the number of rows of desks (1, 2, 3...) that gives one (see setAgents).
@@ -226,6 +229,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     mat, box, cyl, rod: (a, b, r, m) => rod(a, b, r, m), surface, wrap, hex, smooth, hashOf, mix: C,
     glow: (color, n = 1) => new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(n), toneMapped: false }),
     dayFactor,
+    propSpots: () => propSpots, // the floor's own props (setProps): [x, z, radius] each, for decor that moves (the robot)
     desks: () => { try { return [...stations.values()].map((s) => ({ slug: s.slug, agent: s.agent, x: s.x, z: DESK_Z + s.z, row: s.row })); } catch { return []; } },
     frontZ: () => { try { return zA(lastAisle()); } catch { return AISLE_Z; } },
     // k.block(x0, z0, x1, z1) returns a handle: h.set(x0, z0, x1, z1) moves the area, h.set() takes it away
@@ -1334,9 +1338,15 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
   const wake = () => { busyUntil = performance.now() + 2500; };
   for (const ev of ['pointerdown', 'wheel', 'keydown', 'touchmove']) addEventListener(ev, wake, { passive: true, capture: true });
   addEventListener('pointermove', (e) => { if (e.buttons) wake(); }, { passive: true, capture: true });
+  // Window not in front (another app or window clicked): the room still moves, but at about 8 pictures a second.
+  // Tab hidden or minimised: no drawing at all until it comes back.
+  let focused = document.hasFocus(), held = false;
+  addEventListener('focus', () => { focused = true; }); addEventListener('blur', () => { focused = false; });
+  const loop = () => renderer.setAnimationLoop(held || document.hidden ? null : frame);
+  document.addEventListener('visibilitychange', () => { clock.getDelta(); loop(); });
   const frame = () => {
     const nowMs = performance.now();
-    if (nowMs - lastDraw < (nowMs < busyUntil ? 15 : 31)) return;
+    if (nowMs - lastDraw < (nowMs < busyUntil ? 15 : focused ? 31 : 120)) return;
     lastDraw = nowMs;
     if (++shadowTick % 3 === 0) renderer.shadowMap.needsUpdate = true; // shadows are half the drawing: they are worked out again 10 to 20 times a second, not every picture
     const dt = Math.min(0.05, clock.getDelta()), t = performance.now() / 1000;
@@ -1845,9 +1855,18 @@ html.phone .holo { font-size: 11px; max-width: 170px; padding: 4px 9px 5px; }
         seats: sts.map((s) => ({ seat: p(seatOf(s)), side: p(sideOf(s)) })),
         spots: [0, 1, 2, 3].flatMap((i) => [p(placeSpot({ idx: i }, 'board')), p(placeSpot({ idx: i }, 'white'))]) };
     },
+    // The floor's own props (props.js: built from the recipe in its team folder's look/props.json, at the places the
+    // room keeps free for them). null or no props: the room as it always was.
+    setProps(recipe) {
+      if (floorProps) { room.remove(floorProps); floorProps.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } }); floorProps = null; }
+      if (recipe && Array.isArray(recipe.props) && recipe.props.length) { floorProps = buildProps(THREE, { RoundedBoxGeometry, mergeGeometries }, recipe); room.add(floorProps); }
+      propSpots = floorProps ? floorProps.userData.placed.filter((p) => p.hint === 'floor' || p.hint === 'corner').map((p) => [p.at[0], p.at[2], Math.hypot(p.size[0], p.size[2]) / 2 + 0.4]) : [];
+      renderer.shadowMap.needsUpdate = true;
+      return floorProps ? floorProps.userData.placed : [];
+    },
     order: () => order,
     // Stops drawing entirely (used when the Herdr tab showing the office is not on screen).
-    setPaused(paused) { renderer.setAnimationLoop(paused ? null : frame); resumeSpeed(); },
+    setPaused(paused) { held = !!paused; loop(); resumeSpeed(); },
     setBottomInset(px) { px = Math.max(0, Math.round(px || 0)); if (px !== inset) { inset = px; resize(); } },
     view(pos, target) { flyTo(new THREE.Vector3(...pos), new THREE.Vector3(...target)); },
     zoom() { return camera.position.distanceTo(controls.target) / controls.maxDistance; }, // 1 = as far out as it goes (floors.js shows the building there)

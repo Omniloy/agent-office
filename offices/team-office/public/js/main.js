@@ -47,8 +47,9 @@ function rich(s) {
     .replace(/https?:\/\/[^\s<)\]]*[^\s<)\].,;:!?]/g, (url) => (refOf(url) ? link(url, refOf(url), ' class="key"') : link(url, short(url))));
   h = h.replace(/(^|[\s(¿¡])((?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|app|ai|es|eu|cloud)(?:\/[^\s<)\]]*[^\s<)\].,;:!?])?)(?=$|[\s),.;:!?])/gim, (_m, pre, dom) => pre + link(`https://${dom}`, dom)); // "portal.azure.com" written without https:// is a link too
   const keys = state && state.projects ? state.projects.map((p) => p.key).filter(Boolean) : [];
-  if (keys.length && state.jira && state.jira.site) {
-    h = h.replace(new RegExp(`\\b(?:${keys.join('|')})-\\d+\\b`, 'g'), (k) => link(`${state.jira.site}/browse/${k}`, k, ' class="key"'));
+  if (keys.length && state.jira) {
+    const local = state.projects.filter((p) => p.local).map((p) => p.key); // cards of the local board open here, not in Jira
+    h = h.replace(new RegExp(`\\b(?:${keys.join('|')})-\\d+\\b`, 'g'), (k) => (local.includes(k.split('-')[0]) || !state.jira.site ? hold(`<a class="key" href="#" data-card="${k}">${k}</a>`) : link(`${state.jira.site}/browse/${k}`, k, ' class="key"')));
   }
   h = h.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/`([^`\n]+)`/g, '<code>$1</code>');
   return h.replace(/\u0000(\d+)\u0000/g, (_m, i) => held[i]);
@@ -96,7 +97,18 @@ const theme = themeById(THEME_ID);
 // Role title in this theme; the shared files use it when it is there (chat.js, people.js). The Business floor
 // (port 4318, its own office app) is not themed: its people keep their real roles wherever this page lists them.
 window.officeRole = (r, team) => (team && String(team.port) === '4318' ? r : theme.title(r));
-const world = createWorld($('#scene'), $('#labels'), { onSelect: (slug) => select(slug), format: (t) => rich(t), onBoard: (id) => boardClick(id), theme });
+// When the browser cannot give the page a 3D context (Chrome turns WebGL off after its GPU process crashes a few times,
+// e.g. while another tab runs a heavy game), the office still works without the room: panels, board, chat, live state.
+function startWorld(make) {
+  try { return make(); } catch (e) {
+    console.error('3D view unavailable:', e);
+    const el = document.querySelector('#scene');
+    if (el) el.innerHTML = `<div style="position:absolute;inset:0;display:grid;place-items:center;padding:16px;text-align:center;color:#9aa4bd;font:15px/1.5 system-ui,sans-serif"><div><p style="color:#e8eaf2;font-size:18px;font-weight:600;margin:0 0 6px">The 3D room can't start in this browser</p><p style="margin:0">The browser has 3D graphics turned off right now (usually after its graphics process crashed).<br>Restart the browser (in Chrome: open <code>chrome://restart</code>) and reload. Everything else on this page still works.</p></div></div>`;
+    const stub = new Proxy(function () {}, { get: (_, k) => (k === 'then' || typeof k === 'symbol' ? undefined : stub), apply: () => undefined });
+    return stub;
+  }
+}
+const world = startWorld(() => createWorld($('#scene'), $('#labels'), { onSelect: (slug) => select(slug), format: (t) => rich(t), onBoard: (id) => boardClick(id), theme }));
 const EMBED = new URLSearchParams(location.search).has('embed'); // rendered for the Herdr tab: scene only
 if (EMBED) document.body.classList.add('embed');
 window.office = { world, ready: false, theme: THEME_ID, focus: (slug) => world.focus(slug || null, true), pause: (p) => world.setPaused(!!p) };
@@ -112,6 +124,9 @@ async function api(path, body) {
   if (!r.ok) throw new Error(data.error || `Request failed (${r.status})`);
   return data;
 }
+// The floor's own props (its team folder's look/props.json, made by the new-floor wizard or office-new-floor --set-props):
+// drawn into the room once, when the page starts. None: the room as it always was.
+function loadProps() { api('/api/look/props').then((d) => { if (d && d.props) world.setProps(d.props); }).catch(() => {}); }
 function staleToken() { try { if (Date.now() - Number(sessionStorage.getItem('office.reloaded') || 0) < 30000) return; sessionStorage.setItem('office.reloaded', String(Date.now())); } catch {} location.reload(); }
 const PHONE = document.documentElement.classList.contains('phone');
 
@@ -244,7 +259,7 @@ function overview(a) {
     : s === 'talking' ? 'Talking with a teammate' : 'Idle, waiting for something to do';
   const list = (items, empty) => (items && items.length ? `<ul class="plain">${items.map((i) => `<li>${md(i)}</li>`).join('')}</ul>` : `<div class="muted">${empty}</div>`);
   const tickets = a.tickets.length
-    ? a.tickets.map((t) => `<a class="ticket" href="${esc(t.url)}" target="_blank" rel="noopener"><b>${esc(t.key)}</b><i>${esc(t.status)}</i><span>${esc(t.summary)}</span></a>`).join('')
+    ? a.tickets.map((t) => `<a class="ticket" ${t.url ? `href="${esc(t.url)}" target="_blank" rel="noopener"` : `href="#" data-card="${esc(t.key)}"`}><b>${esc(t.key)}</b><i>${esc(t.status)}</i><span>${esc(t.summary)}</span></a>`).join('')
     : `<div class="muted">${state.jira.error ? `Jira could not be read: ${esc(state.jira.error)}` : `No open cards carry <code>${esc(a.label)}</code>.`}</div>`;
   return `
     <div class="sec"><h3>Right now</h3><div class="now" style="--s:${COLOR[s]}">${now}${a.online ? `<small>${LABEL[s]} for ${since(a.statusSince)} · turn ${a.turn}</small>` : ''}</div></div>
@@ -410,14 +425,14 @@ async function openCard(key) {
   const openReqs = d.requests.filter((x) => x.status === 'open');
   const PR_ICON = { approved: '✓', changes: '✗', failing: '✗', review: '…', draft: '○' };
   const EV = { take: (x) => `${personName(x.by)} took it`, pass: (x) => `${personName(x.by)} → ${personName(x.to)}: ${x.msg || ''}`, wait: (x) => `Waiting: ${x.on || ''}`, approval: (x) => `Waiting for your approval: ${x.on || ''}`, resume: () => 'Active again', done: (x) => `Closed${x.by ? ` by ${personName(x.by)}` : ''}` };
-  cardsEl.innerHTML = `<header><div class="hd"><b class="key">${esc(key)}</b><i class="pill">${esc(j.status || '')}</i><span class="sp"></span><a href="${esc(d.url)}" target="_blank" rel="noopener">Jira ↗</a><button type="button" class="x" title="Close (Esc)">✕</button></div>
+  cardsEl.innerHTML = `<header><div class="hd"><b class="key">${esc(key)}</b><i class="pill">${esc(j.status || '')}</i><span class="sp"></span>${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">Jira ↗</a>` : '<i class="pill">Local board</i>'}<button type="button" class="x" title="Close (Esc)">✕</button></div>
     <div class="title">${esc(j.title || (c && c.title) || '')}</div></header>
     <div class="body">
     <div class="tiles"><div><small>Who</small><b>${c ? esc(personName(c.owner)) : '—'}</b></div><div class="s-${state[0]}"><small>Now</small><b>${state[1]}</b></div><div><small>${c && c.waiting ? 'Waiting' : 'Held'}</small><b>${c ? agoOf(c.waiting ? c.waiting.since : c.since) : '—'}</b></div></div>
     ${line ? `<div class="line">${esc(line)}</div>` : ''}
     <div class="chips2">${openReqs.map((x) => `<span class="c warn" title="${esc(x.title)}">? #${x.id} → ${esc(personName(x.to))}</span>`).join('')}${d.prs.map((x) => `<a class="c ${['changes', 'failing'].includes(x.state) ? 'bad' : x.state === 'approved' ? 'ok' : ''}" href="${esc(x.url)}" target="_blank" rel="noopener" title="${esc(PR_TEXT[x.state] || x.state)}: ${esc(x.title)}">${PR_ICON[x.state] || ''} ${esc(x.repo)} #${x.number}</a>`).join('')}<span class="c" id="card-tok" title="Estimate from the turns that mention this card in the last 3 weeks (Claude teammates only). A turn about several cards is split between them. Cache reads not included.">tokens…</span></div>
     ${lastPass ? `<div class="pass"><small>${esc(personName(lastPass.by))} → ${esc(personName(lastPass.to))} · ${dayTime(lastPass.ts)}</small>${esc(lastPass.msg || '')}</div>` : ''}
-    ${j.error ? `<div class="dim">Jira: ${esc(j.error)}</div>` : ''}
+    ${j.error ? `<div class="dim">${d.local ? 'Local board' : 'Jira'}: ${esc(j.error)}</div>` : ''}
     ${d.log.length ? `<details><summary>History <small>${d.log.length}</small></summary>${[...d.log].reverse().slice(0, 20).map((x) => `<p><time>${dayTime(x.ts)}</time>${esc((EV[x.ev] || (() => x.ev))(x))}</p>`).join('')}</details>` : ''}
     ${j.comments && j.comments.length ? `<details><summary>Comments <small>${j.commentCount}</small></summary>${j.comments.map((x) => `<p><time>${dayTime(x.at)}</time>${esc(x.text)}</p>`).join('')}</details>` : ''}
     ${j.description ? `<details><summary>Description</summary><p>${esc(j.description)}</p></details>` : ''}
@@ -430,6 +445,7 @@ async function openCard(key) {
   } catch { const el = $('#card-tok'); if (el) el.textContent = 'tokens ?'; }
 }
 cardsEl.addEventListener('click', (e) => { if (e.target.closest('.x')) closeCard(); });
+document.addEventListener('click', (e) => { const el = e.target.closest('a[data-card]'); if (el) { e.preventDefault(); openCard(el.dataset.card); } }); // a card of the local board: open it on the wall board
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && cardOpen) closeCard(); });
 
 function select(slug) {
@@ -735,6 +751,7 @@ function onState(s) {
       else if (f.status === 'idle' && f.prev === 'working') { toast(`<i class="dot idle"></i><b>${esc(first(from))}</b> finished`); chime([660, 880]); }
     }
   }
+  if (!booted) loadProps();
   booted = true;
   window.office.ready = true;
   $('#banner').classList.toggle('show', !s.hcOk || !!s.teamError);
