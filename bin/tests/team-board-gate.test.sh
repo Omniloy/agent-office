@@ -56,13 +56,34 @@ if [ -f "$HOME/.omniloy-olivia/board/board.json" ] && [ -x "$OLD" ]; then
     $tb get "$K" | grep -v -- '^--- 20'; $tb search 'status = Done AND type = Task' 100 | cut -f1-3; $tb board dev | head -40; $tb transitions "$K"
     for c in $(python3 -c "import json;print(' '.join(k for k,v in json.load(open('$dir/board/board.json'))['cards'].items() if v['status']!='Done')[:400])"); do $tb move "$c" Done 2>&1 | head -1; done
   }
-  seq_run "$OLD" "$T/olb-old" > "$T/old.out" 2>&1; seq_run "$BIN/team-board" "$T/olb-new" > "$T/new.out" 2>&1
+  # the installed copy has the owner's name filled in (setup/install.py): compare against the repo copy rendered the
+  # same way, with the tokens of this computer's install.json (no install.json: the placeholders stay on both sides)
+  python3 - "$BIN/team-board" "$T/team-board-rendered" "$BIN/../setup/install.py" <<'PY'
+import importlib.machinery, importlib.util, json, os, sys
+src, dst, inst = sys.argv[1:4]; text = open(src, encoding="utf-8").read()
+try: cfg = json.load(open(os.path.expanduser("~/.omniloy-office/install.json")))
+except Exception: cfg = None
+if cfg and (cfg.get("owner") or {}).get("name"):
+    l = importlib.machinery.SourceFileLoader("office_install", inst); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m)
+    text = m.Run(cfg, True).render(text)
+open(dst, "w", encoding="utf-8").write(text); os.chmod(dst, 0o755)
+PY
+  seq_run "$OLD" "$T/olb-old" > "$T/old.out" 2>&1; seq_run "$T/team-board-rendered" "$T/olb-new" > "$T/new.out" 2>&1
   norm() { python3 -c "import json,sys;d=json.load(open(sys.argv[1]))
 for c in d['cards'].values():
   [c.pop(k,None) for k in ('updated','statusChanged','created')]
   [x.pop('at',None) for x in c['comments']]
 print(json.dumps(d,sort_keys=True))" "$1"; }
-  if diff -q "$T/old.out" "$T/new.out" >/dev/null && [ "$(norm "$T/olb-old/board/board.json")" = "$(norm "$T/olb-new/board/board.json")" ]; then ok "OlivIA copy, flag absent: same output and same board as the old team-board"
+  # same output, line by line; where the repo copy still has a placeholder (no install.json here to fill it in), any
+  # one name matches it
+  same_out() { python3 - "$T/old.out" "$T/new.out" <<'PY'
+import re, sys
+a, b = (open(f, encoding="utf-8", errors="replace").read().splitlines() for f in sys.argv[1:3])
+pat = lambda l: re.compile("".join("[^\\s\"]+" if x in ("__OWNER_ID__", "__OWNER__", "__LANGUAGE__") else re.escape(x) for x in re.split(r"(__OWNER_ID__|__OWNER__|__LANGUAGE__)", l)))
+sys.exit(0 if len(a) == len(b) and all(x == y or pat(y).fullmatch(x) for x, y in zip(a, b)) else 1)
+PY
+  }
+  if same_out && [ "$(norm "$T/olb-old/board/board.json")" = "$(norm "$T/olb-new/board/board.json")" ]; then ok "OlivIA copy, flag absent: same output and same board as the old team-board"
   else no "OlivIA copy, flag absent: differs"; diff "$T/old.out" "$T/new.out" | head -20; fi
 else echo "skip OlivIA comparison (no ~/.omniloy-olivia board or no old team-board at $OLD)"; fi
 # ---- two local boards on one machine (OlivIA and Miscelaneous): a cwd outside both works only with TEAM_DIR
