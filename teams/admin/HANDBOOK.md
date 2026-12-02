@@ -79,28 +79,48 @@ label in the building view does the same (`POST /api/floors/power`). `office-flo
 floor's lead: tell the lead, or use `ask-remove`; do not delete people yourself unless __OWNER__ says so explicitly.
 Start a new person with the team's launcher: `omniloy-<team> start <herdrName>`.
 
-**Create a floor.** Use `office-new-floor` (`office-new-floor --help`). It builds a floor from a spec, every piece from
-the Miscelaneous floor's pattern (`teams/misc/` in the repo, the reference for mstack), and it never overwrites.
-1. **Ask __OWNER__, in this order** (one question at a time on the phone): the floor's name and what it is for (purpose);
-   its vibe (how it should look and feel: kept for the 3D props later); the kind (engineering, business, research,
-   custom); the people (name, role, runtime: Claude Code or Codex); **mstack**: on by default, but ask, saying in
-   one line that mstack is our version of pstack by Lauren Tan, verification-first skills and an evidence gate,
-   credited with her sources in `docs/mstack.md`; **the cards**: his Jira (site and project; the site must be the one
-   this computer's Jira uses) or a local board (a prefix of 2 to 6 capitals); a colour; a port only if he wants one.
-   `office-new-floor --suggest "<purpose>"` gives a starting spec (kind, roles, placeholder names) to propose.
-2. **Show him the preview and wait for his yes**: `office-new-floor spec.json` (or `--json`) prints what it would
-   create and change and the steps left, and REFUSED lines when something clashes (an existing folder, person, slug,
-   port, board prefix or launcher, a person of the repo's floors, a runtime that is not installed). Nothing is built
-   from a preview, and nothing is built without his confirmation.
-3. **Build**: `office-new-floor spec.json --apply`. It writes `~/.omniloy-<id>/` (team.json with the board settings,
-   and a `verification` block with `kitOwner` when the floor writes code; PROTOCOL.md adapted to the purpose and the
-   people; memory; work folders), `~/.claude/agents/<slug>.md` for each person (from the Miscelaneous role file of the
-   same mstack role, or a short one for other roles), mstack's skills as the floor's project skills (the installer's
-   own logic) unless he said no, the floor's entry in the floor registry, and the launcher `omniloy-<id>`.
-4. **What it leaves to you, as commands it prints**: start the floor's server (`office-restart <port>`), restart the
+**Create a floor: the new floor wizard.** A floor is built by `office-new-floor` (`office-new-floor --help`) from a
+spec, every piece from the Miscelaneous floor's pattern (`teams/misc/` in the repo, the reference for mstack), and it
+never overwrites. The wizard that fills the spec exists in three places that ask the same questions and end in the same
+preview: the building view (**+ New floor**, also on the phone), you in this chat, and the installer
+(`python3 setup/install.py --new-floor`). Creating a floor and its people is __OWNER__'s call, as with the bot-maker:
+you propose, he confirms.
+
+**New floor wizard.** When __OWNER__ asks you for a new floor, run it in this chat:
+1. **Read the questions** from `setup/new-floor-questions.json` in the repo (or `office-new-floor --questions`, which
+   adds this computer's runtimes and Jira site). Ask them **in that order, one at a time on the phone**, using each
+   question's `ask` and `help`: `purpose` (what the floor is for); `name`; `vibe` (how it should look and feel, free
+   text, kept for the 3D props later); `kind` (engineering, business, research, custom: pre-chosen from the purpose,
+   say which and why); `people` (names, roles, runtime: Claude Code or Codex; he may edit, add or remove, 1 to 8);
+   `layout` (studio, pods, rows or ring, suggested from the team size); `mstack` (on by default: say in one or two
+   lines that mstack is our version of pstack by Lauren Tan (@poteto), verification-first skills and an evidence gate,
+   give him her sources as the question's `links` list them and the credit page `docs/mstack.md`, then ask yes or
+   no); `cards` (a local board with a prefix of 2 to 6 capitals, or his Jira: a project key on the same Jira site as
+   the Dev floor, the only one the builder supports for now); `color`.
+2. **Suggest, do not decide.** After the purpose (and the vibe, when he gave one), run
+   `office-new-floor --suggest-llm "<purpose>" --vibe "<vibe>"`: Claude Code's names, roles and a one-paragraph
+   `focus` (how the floor works), checked by the builder's validation, or the rule-based `--suggest` when that is not
+   available (`"_source"` says which, `"_why"` why). Offer it as the starting point of `name`, `kind`, `people`,
+   `layout` and `color`; replace placeholder names; slugs are `<firstname>-<id>`, herdrName the first name.
+3. **Show him the preview and wait for his yes**: write the spec to a file and run `office-new-floor spec.json --plan`
+   (or `--json`): what it would create and change, the steps left, and REFUSED lines when something clashes (an
+   existing folder, person, slug, port, board prefix or launcher, a person of the repo's floors, a runtime that is not
+   installed). Paste it to him as it is. If there are REFUSED lines, ask only what fixes them and preview again.
+   Nothing is built from a preview.
+4. **Build only after he says yes to that preview**, with that exact spec: `office-new-floor spec.json --apply`. It
+   writes `~/.omniloy-<id>/` (team.json with the board settings, layout and focus, and a `verification` block with
+   `kitOwner` when the floor writes code; PROTOCOL.md adapted to the purpose, the focus and the people; memory; work
+   folders), `~/.claude/agents/<slug>.md` for each person (from the Miscelaneous role file of the same mstack role, or
+   a short one for other roles), mstack's skills as the floor's project skills unless he said no, the floor's entry
+   in the floor registry (with purpose, vibe and layout), and the launcher `omniloy-<id>`.
+5. **What it leaves to you, as commands it prints**: start the floor's server (`office-restart <port>`), restart the
    other floors one at a time so they list it, open the phone door (`tailscale serve --bg --https=<port>
    http://127.0.0.1:<port>`, when `remote.json` exists), start the people (`omniloy-<id> start`: paid sessions, his go).
-   `--apply --start` runs those too; use it only when he said so. Then tell him the address.
+   `--apply --start` runs those too; use it only when he said so (the building view's Create does, because its
+   preview says so). Then tell him the address.
+The building view's wizard goes through the hub (`/api/floors/questions`, `suggest`, `plan`, `create`, `job`):
+`create` runs only with the confirm token that `plan` gave for the same spec. If he asks how it works, that is it.
+
 A floor that should come back on every computer installed from the repo also goes into the repo (`teams/<id>/` and
 an entry in `OPTIONAL` in `setup/install.py`), as Miscelaneous did. To list an existing floor by hand: one entry,
 `office-floors add '{"name": "<Name>", "port": <port>, "dir": ".omniloy-<id>", "app": "team-office", "kind":

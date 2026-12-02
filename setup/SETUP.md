@@ -249,6 +249,21 @@ user unit with `ExecStart=<node> %h/.omniloy-office/team-office/peer-link.mjs`, 
 (`office-floors ls`; the installer writes it, `office-floors --help` documents it). More floors are built with
 `office-new-floor` (`office-new-floor --help`): a spec in, a preview first, then `--apply`.
 
+## New floors: the wizard
+
+The user adds floors with the **new-floor wizard**, which asks the questions in `setup/new-floor-questions.json`
+(purpose, name, vibe, kind, people, layout, mstack, cards, colour), shows `office-new-floor`'s preview and builds only
+after the user confirms it. It is in three places: **+ New floor** in the building view (on the phone too: the floor
+list's top button), Zeus's chat (teams/admin/HANDBOOK.md, "New floor wizard"), and the terminal:
+
+    python3 setup/install.py --new-floor
+
+A first install ends by offering it (only in an interactive terminal). The suggested team comes from Claude Code
+headless (`office-new-floor --suggest-llm`: `claude -p` with a strict JSON answer, 45 seconds at most) when `claude`
+is installed and signed in, and from simple rules otherwise; either way it passes the builder's validation and the
+user edits it. Building it and starting its people (paid sessions) is the user's call: the building view's Create
+runs `--apply --start` once the preview is confirmed; the terminal asks about starting separately.
+
 ## mstack on every floor
 
 Every floor works with **mstack**, our version of Lauren Tan's (@poteto) pstack (credit and license: `docs/mstack.md`,
@@ -319,7 +334,8 @@ Run `python3 setup/install.py --check` one last time and give the user a short s
     office-restart all
 
 Team folders are never overwritten. If the installer says a `PROTOCOL.md.new` or `HANDBOOK.md.new` was left next
-to the user's file, show the user what changed and merge it only with their yes. Files it replaced in
+to the user's file, show the user what changed and merge it only with their yes (Zeus learns the new-floor wizard
+from the admin `HANDBOOK.md`, so that merge is what gives him it on an existing install). Files it replaced in
 `~/.local/bin`, `~/.claude/agents`, the skills and the Herdr panels have a `.bak-<date>` copy next to them when
 they differed. People who are running keep their old instructions until their next session.
 

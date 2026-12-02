@@ -20,7 +20,8 @@ Only name, port and dir are required (the format the office apps already read); 
   kind      engineering | business | research | custom
   color     the floor's accent; `look` ({floor, wall, line}) is derived from it unless given
   optional  listed only where its team folder has team.json
-  purpose, vibe   reserved for the floor wizard (what the floor is for, how it should look)
+  purpose, vibe, layout   written by the new-floor wizard (what the floor is for, how it should look, the room:
+                  studio | pods | rows | ring); kept for the 3D view
 Without the file, the built-in floors are used: Dev 4317, Business 4318, and Miscelaneous 4322 where its team.json
 exists. The office apps (hub.mjs) carry the same defaults; bin/tests/floor-registry.test.sh keeps the two in step.
 
@@ -39,7 +40,7 @@ DEFAULTS = [
 APPS = ("team-office", "biz-office")
 KINDS = ("engineering", "business", "research", "custom")
 # what an entry may carry in the file (anything else is kept as it is, so a newer tool's fields survive)
-STORED = ("id", "name", "port", "dir", "app", "appDir", "kind", "color", "look", "optional", "purpose", "vibe")
+STORED = ("id", "name", "port", "dir", "app", "appDir", "kind", "color", "look", "optional", "purpose", "vibe", "layout")
 HEX = re.compile(r"#[0-9a-fA-F]{6}")
 
 def home(): return os.path.expanduser("~")

@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """office-new-floor: build a new floor from a floor spec (what the "new floor" wizard asks), the Miscelaneous way.
 
+  office-new-floor --questions                     the wizard's questions (setup/new-floor-questions.json) and this
+                                                   computer's runtimes and Jira site, as JSON
   office-new-floor --suggest "<purpose>"           a spec skeleton for that purpose (kind, roles, placeholder names)
+  office-new-floor --suggest-llm "<purpose>"       the same, with names, roles and a protocol focus asked of Claude Code
+                                                   (claude -p, strict JSON, short timeout); falls back to --suggest when
+                                                   claude is missing, slow or its answer fails the spec validation
+     both take [--vibe "<vibe>"] [--kind KIND]; "_source" says which one answered (llm or rules)
   office-new-floor SPEC.json [--plan] [--json]     preview: everything it would create and change (the default)
   office-new-floor SPEC.json --apply [--start]     build it; --start also starts the server, the phone door and the people
   office-new-floor - ...                           read the spec from stdin
@@ -17,7 +23,11 @@ The spec (JSON):
    "lead": "alma" (optional: the person whose role reads as a lead, else the first),
    "mstack": true,                                          mstack is our version of pstack by Lauren Tan (docs/mstack.md)
    "cards": {"jira": {"site": "https://x.atlassian.net", "project": "LAB"}} | {"localBoard": {"prefix": "LAB"}},
-   "color": "#7c3aed", "port": 4323 (optional: the first free port from 4323 up)}
+   "color": "#7c3aed", "port": 4323 (optional: the first free port from 4323 up),
+   "layout": "studio" | "pods" | "rows" | "ring" (optional: from the team size; the room for the 3D view, stored only),
+   "focus": "one paragraph on how this floor works (optional; the LLM suggestion writes one; goes into PROTOCOL.md)"}
+The wizard that asks for all of this (building view, Zeus, setup/install.py --new-floor) reads its questions from
+setup/new-floor-questions.json, previews with this tool and applies only after the owner confirms that preview.
 
 What --apply builds, every piece from the Miscelaneous floor's pattern (teams/misc in the repo):
   ~/.omniloy-<id>/team.json, PROTOCOL.md (adapted to the purpose and the people), memory/<slug>.md, work folders;
@@ -43,6 +53,7 @@ PALETTE = ["#e11d48", "#2563eb", "#16a34a", "#f59e0b", "#8b5cf6", "#06b6d4", "#e
 # the Miscelaneous people whose role files and protocol lines a new floor starts from, by mstack role
 MISC = {"lead": ("ines-product", "Inés Carrasco", "ines"), "development": ("gonzalo-dev", "Gonzalo Peña", "gonzalo"),
         "verification": ("lorena-qa", "Lorena Quintana", "lorena"), "infrastructure": ("alvaro-infra", "Álvaro Méndez", "alvaro")}
+LLM_TIMEOUT = int(os.environ.get("OFFICE_SUGGEST_TIMEOUT") or 45)   # seconds for claude -p in --suggest-llm
 MSTACK_NOTE = ("mstack is our version of pstack by Lauren Tan (@poteto): verification-first skills, CLIs instead of checklists "
                "and an evidence gate on the board. Credit and her sources: docs/mstack.md in the repo "
                "(https://github.com/cursor/plugins/tree/main/pstack).")
@@ -83,11 +94,36 @@ def port_free(p):
         finally: s.close()
     return True
 
+# ------------------------------------------------------------------ the wizard's questions
+def questions(repo):
+    """The one definition of the wizard's questions (setup/new-floor-questions.json), or None when it is not found."""
+    try: return json.load(open(f"{repo}/setup/new-floor-questions.json", encoding="utf-8"))
+    except Exception: return None
+def layouts(repo):
+    q = questions(repo) or {}
+    lay = next((x for x in q.get("questions", []) if x.get("id") == "layout"), None)
+    return [o["value"] for o in (lay or {}).get("options", [])] or ["studio", "pods", "rows", "ring"]
+def layout_for(n):
+    """The room for a team of n: a small studio, pods, or two rows."""
+    return "studio" if n <= 3 else "pods" if n <= 6 else "rows"
+def wizard_info(repo):
+    """--questions: the questions plus what this computer offers (runtimes, the Jira site a Jira floor must use)."""
+    q = questions(repo)
+    if q is None: return None
+    cfg = install_cfg() or {}
+    try: site = (json.load(open(f"{HOME}/.omniloy-team/team.json")).get("jira") or {}).get("site") or ""
+    except Exception: site = ""
+    try:   # the credit as docs/mstack.md opens with it (the quoted block): the wizard shows it with the mstack question
+        credit = "\n".join(l[2:] if l.startswith("> ") else l[1:] for l in open(f"{repo}/docs/mstack.md", encoding="utf-8").read().split("\n\n", 1)[1].split("\n\n", 1)[0].splitlines())
+    except Exception: credit = ""
+    return {**q, "runtimes": cfg.get("runtimes") or ["claude", "codex"], "jiraSite": site, "installed": bool(cfg), "creditText": credit}
+
 # ------------------------------------------------------------------ suggest
-def suggest(purpose):
-    """A spec skeleton from simple rules (the wizard's LLM suggestion comes later, from Zeus). Names are placeholders."""
+def suggest(purpose, kind=None, vibe=""):
+    """A spec skeleton from simple rules. Names are placeholders (--suggest-llm asks Claude Code for real ones)."""
     p = purpose.lower()
-    if re.search(r"sales|client|customer|inbox|email|partner|proposal|tender|account|finance|legal|marketing|business", p): kind = "business"
+    if kind in KINDS: pass
+    elif re.search(r"sales|client|customer|inbox|email|partner|proposal|tender|account|finance|legal|marketing|business", p): kind = "business"
     elif re.search(r"research|experiment|benchmark|model|study|evaluat|science|lab\b", p): kind = "research"
     elif re.search(r"code|app|web|api|product|software|service|platform|repo|feature|bug|dev", p): kind = "engineering"
     else: kind = "custom"
@@ -102,11 +138,99 @@ def suggest(purpose):
     fid = ascii_word(words[0])[:12] if words else "newfloor"
     people = [{"name": f"Person {i + 1}", "role": r, "slug": f"person{i + 1}-{fid}", "herdrName": f"person{i + 1}", "runtime": "claude",
                **({"mstackRole": m} if m else {})} for i, (r, m) in enumerate(roles)]
-    return {"name": name, "id": fid, "purpose": purpose, "vibe": "", "kind": kind, "people": people, "lead": "person1",
-            "mstack": True, "cards": {"localBoard": {"prefix": (fid[:3] or "NEW").upper()}},
+    pre = (fid[:3] or "NEW").upper()
+    pre = pre if len(pre) >= 2 else (pre + "X")
+    return {"name": name, "id": fid, "purpose": purpose, "vibe": vibe or "", "kind": kind, "people": people, "lead": "person1",
+            "mstack": True, "cards": {"localBoard": {"prefix": pre}}, "layout": layout_for(len(people)), "focus": "",
             "color": {"engineering": "#2563eb", "research": "#7c3aed", "business": "#ea580c", "custom": "#0d9488"}[kind],
+            "_source": "rules",
             "_about": "A skeleton: replace the people's placeholder names, slugs and herdrNames, choose Jira "
                       '({"jira": {"site", "project"}}) or the local board, and confirm mstack. ' + MSTACK_NOTE}
+
+# The LLM suggestion: Claude Code headless (claude -p), one strict JSON answer, no tools, a short timeout. What comes
+# back is only names, roles and a paragraph; the rest of the spec is the rule-based skeleton's, and the result goes
+# through plan() like any spec. Anything wrong (no claude, a timeout, not JSON, a field out of shape, a name that
+# clashes) gives the rule-based suggestion instead, with the reason in "_why".
+LLM_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["name", "people", "protocolFocus"],
+              "properties": {"name": {"type": "string", "maxLength": 40},
+                             "people": {"type": "array", "minItems": 1, "maxItems": 8, "items": {
+                                 "type": "object", "additionalProperties": False, "required": ["name", "role"],
+                                 "properties": {"name": {"type": "string", "maxLength": 40}, "role": {"type": "string", "maxLength": 40}}}},
+                             "protocolFocus": {"type": "string", "maxLength": 1200}}}
+def claude_bin():
+    if os.environ.get("OFFICE_CLAUDE") is not None: return os.environ["OFFICE_CLAUDE"]   # tests: a fake, or "" for none
+    import shutil
+    for c in (shutil.which("claude"), f"{HOME}/.local/bin/claude", f"{HOME}/.claude/local/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"):
+        if c and os.access(c, os.X_OK): return c
+    return ""
+def llm_prompt(purpose, vibe, kind, roles, avoid):
+    return ("You suggest the team for a new floor of an office of AI agents. Each person is a persistent AI agent with a "
+            "human first and last name and a short role title. Answer with ONE JSON object and nothing else, matching this "
+            f"JSON schema: {json.dumps(LLM_SCHEMA)}\n"
+            "Rules: name is the floor's short name (1 to 3 words). people: one per role listed below, in that order, same "
+            "meaning (you may reword the title, at most 40 characters); the first one leads. Person names: plausible, varied, "
+            "first name plus last name, letters only, every first name different and none of these first names: "
+            f"{', '.join(sorted(avoid))}. protocolFocus: one paragraph (at most 900 characters) on how this floor should work "
+            "day to day: what it produces, what counts as done, what it must never do. No markdown, no names of real people "
+            "or companies.\n"
+            f"Purpose: {purpose}\nVibe: {vibe or '-'}\nKind: {kind}\nRoles: {'; '.join(roles)}\n")
+def parse_llm(out):
+    """The JSON object in claude's output: --output-format json wraps it (structured_output, or text in result)."""
+    try: d = json.loads(out)
+    except Exception: d = None
+    if isinstance(d, dict) and isinstance(d.get("structured_output"), dict): return d["structured_output"]
+    if isinstance(d, dict) and "people" in d: return d
+    text = d.get("result") if isinstance(d, dict) and isinstance(d.get("result"), str) else out
+    m = re.search(r"\{.*\}", text or "", re.S)
+    if not m: return None
+    try: return json.loads(m.group(0))
+    except Exception: return None
+def suggest_llm(purpose, repo, kind=None, vibe=""):
+    base = suggest(purpose, kind, vibe)
+    def fallback(why): return {**base, "_source": "rules", "_why": why}
+    exe = claude_bin()
+    if not exe: return fallback("Claude Code (claude) is not installed here")
+    avoid = {p.get("herdrName") for td, t, temps in team_files() for p in (t.get("personas") or []) + temps if isinstance(p, dict) and p.get("herdrName")}
+    try: avoid |= set(re.search(r"RESERVED = (\{[^}]*\})", open(f"{repo}/setup/install.py").read()).group(1).strip("{}").replace('"', "").replace(" ", "").split(","))
+    except Exception: pass
+    roles = [p["role"] for p in base["people"]]
+    import tempfile
+    cmd = [exe, "-p", llm_prompt(purpose, vibe, base["kind"], roles, avoid), "--output-format", "json", "--json-schema", json.dumps(LLM_SCHEMA),
+           "--tools", "", "--no-session-persistence", "--strict-mcp-config"]
+    try:
+        with tempfile.TemporaryDirectory(prefix="office-suggest-") as cwd:   # no project around it: nothing to read or load
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=LLM_TIMEOUT, cwd=cwd, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired: return fallback(f"Claude Code did not answer within {LLM_TIMEOUT} s")
+    except OSError as e: return fallback(f"Claude Code could not be started: {e}")
+    if r.returncode: return fallback(f"Claude Code failed (exit {r.returncode}): {(r.stderr or r.stdout).strip()[-200:]}")
+    d = parse_llm(r.stdout)
+    if not isinstance(d, dict): return fallback("Claude Code's answer was not a JSON object")
+    # the shape, field by field (the schema above, checked here too: the answer is data from outside)
+    nm, people, focus = d.get("name"), d.get("people"), d.get("protocolFocus", "")
+    word = re.compile(r"[^\W\d_](?:[^\W\d_]|[' .-]){1,39}")   # letters, with spaces, apostrophes, dots and dashes
+    if not isinstance(nm, str) or not 1 <= len(nm.strip()) <= 40: return fallback("the suggested floor name is missing or too long")
+    if not isinstance(people, list) or not 1 <= len(people) <= 8: return fallback("the suggested team is not 1 to 8 people")
+    if not isinstance(focus, str) or len(focus) > 1200: return fallback("the suggested protocol focus is not one paragraph")
+    out, fid = [], ascii_word(nm.strip().split(" ")[0])[:12]   # the floor's id follows the suggested name
+    if not re.fullmatch(r"[a-z][a-z0-9]{1,15}", fid) or fid in RESERVED_IDS: fid = base["id"]
+    for i, p in enumerate(people):
+        if not isinstance(p, dict): return fallback(f"person {i + 1} is not an object")
+        pn, role = str(p.get("name") or "").strip(), str(p.get("role") or "").strip()
+        if not word.fullmatch(pn) or len(pn.split()) < 2: return fallback(f"person {i + 1}: {pn!r} is not a first and last name")
+        if not 1 <= len(role) <= 40 or "\n" in role: return fallback(f"person {i + 1}: the role is missing or too long")
+        h = ascii_word(pn.split()[0])[:16]
+        old = base["people"][i] if i < len(base["people"]) else {}
+        out.append({"name": pn, "role": role, "slug": f"{h}-{fid}"[:41], "herdrName": h, "runtime": "claude",
+                    **({"mstackRole": old["mstackRole"]} if old.get("mstackRole") else {})})   # same order, same role
+    spec = {**base, "id": fid, "name": nm.strip(), "people": out, "lead": out[0]["herdrName"], "focus": " ".join(focus.split()),
+            "layout": layout_for(len(out)), "_source": "llm"}
+    spec.pop("_why", None)
+    # through the builder's own validation: an error the rule-based skeleton does not have is the answer's fault
+    clean = lambda s: {k: v for k, v in s.items() if not k.startswith("_")}
+    mine, theirs = set(plan(clean(spec), repo)["errors"]), set(plan(clean(base), repo)["errors"])
+    new = sorted(mine - theirs)
+    if new: return fallback("Claude Code's suggestion failed the spec validation: " + "; ".join(new[:3]))
+    return spec
 
 # ------------------------------------------------------------------ the plan
 def plan(spec, repo):
@@ -212,13 +336,19 @@ def plan(spec, repo):
     launcher = f"{BIN}/{REG.launcher(fid)}"
     if os.path.lexists(launcher): E.append(f"launcher {launcher.replace(HOME, '~')} exists already")
     if fid in {f["id"] for f in REG.load(True)} or rel in {f["dir"] for f in REG.load(True)}: E.append(f"id: {fid!r} is already a floor in the registry")
+    # the room (stored for the 3D view) and the paragraph on how the floor works (into PROTOCOL.md)
+    layout = spec.get("layout") or layout_for(max(1, len(people)))
+    if layout not in layouts(repo): E.append(f"layout: {layout!r} must be one of {', '.join(layouts(repo))}")
+    focus = spec.get("focus") or ""
+    if not isinstance(focus, str) or len(focus) > 1200: E.append("focus: one paragraph of at most 1200 characters"); focus = ""
+    focus = " ".join(focus.split())
     app = "biz-office" if kind == "business" else "team-office"
     entry = {"id": fid, "name": name, "port": port, "dir": rel, "app": app, "kind": kind, "color": color,
-             "purpose": str(spec.get("purpose") or ""), "vibe": str(spec.get("vibe") or "")}
+             "purpose": str(spec.get("purpose") or ""), "vibe": str(spec.get("vibe") or ""), "layout": layout}
     code = kind == "engineering" or bool(spec.get("writesCode"))
     if code and "verification" not in byrole: W.append("no one plays Verification: the lead owns the verification kits (kitOwner)")
     if not mstack and code: W.append("mstack is off on a floor that writes code: the evidence gate still runs, the mx- skills are not installed")
-    floor = {**entry, "teamDir": d, "lead": lead, "mstack": mstack, "cards": board, "writesCode": code, "launcher": REG.launcher(fid)}
+    floor = {**entry, "focus": focus, "teamDir": d, "lead": lead, "mstack": mstack, "cards": board, "writesCode": code, "launcher": REG.launcher(fid)}
     create = [f"~/{rel}/team.json", f"~/{rel}/PROTOCOL.md", f"~/{rel}/memory/ (one file per person)",
               f"~/{rel}/handovers/, reports/" + (", evidence/, verify/registry.json, work/lanes/, garden/ledger.tsv, proposals/" if code else "")]
     if mstack: create.append(f"~/{rel}/.claude/skills/mx-* (the {len(glob.glob(f'{repo}/mstack/skills/mx-*/SKILL.md')) if repo else 44} mstack skills) and .claude/agents/ (mx-worker, mx-comment-sicko)")
@@ -253,7 +383,8 @@ def show(pl):
     if pl.get("floor"):
         f = pl["floor"]
         L += [f"New floor: {f['name']} (id {f['id']}, port {f['port']}, {f['kind']}, app {f['app']}, colour {f['color']})",
-              f"  purpose: {f['purpose'] or '-'}", f"  vibe:    {f['vibe'] or '-'}",
+              f"  purpose: {f['purpose'] or '-'}", f"  vibe:    {f['vibe'] or '-'}", f"  layout:  {f['layout']}",
+              *([f"  focus:   {f['focus']}"] if f.get("focus") else []),
               f"  mstack:  {'on' if f['mstack'] else 'off'}  ({MSTACK_NOTE})",
               "  cards:   " + (f"Jira {f['cards']['jira']['site']}, project {f['cards']['jira']['project']}" if f["cards"] and "jira" in f["cards"]
                                 else f"local board, prefix {f['cards']['localBoard']['prefix']}" if f["cards"] else "-") + ("; evidence gate on" if f["cards"] else ""),
@@ -303,6 +434,7 @@ def protocol(pl, repo):
            f"{['One persistent agent runs', 'Two persistent agents run', 'Three persistent agents run', 'Four persistent agents run'][n - 1] if n <= 4 else f'{n} persistent agents run'} "
            f"as sessions in Herdr. Each one plays a person with a role. **What this floor is for:** {f['purpose'] or 'set by __OWNER__'}. "
            "Cross-floor matters go to __OWNER__ as a request.\n",
+           *([f"**How this floor works:** {f['focus']}\n"] if f.get("focus") else []),
            "| Persona | Role | Herdr name |\n|---|---|---|\n" + "\n".join(f"| {p['name']} | {p['role']}{' (lead)' if p is lead else ''} | `{p['herdrName']}` |" for p in people)]
     out.append("\nAll of you act through __OWNER__'s accounts, and **on the board you are __OWNER__**. Nothing on a card may show that an\n"
                "agent or a named teammate exists: no agent labels, no signatures, no teammate's name, no \"agent\", \"temp\" or \"AI\".\n\n"
@@ -407,7 +539,8 @@ def team_json(pl, repo, cfg):
     f, people = pl["floor"], pl["people"]
     misc = json.load(open(f"{repo}/teams/misc/team.json")); dev = json.load(open(f"{repo}/teams/dev/team.json"))
     board = f["cards"]; key = board["localBoard"]["prefix"] if "localBoard" in board else board["jira"]["project"]
-    t = {"name": f"{f['name']} Team", "kind": f["kind"], "purpose": f["purpose"], "vibe": f["vibe"], "mstack": f["mstack"],
+    t = {"name": f"{f['name']} Team", "kind": f["kind"], "purpose": f["purpose"], "vibe": f["vibe"], "layout": f["layout"],
+         **({"focus": f["focus"]} if f.get("focus") else {}), "mstack": f["mstack"],
          "lead": f["lead"], "space": f"{f['name']} Team", "tabPrefix": f"{f['id']}-"}
     if "localBoard" in board: t["localBoard"] = {"prefix": key, "name": f"{f['name']} local board", "evidenceGate": True}
     else: t["jira"] = {"keychainService": "herdr-jira", "site": board["jira"]["site"], "email": board["jira"].get("email", "")}
@@ -442,7 +575,7 @@ def apply(pl, repo, start):
         open(f"{HOME}/.claude/agents/{p['slug']}.md", "w", encoding="utf-8").write(R(role_file(p, pl, repo))); print(f"ok: ~/.claude/agents/{p['slug']}.md")
     if f["mstack"]: r.mstack(f["id"], d)
     else: r.work_dirs(d); print(f"ok: {d}: work folders (mstack off)")
-    entry = {k: f[k] for k in ("id", "name", "port", "dir", "app", "kind", "color", "purpose", "vibe")}
+    entry = {k: f[k] for k in ("id", "name", "port", "dir", "app", "kind", "color", "purpose", "vibe", "layout")}
     errs = REG.add(entry)
     if errs: print("FAILED to add the floor to the registry: " + "; ".join(errs) + f" (the folder {d} was built; add it with office-floors add)"); return 1
     print(f"ok: {REG.path()}: {f['name']} on {f['port']}")
@@ -465,11 +598,19 @@ def apply(pl, repo, start):
 
 def main(a):
     if not a or "-h" in a or "--help" in a: print(__doc__); return 0 if a else 2
-    if "--suggest" in a:
-        i = a.index("--suggest")
-        if i + 1 >= len(a): print("--suggest needs the purpose in quotes", file=sys.stderr); return 2
-        print(json.dumps(suggest(a[i + 1]), indent=2, ensure_ascii=False)); return 0
-    vals = {a[i + 1] for i, x in enumerate(a[:-1]) if x == "--repo"}
+    opt = lambda k: a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else None
+    if "--questions" in a:
+        q = wizard_info(repo_dir(a))
+        if q is None: print("setup/new-floor-questions.json was not found (give --repo DIR)", file=sys.stderr); return 1
+        print(json.dumps(q, indent=2, ensure_ascii=False)); return 0
+    for flag in ("--suggest", "--suggest-llm"):
+        if flag in a:
+            purpose = opt(flag)
+            if not purpose or not purpose.strip(): print(f"{flag} needs the purpose in quotes", file=sys.stderr); return 2
+            kind, vibe = opt("--kind"), opt("--vibe") or ""
+            s = suggest_llm(purpose, repo_dir(a), kind, vibe) if flag == "--suggest-llm" else suggest(purpose, kind, vibe)
+            print(json.dumps(s, indent=2, ensure_ascii=False)); return 0
+    vals = {a[i + 1] for i, x in enumerate(a[:-1]) if x in ("--repo", "--kind", "--vibe")}
     src = next((x for x in a if (not x.startswith("--") or x == "-") and x not in vals), None)
     if not src: print("give a spec file (or - for stdin); see --help", file=sys.stderr); return 2
     try: spec = json.load(sys.stdin) if src == "-" else json.load(open(src))
@@ -479,7 +620,7 @@ def main(a):
     if "--apply" in a:
         if not pl["ok"]: print(show(pl)); return 1
         return apply(pl, repo, "--start" in a)
-    if "--json" in a: print(json.dumps({k: v for k, v in pl.items() if k != "repo"}, indent=2, ensure_ascii=False))
+    if "--json" in a: print(json.dumps({**{k: v for k, v in pl.items() if k != "repo"}, "preview": show(pl)}, indent=2, ensure_ascii=False))
     else: print(show(pl))
     return 0 if pl["ok"] else 1
 

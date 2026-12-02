@@ -4,6 +4,8 @@
   python3 setup/install.py --config office.config.json            install / update
   python3 setup/install.py --config office.config.json --dry-run  say what would happen, change nothing
   python3 setup/install.py --check                                only check what is installed and working
+  python3 setup/install.py --new-floor                            the new-floor wizard in the terminal: the questions,
+                                                                  the builder's preview, built only on your yes
 
 It copies the apps, tools, Herdr panels, skills and role instructions to their places, filling in the owner's
 name, and mstack (mstack/) into every floor's folder as that floor's own project skills. It never overwrites a team folder that already exists (people, protocols, memory, requests): those are yours.
@@ -356,12 +358,147 @@ def check():
     except Exception: pass
     return 1 if bad else 0
 
+# ---------------------------------------------------------------- the new-floor wizard, in the terminal
+# The same questions as the building view and Zeus (setup/new-floor-questions.json), the same suggestions (the
+# builder's rules, and Claude Code's when it answers), the same preview (office-new-floor's plan), and the build only
+# after the owner types yes. Starting it (server, phone door, people: paid sessions) is a second, separate yes.
+def builder():
+    import importlib.machinery, importlib.util
+    l = importlib.machinery.SourceFileLoader("office_new_floor", f"{REPO}/bin/office-new-floor")
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
+
+def new_floor():
+    B = builder(); info = B.wizard_info(REPO)
+    if info is None: print("setup/new-floor-questions.json is missing from the repo"); return 1
+    if not info["installed"]: print("The office is not installed on this computer yet: run setup/install.py --config ... first."); return 1
+    Q = {q["id"]: q for q in info["questions"]}
+    def ask(prompt, default=""):
+        a = input(f"{prompt}{f' [{default}]' if default else ''}: ").strip()
+        return a or default
+    def yes(prompt, default):
+        a = input(f"{prompt} [{'Y/n' if default else 'y/N'}]: ").strip().lower()
+        return default if not a else a in ("y", "yes", "s", "si", "sí")
+    def choose(q, default):
+        for i, o in enumerate(q["options"], 1): print(f"  {i}. {o['label']}: {o.get('help', '')}" + ("   (suggested)" if o["value"] == default else ""))
+        while True:
+            a = ask("Number", str(next(i for i, o in enumerate(q["options"], 1) if o["value"] == default)))
+            if a.isdigit() and 1 <= int(a) <= len(q["options"]): return q["options"][int(a) - 1]["value"]
+            print("  one of the numbers above")
+    def head(q): print(f"\n{q['ask']}\n  {q['help']}")
+    S = {"mstack": True}; sug = {}
+    def suggest(kind=None):
+        nonlocal sug
+        sug = B.suggest(S["purpose"], kind, S.get("vibe", ""))
+        if yes_llm[0]:
+            print("  Asking Claude Code for names, roles and how the floor works (a few seconds)...")
+            s = B.suggest_llm(S["purpose"], REPO, kind, S.get("vibe", ""))
+            if s["_source"] == "llm": sug = s; print("  Claude Code suggested the team below.")
+            else: print(f"  Claude Code's suggestion was not used ({s.get('_why')}): the rule-based one instead."); yes_llm[0] = False
+        S.update(kind=sug["kind"], layout=sug["layout"], color=sug["color"], focus=sug.get("focus", ""))
+        S["people"] = [{"name": "" if re.fullmatch(r"Person \d+", p["name"]) else p["name"], "role": p["role"], "runtime": p["runtime"] if p["runtime"] in info["runtimes"] else info["runtimes"][0],
+                        "mstackRole": p.get("mstackRole", ""), "suggested": p["role"]} for p in sug["people"]]
+    yes_llm = [bool(B.claude_bin())]
+    def people_step(q):
+        head(q)
+        while True:
+            print("The team:")
+            for i, p in enumerate(S["people"], 1): print(f"  {i}. {p['name'] or '(no name yet)'}: {p['role']} ({p['runtime']})")
+            if S.get("focus"): print(f"How it works: {S['focus']}")
+            a = input("Enter to keep it, or: e<N> edit, a add, r<N> remove: ").strip().lower()
+            if not a:
+                bad = [p for p in S["people"] if len(p["name"].split()) < 2 or not p["role"]]
+                if not bad: return
+                print("  every person needs a first name and surname, and a role (e<N> to edit)"); continue
+            if a == "a" and len(S["people"]) < q.get("max", 8): S["people"].append({"name": "", "role": "", "runtime": info["runtimes"][0], "mstackRole": "", "suggested": ""}); a = f"e{len(S['people'])}"
+            m = re.fullmatch(r"([er])(\d+)", a)
+            if not m or not 1 <= int(m.group(2)) <= len(S["people"]): print("  e.g. e2 to edit the second person"); continue
+            i = int(m.group(2)) - 1
+            if m.group(1) == "r":
+                if len(S["people"]) > 1: S["people"].pop(i)
+                continue
+            p = S["people"][i]; p["name"] = ask("  Name (first name and surname)", p["name"]); p["role"] = ask("  Role", p["role"])
+            rt = ask(f"  Runtime ({', '.join(info['runtimes'])})", p["runtime"]); p["runtime"] = rt if rt in info["runtimes"] else p["runtime"]
+    def step(qid):
+        q = Q[qid]
+        if qid == "purpose":
+            head(q); was = S.get("purpose")
+            S["purpose"] = ""
+            while not S["purpose"]: S["purpose"] = " ".join(ask(">", was or "").split())
+            if S["purpose"] == was: return
+            if yes_llm[0]: yes_llm[0] = yes("Ask Claude Code to suggest names and roles", True)
+            suggest()
+        elif qid == "name": head(q); S["name"] = ask(">", S.get("name") or sug["name"])[:40]
+        elif qid == "vibe": head(q); S["vibe"] = ask(">", S.get("vibe", ""))
+        elif qid == "kind":
+            head(q); k = choose(q, S["kind"])
+            if k != S["kind"]: suggest(k)
+        elif qid == "people": people_step(q)
+        elif qid == "layout":
+            head(q); print(f"  (the team has {len(S['people'])})"); S["layout"] = choose(q, B.layout_for(len(S["people"])) if S.get("layout") == sug.get("layout") else S["layout"])
+        elif qid == "mstack":
+            head(q)
+            for l in q.get("links", []): print(f"  - {l['label']}: {l['url']}")
+            print(f"  Our credit page: {q.get('credit')} in the repo ({REPO}/{q.get('credit')})")
+            S["mstack"] = yes("Run it with mstack", S.get("mstack", True))
+        elif qid == "cards":
+            head(q); jira = False
+            if info["jiraSite"]: jira = choose(q, "jira" if "jira" in S.get("cards", {}) else "localBoard") == "jira"
+            else: print("  (Jira is not set up on this computer: a local board)")
+            if jira:
+                while True:
+                    k = ask(f"  Jira project key on {info['jiraSite']}", (S.get("cards", {}).get("jira") or {}).get("project", "")).upper()
+                    if re.fullmatch(r"[A-Z][A-Z0-9]{1,9}", k): S["cards"] = {"jira": {"site": info["jiraSite"], "project": k}}; break
+                    print("  capitals and digits, like LAB")
+            else:
+                while True:
+                    k = ask("  Board prefix (2 to 6 capitals)", (S.get("cards", {}).get("localBoard") or {}).get("prefix") or sug["cards"]["localBoard"]["prefix"]).upper()
+                    if re.fullmatch(r"[A-Z][A-Z0-9]{1,5}", k): S["cards"] = {"localBoard": {"prefix": k}}; break
+                    print("  2 to 6 capitals and digits, like LAB")
+        elif qid == "color":
+            head(q); print("  " + "  ".join(f"{i}. {c}" for i, c in enumerate(q["options"], 1)))
+            while True:
+                a = ask("  Number or #rrggbb", S["color"])
+                c = q["options"][int(a) - 1] if a.isdigit() and 1 <= int(a) <= len(q["options"]) else a.lower()
+                if re.fullmatch(r"#[0-9a-f]{6}", c): S["color"] = c; break
+                print("  a number above or a colour like #7c3aed")
+    def spec():
+        fid = sug["id"] if S["name"] == sug["name"] else B.ascii_word(S["name"].split(" ")[0])[:16]
+        out = {k: S[k] for k in ("name", "purpose", "vibe", "kind", "layout", "mstack", "cards", "color") if k in S}
+        out["id"] = fid
+        if S.get("focus"): out["focus"] = S["focus"]
+        out["people"] = []
+        for p in S["people"]:
+            h = B.ascii_word(p["name"].split(" ")[0])[:16]
+            out["people"].append({"name": p["name"], "role": p["role"], "runtime": p["runtime"], "herdrName": h, "slug": f"{h}-{fid}"[:41],
+                                  **({"mstackRole": p["mstackRole"]} if p["mstackRole"] and p["role"] == p["suggested"] else {})})
+        return out
+    print("New floor: a few questions, then the builder's preview. Nothing is built until you type yes.")
+    try:
+        for q in info["questions"]: step(q["id"])
+        while True:
+            sp = spec(); pl = B.plan(sp, REPO)
+            print("\n" + B.show(pl).replace("Ready: run again with --apply to build it.", "Ready to build."))
+            if pl["ok"] and input("\nType yes to build this floor (anything else to change or stop): ").strip().lower() == "yes": break
+            a = input(f"Change which answer? ({', '.join(Q)}; Enter to stop, nothing is built): ").strip().lower()
+            if a not in Q: print("Stopped. Nothing was built."); return 1
+            step(a)
+    except (EOFError, KeyboardInterrupt):
+        print("\nStopped. Nothing was built."); return 1
+    start = yes(f"Also start it now (its server, the phone door and {len(sp['people'])} people: paid agent sessions)", False)
+    d = f"{HOME}/.omniloy-team/new-floor"; os.makedirs(d, exist_ok=True)
+    f = f"{d}/spec-{sp['id']}-{STAMP}.json"; json.dump(sp, open(f, "w"), indent=2, ensure_ascii=False)
+    r = subprocess.run([sys.executable, f"{REPO}/bin/office-new-floor", f, "--apply"] + (["--start"] if start else []))
+    print(f"(the spec is kept in {f})")
+    return r.returncode
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config"); ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--check", action="store_true")
     ap.add_argument("--no-services", action="store_true", help="do not install the background services (for tests)")
+    ap.add_argument("--new-floor", action="store_true", help="the new-floor wizard in the terminal (questions, preview, build on yes)")
     a = ap.parse_args()
     if a.check: sys.exit(check())
+    if a.new_floor: sys.exit(new_floor())
     if not a.config: ap.error("--config is required (see setup/office.config.example.json)")
     cfg = json.load(open(a.config))
     o = cfg.get("owner") or {}
@@ -369,11 +506,16 @@ def main():
     if o["id"] in RESERVED: sys.exit(f'config: owner id "{o["id"]}" is the name of someone on the team; pick another (for example add a surname initial)')
     bad = [r for r in cfg.get("runtimes") or [] if r not in ("claude", "codex")]
     if bad or not cfg.get("runtimes"): sys.exit('config: runtimes must list what is installed: ["claude"], ["codex"] or ["claude", "codex"]')
+    first = not os.path.exists(f"{APPS}/install.json")   # a first install ends with the offer of a new floor
     r = Run(cfg, a.dry_run)
     r.apps(); r.tools(); r.teams(); r.floors_file(); r.people(); r.skills(); r.herdr(); r.names()
     if not a.no_services: r.services()
     r.record()
     for w in r.warn: print("NOTE: " + w)
     print("\nNext: python3 setup/install.py --check   (then continue with setup/SETUP.md)")
+    if first and not a.dry_run and sys.stdin.isatty():
+        try: go = input("\nAdd a floor of your own now (the new-floor wizard; later: python3 setup/install.py --new-floor)? [y/N]: ").strip().lower() in ("y", "yes")
+        except EOFError: go = False
+        if go: new_floor()
 
 if __name__ == "__main__": main()

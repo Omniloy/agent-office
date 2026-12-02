@@ -348,7 +348,7 @@ body.embed #floors { display: none !important; }`;
       : mode === 'city' ? (touch ? 'Tap a building · drag to turn' : 'Click a building · drag to turn · Esc for your building')
       : (touch ? 'Tap a floor to go there · drag to turn' : 'Click a floor to go there · drag to turn · Esc for the city');
     let html = '';
-    if (city && mode === 'home') html = `<button type="button" data-act="city">City · ${n} more building${n === 1 ? '' : 's'}</button>`;
+    if (mode === 'home') html = (city ? `<button type="button" data-act="city">City · ${n} more building${n === 1 ? '' : 's'}</button>` : '') + NEWFLOOR;
     else if (city && mode === 'city') html = '<button type="button" data-act="home">My building</button>';
     else if (tw) {
       const s = tw.b.status || 'none', dis = acting ? ' disabled' : '';
@@ -408,6 +408,10 @@ body.embed #floors { display: none !important; }`;
     acting = false; paintCity(); pollCity();
   }
   const say = (html) => { if (office().toast) office().toast(html); };
+  // A new floor: the wizard (newfloor.js) asks the questions, shows the builder's preview, builds only on the owner's yes.
+  const NEWFLOOR = window.__GUEST__ ? '' : '<button type="button" data-act="newfloor" title="Add a floor to this building: a few questions, a preview, then you confirm">+ New floor</button>';
+  const newFloor = () => { const w = office().newFloor; if (w) w.open(); else say('The new-floor wizard is not available on this page.'); };
+  cbar.addEventListener('click', (e) => { if (e.detail === 0 && e.target.closest('[data-act=newfloor]')) newFloor(); }); // the keyboard (pointer presses are handled below)
   // Turning a floor off or on (the ⏻ on its label). Off asks once more on the same button; the floor this page is on
   // can be turned off too: the page then moves to a floor that is still running.
   const power = { ask: '', askTimer: 0, pending: {}, at: {} };
@@ -602,6 +606,7 @@ body.embed #floors { display: none !important; }`;
       flatEl = document.createElement('div'); flatEl.className = 'flat'; el.append(flatEl); el.classList.add('flatmode');
       flatEl.addEventListener('click', (e) => {
         if (e.target.closest('[data-close]')) return back();
+        if (e.target.closest('[data-newfloor]')) return newFloor();
         const pw = e.target.closest('[data-act=power]'); if (pw) { e.stopPropagation(); return flatPower(pw.closest('.fl').dataset.port); }
         const row = e.target.closest('.fl'); if (!row) return;
         if (row.dataset.door) { location.href = `${location.protocol}//${location.hostname}:${row.dataset.door}/`; return; }
@@ -633,7 +638,7 @@ body.embed #floors { display: none !important; }`;
     }).join('');
     const others = flatData.buildings.map((b) => `<h3>${esc(b.name || 'Building')}${b.online ? '' : ' · offline'}</h3><div class="grid">${(b.floors || []).map((f) =>
       `<button type="button" class="fl${b.online && f.door ? '' : ' off'}" ${b.online && f.door ? `data-door="${esc(f.door)}"` : ''} style="--c:#5b6ee1"><b>${esc(f.name || 'Floor')}</b><i class="go">›</i><small class="w${f.working ? ' busy' : ''}">${esc(!b.online ? 'offline' : !f.door ? 'no door yet' : f.working != null ? `${f.working} of ${f.people} working` : f.people != null ? `${f.people} people` : '')}</small></button>`).join('')}</div>`).join('');
-    flatEl.innerHTML = `<div class="note">3D is turned off in this browser, so the building shows as a list. Restart the browser to get the 3D view back. <button type="button" class="close" data-close>Close</button></div><div class="grid">${rows}</div>${others}`;
+    flatEl.innerHTML = `<div class="note">3D is turned off in this browser, so the building shows as a list. Restart the browser to get the 3D view back. <button type="button" class="close" data-close>Close</button> <button type="button" class="close" data-newfloor>+ New floor</button></div><div class="grid">${rows}</div>${others}`;
   }
   async function flatPower(port) {
     const i = FLOORS.findIndex((f) => f.port === port), o = flatData.offices.find((x) => String(x.port) === port); if (i < 0 || power.pending[port]) return;
@@ -737,7 +742,7 @@ body.embed #floors { display: none !important; }`;
     if (flatEl || !ptrs.has(e.pointerId)) return;
     ptrs.delete(e.pointerId);
     if (e.type === 'pointerup' && !drag && down && ptrs.size === 0) {
-      if (downAct) { const a = downAct.dataset.act; if (!downAct.disabled && downAct.isConnected) { if (a === 'power') { const lb = downAct.closest('.fl'); if (lb) togglePower(lb.dataset.port); } else if (a === 'city') setMode('city'); else if (a === 'home') setMode('home'); else act(a); } }
+      if (downAct) { const a = downAct.dataset.act; if (!downAct.disabled && downAct.isConnected) { if (a === 'power') { const lb = downAct.closest('.fl'); if (lb) togglePower(lb.dataset.port); } else if (a === 'newfloor') newFloor(); else if (a === 'city') setMode('city'); else if (a === 'home') setMode('home'); else act(a); } }
       else choose(downIdx); // the floor (or label) the press started on
     }
     if (ptrs.size === 0) { down = null; drag = false; downAct = null; if (touch && pick < 0) hot = -1; }
@@ -751,7 +756,7 @@ body.embed #floors { display: none !important; }`;
     const dir = e.deltaY < 0 ? 1 : -1; wheel = Math.sign(wheel) === dir ? wheel + dir : dir; // three notches the same way make one step
     if (Math.abs(wheel) >= 3) { wheel = 0; zoomStep(dir < 0); }
   }, { passive: false });
-  addEventListener('keydown', (e) => { if (e.key === 'Escape' && on && pick < 0 && !ppick) { if (flatEl) back(); else if (mode === 'peer') setMode('city'); else if (mode === 'city') setMode('home'); else back(); } });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && on && pick < 0 && !ppick && !(office().newFloor && office().newFloor.isOpen())) { if (flatEl) back(); else if (mode === 'peer') setMode('city'); else if (mode === 'city') setMode('home'); else back(); } });
   addEventListener('resize', () => { if (on) size(); });
 
   // The room says how far out the camera is; at the limit the building takes over.
