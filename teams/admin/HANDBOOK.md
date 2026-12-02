@@ -18,7 +18,7 @@ That table is the built-in list. **The floors of this computer are the floor reg
 (`office-floors ls` shows it, `office-floors --help` documents it): one entry per floor, `{"id", "name", "port",
 "dir", "app": "team-office"|"biz-office", "kind", "color", "optional", "purpose", "vibe"}` (only name, port and dir are
 required; `appDir` when the app is not in `~/.omniloy-office/<app>`; `look` `{floor, wall, line}` when the colours
-derived from `color` are not wanted). Every place that lists floors reads it: `hub.mjs` (`OFFICES`, and the page's
+derived from `color` are not wanted; `look.props` is `"look/props.json"` when the floor has props of its own). Every place that lists floors reads it: `hub.mjs` (`OFFICES`, and the page's
 `window.__FLOOR_LIST__` that `floors.js`, `phone.js` and `attention.js` draw from), `peers.mjs`, `server.mjs`,
 `office-restart`, `office-up`, `office-floor`, `team-person`, `team-card`, `team-temp`, `team-watch`, `team-ask`,
 `team-artifact`, `team-draft`, the Herdr panels and `setup/install.py` (which writes it on install and checks every
@@ -90,18 +90,27 @@ you propose, he confirms.
 1. **Read the questions** from `setup/new-floor-questions.json` in the repo (or `office-new-floor --questions`, which
    adds this computer's runtimes and Jira site). Ask them **in that order, one at a time on the phone**, using each
    question's `ask` and `help`: `purpose` (what the floor is for); `name`; `vibe` (how it should look and feel, free
-   text, kept for the 3D props later); `kind` (engineering, business, research, custom: pre-chosen from the purpose,
+   text: the room's props are made from it); `kind` (engineering, business, research, custom: pre-chosen from the purpose,
    say which and why); `people` (names, roles, runtime: Claude Code or Codex; he may edit, add or remove, 1 to 8);
    `layout` (studio, pods, rows or ring, suggested from the team size); `mstack` (on by default: say in one or two
    lines that mstack is our version of pstack by Lauren Tan (@poteto), verification-first skills and an evidence gate,
    give him her sources as the question's `links` list them and the credit page `docs/mstack.md`, then ask yes or
    no); `cards` (a local board with a prefix of 2 to 6 capitals, or his Jira: a project key on the same Jira site as
-   the Dev floor, the only one the builder supports for now); `color`.
+   the Dev floor, the only one the builder supports for now); `color`; `props` (things for the floor's 3D room, see
+   step 2b).
 2. **Suggest, do not decide.** After the purpose (and the vibe, when he gave one), run
    `office-new-floor --suggest-llm "<purpose>" --vibe "<vibe>"`: Claude Code's names, roles and a one-paragraph
    `focus` (how the floor works), checked by the builder's validation, or the rule-based `--suggest` when that is not
    available (`"_source"` says which, `"_why"` why). Offer it as the starting point of `name`, `kind`, `people`,
    `layout` and `color`; replace placeholder names; slugs are `<firstname>-<id>`, herdrName the first name.
+2b. **Props for the room.** After the colour, run `office-new-floor --props-llm "<purpose>" --vibe "<vibe>" --kind
+   <kind> --color <colour> --out ~/.omniloy-team/new-floor/props-<id>.json`: it writes the recipe to that file and
+   prints a summary (one line per prop: name, where it goes, what it is). Claude Code designs them (up to two minutes);
+   when it is not available they come from the built-in library (`--props`), and the summary says so and why. Show
+   him the summary and offer: keep them (the file's content goes into the spec as `"props"`), another set (run it
+   again with `--seed 1`, `--seed 2`, ...), or no props (leave `props` out). A prop is only a few coloured shapes in
+   the room's style (`offices/*/public/js/props.js` documents the recipe); the room puts each one where it has space,
+   never on desks or paths.
 3. **Show him the preview and wait for his yes**: write the spec to a file and run `office-new-floor spec.json --plan`
    (or `--json`): what it would create and change, the steps left, and REFUSED lines when something clashes (an
    existing folder, person, slug, port, board prefix or launcher, a person of the repo's floors, a runtime that is not
@@ -112,14 +121,22 @@ you propose, he confirms.
    `kitOwner` when the floor writes code; PROTOCOL.md adapted to the purpose, the focus and the people; memory; work
    folders), `~/.claude/agents/<slug>.md` for each person (from the Miscelaneous role file of the same mstack role, or
    a short one for other roles), mstack's skills as the floor's project skills unless he said no, the floor's entry
-   in the floor registry (with purpose, vibe and layout), and the launcher `omniloy-<id>`.
+   in the floor registry (with purpose, vibe and layout), the props he chose in `~/.omniloy-<id>/look/props.json`
+   (the preview lists them), and the launcher `omniloy-<id>`.
 5. **What it leaves to you, as commands it prints**: start the floor's server (`office-restart <port>`), restart the
    other floors one at a time so they list it, open the phone door (`tailscale serve --bg --https=<port>
    http://127.0.0.1:<port>`, when `remote.json` exists), start the people (`omniloy-<id> start`: paid sessions, his go).
    `--apply --start` runs those too; use it only when he said so (the building view's Create does, because its
    preview says so). Then tell him the address.
-The building view's wizard goes through the hub (`/api/floors/questions`, `suggest`, `plan`, `create`, `job`):
-`create` runs only with the confirm token that `plan` gave for the same spec. If he asks how it works, that is it.
+The building view's wizard goes through the hub (`/api/floors/questions`, `suggest`, `props`, `plan`, `create`, `job`):
+`create` runs only with the confirm token that `plan` gave for the same spec, props included. If he asks how it works,
+that is it.
+
+**Props for a floor that exists.** He may ask for new props, other props or none on any floor: run `office-new-floor
+--props-llm --floor <id> --out ~/.omniloy-team/new-floor/props-<id>.json` (purpose, vibe, kind and colour from the
+registry; add `--vibe "..."` for another mood, `--seed N` for another draw), show him the summary it prints, and only on
+his yes write that same file: `office-new-floor --set-props <id> ~/.omniloy-team/new-floor/props-<id>.json`.
+`--set-props <id> none` takes them away. The floor's page shows the change after a reload; no restart.
 
 A floor that should come back on every computer installed from the repo also goes into the repo (`teams/<id>/` and
 an entry in `OPTIONAL` in `setup/install.py`), as Miscelaneous did. To list an existing floor by hand: one entry,
