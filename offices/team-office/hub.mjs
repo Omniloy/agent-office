@@ -8,7 +8,7 @@
 //               subscription is kept in ~/.omniloy-team/push/subs.json, and a new item is sent once (whichever
 //               office sees it first claims it). The text is encrypted for the phone; Apple/Google only relay it.
 import fs from 'node:fs/promises';
-import { readFileSync, existsSync, openSync, mkdirSync } from 'node:fs';
+import { readFileSync, existsSync, openSync, closeSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
@@ -398,6 +398,100 @@ export function createHub({ port, stuck, agents }) {
   const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
   const readBody = (req, max = 16_000) => new Promise((resolve, reject) => { let s = ''; req.on('data', (c) => { s += c; if (s.length > max) { reject(new Error('too large')); req.destroy(); } }); req.on('end', () => { try { resolve(JSON.parse(s || '{}')); } catch (e) { reject(e); } }); req.on('error', reject); });
   const peers = createPeers({ port, agents, OFFICES, APP, chatLog, withFloors }); // other buildings: guest listener and connections
+
+  // ---------------------------------------------------------------- the new-floor wizard (public/js/newfloor.js)
+  // `office-new-floor` does the work; these routes carry the spec to it and back. The questions are the repo's
+  // setup/new-floor-questions.json, the same ones Zeus and the installer ask.
+  //   GET  questions   the questions, this computer's runtimes and Jira site
+  //   POST suggest     {purpose, vibe, kind, llm}: the rule-based suggestion at once, or with llm a job (Claude Code)
+  //   POST plan        {spec}: the builder's preview (text and JSON); when it would build, a confirm token for that
+  //                    exact spec (its hash), good for 30 minutes and once
+  //   POST create      {spec, confirm}: refused unless confirm came from plan for this very spec; then a job running
+  //                    `office-new-floor SPEC --apply --start` (the owner's yes on the preview is the go for that)
+  //   GET  job?id=     a job's state, its output so far, and when it is a suggestion, the spec
+  // Same auth as every route here: the office token, checked by the caller (the owner's own pages; never the guest
+  // listener). Jobs live on disk (~/.omniloy-team/new-floor/jobs/<id>/: spec.json, out, rc) and run detached: the
+  // build restarts every floor, this one too, and the page keeps asking for the job on whichever floor answers.
+  const NEW_FLOOR = new Set(['questions', 'suggest', 'plan', 'create', 'job']);
+  const NF = path.join(SHARED, 'new-floor', 'jobs'), nfSecret = crypto.randomBytes(32), nfUsed = new Set();
+  const builder = () => path.join(HOME, '.local', 'bin', 'office-new-floor');
+  const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]` // the same spec always gives the same text, whatever the key order
+    : v && typeof v === 'object' ? `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}` : JSON.stringify(v ?? null));
+  const specOf = (s) => (s && typeof s === 'object' && !Array.isArray(s) ? JSON.parse(canon(Object.fromEntries(Object.entries(s).filter(([k]) => !k.startsWith('_'))))) : null); // "_about", "_source": notes, not the spec
+  const hashOf = (s) => crypto.createHash('sha256').update(canon(s)).digest('hex');
+  const sign = (h, exp) => crypto.createHmac('sha256', nfSecret).update(`${h}.${exp}`).digest('hex');
+  const confirmOf = (h) => { const exp = Date.now() + 30 * 60e3; return `${exp}.${sign(h, exp)}`; };
+  const confirmed = (h, c) => {
+    const m = /^(\d{13})\.([0-9a-f]{64})$/.exec(String(c || '')); if (!m || Number(m[1]) < Date.now() || nfUsed.has(c)) return false;
+    return crypto.timingSafeEqual(Buffer.from(sign(h, m[1]), 'hex'), Buffer.from(m[2], 'hex'));
+  };
+  const runBuilder = (args, input, timeout = 60_000) => new Promise((resolve) => {
+    const c = execFile(builder(), args, { timeout, maxBuffer: 8e6 }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : -1) : 0, out: String(stdout || ''), err: String(stderr || '') || (err ? String(err.message) : '') }));
+    c.stdin.on('error', () => {}); c.stdin.end(input == null ? '' : input);
+  });
+  const parsed = (s) => { try { return JSON.parse(s); } catch { return null; } };
+  async function startJob(kind, args, spec) {
+    const id = `${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`, dir = path.join(NF, id);
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    if (spec) await fs.writeFile(path.join(dir, 'spec.json'), JSON.stringify(spec, null, 2), { mode: 0o600 });
+    await fs.writeFile(path.join(dir, 'meta.json'), JSON.stringify({ kind, started: Date.now(), port }));
+    const fd = openSync(path.join(dir, 'out'), 'a');
+    // sh writes the builder's exit code when it ends, so the answer outlives this server
+    const ch = spawn('/bin/sh', ['-c', '"$@"; echo $? > "$0/rc.tmp"; mv "$0/rc.tmp" "$0/rc"', dir, builder(), ...args.map((x) => (x === '@spec' ? path.join(dir, 'spec.json') : x))],
+      { detached: true, stdio: ['ignore', fd, fd], env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !['PORT', 'TEAM_DIR', 'OFFICE_TOKEN'].includes(k))) });
+    ch.on('error', () => {}); ch.unref(); closeSync(fd);
+    for (const d of await fs.readdir(NF).catch(() => [])) { // jobs older than a day are forgotten
+      const st = await fs.stat(path.join(NF, d)).catch(() => null);
+      if (st && Date.now() - st.mtimeMs > 864e5) await fs.rm(path.join(NF, d), { recursive: true, force: true }).catch(() => {});
+    }
+    return id;
+  }
+  async function newFloor(req, res, cmd) {
+    const get = cmd === 'questions' || cmd === 'job';
+    if (get ? req.method !== 'GET' : req.method !== 'POST') { json(res, 405, { error: get ? 'get' : 'post' }); return true; }
+    if (cmd === 'questions') {
+      const r = await runBuilder(['--questions'], null, 20_000), d = parsed(r.out);
+      json(res, d ? 200 : 502, d || { error: `office-new-floor did not answer (${clip(r.err, 160) || 'is it installed? setup/install.py'})` });
+      return true;
+    }
+    if (cmd === 'job') {
+      const id = String(new URL(req.url, 'http://x').searchParams.get('id') || '');
+      if (!/^[a-z0-9]{6,12}-[0-9a-f]{8}$/.test(id)) { json(res, 400, { error: 'which job?' }); return true; }
+      const dir = path.join(NF, id), meta = await readJson(path.join(dir, 'meta.json'), null);
+      if (!meta) { json(res, 404, { error: 'no such job (jobs are kept for a day)' }); return true; }
+      const out = await fs.readFile(path.join(dir, 'out'), 'utf8').catch(() => ''), rc = await fs.readFile(path.join(dir, 'rc'), 'utf8').catch(() => null);
+      const state = rc != null ? 'done' : Date.now() - meta.started > 2 * 3600e3 ? 'lost' : 'running';
+      const result = state === 'done' && meta.kind === 'suggest' ? parsed(out) : null;
+      json(res, 200, { id, kind: meta.kind, state, rc: rc == null ? null : Number(rc), out: out.length > 20000 ? `…${out.slice(-20000)}` : out, result });
+      return true;
+    }
+    const b = await readBody(req, 100_000).catch(() => null);
+    if (!b) { json(res, 400, { error: 'a JSON body is needed' }); return true; }
+    if (cmd === 'suggest') {
+      const purpose = String(b.purpose || '').replace(/\s+/g, ' ').trim(), vibe = String(b.vibe || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+      if (purpose.length < 3 || purpose.length > 600) { json(res, 400, { error: 'Say what the floor is for (3 to 600 characters).' }); return true; }
+      const args = [b.llm ? '--suggest-llm' : '--suggest', purpose, ...(vibe ? ['--vibe', vibe] : []), ...(['engineering', 'business', 'research', 'custom'].includes(b.kind) ? ['--kind', b.kind] : [])];
+      if (b.llm) { json(res, 200, { job: await startJob('suggest', args) }); return true; }
+      const r = await runBuilder(args, null, 20_000), d = parsed(r.out);
+      json(res, d ? 200 : 502, d ? { spec: d } : { error: `no suggestion: ${clip(r.err, 160)}` });
+      return true;
+    }
+    const spec = specOf(b.spec);
+    if (!spec) { json(res, 400, { error: 'spec must be a JSON object' }); return true; }
+    const h = hashOf(spec);
+    if (cmd === 'plan') {
+      const r = await runBuilder(['-', '--json'], JSON.stringify(spec)), d = parsed(r.out);
+      if (!d) { json(res, 502, { error: `office-new-floor did not answer: ${clip(r.err || r.out, 200)}` }); return true; }
+      json(res, 200, { ok: !!d.ok, preview: d.preview || '', plan: d, hash: h, confirm: d.ok ? confirmOf(h) : null });
+      return true;
+    }
+    // create: only the spec the owner saw in the preview, confirmed with the token that preview gave
+    if (!confirmed(h, b.confirm)) { json(res, 403, { error: 'Preview this exact floor first, then create it: the confirmation does not match this spec, was used already or expired.' }); return true; }
+    nfUsed.add(String(b.confirm));
+    json(res, 200, { job: await startJob('create', ['@spec', '--apply', '--start'], spec), hash: h });
+    return true;
+  }
+
   async function route(req, res, p) {
     if (p.startsWith('/api/drafts')) return draftsRoute(req, res, p); // every floor opens and edits drafts (drafts-api.mjs)
     if (p === '/api/buildings' || p === '/api/visits' || p.startsWith('/api/peers/')) return peers.route(req, res, p);
@@ -426,6 +520,7 @@ export function createHub({ port, stuck, agents }) {
       json(res, 200, { ok: true, port: fl.port, on: b.on });
       return true;
     }
+    if (p.startsWith('/api/floors/') && NEW_FLOOR.has(p.slice('/api/floors/'.length))) return newFloor(req, res, p.slice('/api/floors/'.length));
     if (p === '/api/people' || p.startsWith('/api/people/')) { // who is on every team and what they are told: `team-person` does the work
       const cmd = p === '/api/people' ? 'json' : p.slice('/api/people/'.length);
       if (!['json', 'save', 'add', 'start', 'protocol', 'ask-remove'].includes(cmd) || (cmd !== 'json' && req.method !== 'POST')) { json(res, 404, { error: 'not found' }); return true; }
