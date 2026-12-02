@@ -13,8 +13,9 @@ line stand there (their desk shows "in queue") until their turn comes.
                                                  The exit code is COMMAND's (75: gave up waiting; 77: not allowed)
   team-queue create ID --title T --why W [--slots N] [--floor DIR] [--people a,b | --people '*'] [--max-hold MIN]
                        [--allow-compile] [--forbid REGEX]... [--by NAME]
-  team-queue adopt ID --layout metal-slot --dir STATE_DIR --runner SCRIPT --title T --why W [--floor DIR] [--people ...]
-                                                 show and use a queue some other script already runs (it keeps its rules)
+  team-queue adopt ID --layout metal-slot|game-queue --dir STATE_DIR --runner SCRIPT --title T --why W [--floor DIR] [--people ...]
+                                                 show and use a queue some other script already runs (it keeps its rules).
+                                                 A free queue that still lets nobody in says why (paused: ...)
   team-queue assign ID NAME... | unassign ID NAME...
   team-queue set ID title=... why=... slots=N maxHold=MIN people=a,b
   team-queue remove ID [--force]                 refused while someone holds it or waits, unless --force
@@ -85,24 +86,70 @@ def _read_metal(i, q):
         h = rd(f"{S}/wait/{f}")
         if h and alive(h["pid"]): wait.append(h)
     return hold, wait
-LAYOUTS = {"native": _read_native, "metal-slot": _read_metal}
+def _metal_paused(q):
+    """Why a free metal slot lets nobody in, or None: its script holds every job (outside the game turn) while a game
+    run measures (queue/measuring with a live writer) or a timed A/B run holds the game lock (run-harness.sh without
+    VICTORY_MEASURING_FLAG=0). The game-runs folder is the state dir's parent, unless the queue says `games`."""
+    G = q.get("games") or os.path.dirname(q["dir"].rstrip("/"))
+    try:
+        m = open(f"{G}/queue/measuring").read().split()
+        if len(m) > 1 and alive(m[1]): return f"a game run ({m[0]}) is measuring"
+    except Exception: pass
+    try: h = open(f"{G}/.wineprefix-play.lock/info").read().split()[0]
+    except Exception: return None
+    for f in os.listdir(f"{G}/queue/running") if os.path.isdir(f"{G}/queue/running") else []:
+        if f.endswith(f"-{h}.job"):
+            lines = open(f"{G}/queue/running/{f}").read().splitlines()
+            if len(lines) > 1 and lines[1].strip() == "run-harness.sh" and "VICTORY_MEASURING_FLAG=0" not in lines: return f"a timed game run ({h}) is measuring"
+    return None
+def _job(f):
+    """A game-queue job file: owner, script, label, timeout, then the environment, one per line."""
+    try: l = open(f).read().splitlines()
+    except Exception: return None
+    return {"who": (l[0].strip() if l else "") or None, "label": l[2].strip() if len(l) > 2 else os.path.basename(f), "since": os.path.getmtime(f),
+            "class": "timed" if len(l) > 1 and l[1].strip() == "run-harness.sh" and "VICTORY_MEASURING_FLAG=0" not in l else ""}
+def _read_game(i, q):
+    """A game-run queue: the lock dir .wineprefix-play.lock (info: 'label pid=N since DATE'), the running job in
+    queue/running/ and the waiting ones in queue/pending/, in file-name order (their names carry the priority)."""
+    G = q["dir"]; hold, wait = [], []
+    try:
+        info = open(f"{G}/.wineprefix-play.lock/info").read().split()
+        pid = int(next(x for x in info if x.startswith("pid="))[4:])
+        if alive(pid):
+            since = datetime.datetime.strptime(" ".join(info[-2:]), "%Y-%m-%d %H:%M:%S").timestamp() if "since" in info else time.time()
+            run = [_job(f"{G}/queue/running/{f}") for f in sorted(os.listdir(f"{G}/queue/running")) if f.endswith(f"-{info[0]}.job")] if os.path.isdir(f"{G}/queue/running") else []
+            j = next((x for x in run if x), None) or {}
+            hold.append({"pid": pid, "label": info[0], "since": since, "class": j.get("class", ""), "who": j.get("who")})
+    except Exception: pass
+    pend = f"{G}/queue/pending"
+    for f in sorted(os.listdir(pend)) if os.path.isdir(pend) else []:
+        if not f.endswith(".job"): continue
+        j = _job(f"{pend}/{f}")
+        if j: wait.append({"pid": 0, **j})
+    return hold, wait
+LAYOUTS = {"native": _read_native, "metal-slot": _read_metal, "game-queue": _read_game}
+NOTES = {"metal-slot": _metal_paused}
 
 def status(i, q, roots=None, procs=None):
     """One queue, now: holders and waiters in order, each with the person whose terminal it runs under."""
     try: hold, wait = LAYOUTS.get(q.get("layout", "native"), _read_native)(i, q)
     except Exception as e: hold, wait = [], []; q = {**q, "error": str(e)}
+    paused = None
+    if q.get("layout") in NOTES and wait and len(hold) < int(q.get("slots", 1)):   # free, people waiting: why nobody goes in
+        try: paused = NOTES[q["layout"]](q)
+        except Exception: paused = None
     now = time.time(); mh = (q.get("maxHold") or 0) * 60
     if procs is None: procs = L.processes()
     if roots is None: roots = L.terminal_pids()
     for k, e in enumerate(hold + wait):
-        if not e.get("who"): e["who"] = L.owner_of(e["pid"], roots, procs)
+        if not e.get("who") and e.get("pid"): e["who"] = L.owner_of(e["pid"], roots, procs)
         e["secs"] = int(now - (e.get("since") or now))
     for e in hold: e["over"] = bool(mh and e["secs"] > mh)
     for k, e in enumerate(wait): e["pos"] = k + 1
     st = stats(i)
     return {"id": i, "title": q.get("title", i), "why": q.get("why", ""), "layout": q.get("layout", "native"), "slots": q.get("slots", 1),
             "floor": q.get("floor"), "people": q.get("people", ["*"]), "maxHold": q.get("maxHold"), "holders": hold, "waiting": wait,
-            "lastUsed": st.get("lastUsed"), "created": q.get("created"), "error": q.get("error")}
+            "lastUsed": st.get("lastUsed") or max((e.get("since") or 0 for e in hold), default=None) or None, "created": q.get("created"), "error": q.get("error"), "paused": paused}
 def all_status(roots=None, procs=None):
     r = reg()["queues"]
     if not r: return []
@@ -133,11 +180,11 @@ def run(i, q, cmd, label, light, wait_max):
         sys.exit(_err(77, f"team-queue: that command builds ({line[:80]}). Build first, outside the queue, then queue only the run: "
                           f"team-queue run {i} -- <the built binary or test run>"))
     label = label or os.path.basename(cmd[0])
-    if q.get("layout") == "metal-slot":   # its own script keeps its own rules (light/heavy, game lock, measuring)
+    if q.get("layout") in ("metal-slot", "game-queue"):   # its own script keeps its own rules (light/heavy, game lock, measuring)
         r = q.get("runner")
         if not r or not os.path.exists(r): sys.exit(_err(70, f"team-queue: queue {i} has no runner script ({r})"))
         bump(i, who)
-        os.execv("/bin/zsh", ["/bin/zsh", r] + (["--light"] if light else []) + [label] + cmd)
+        os.execv("/bin/zsh", ["/bin/zsh", r] + (["--light"] if light and q.get("layout") == "metal-slot" else []) + [label] + cmd)
     d = qdir(i); os.makedirs(f"{d}/wait", exist_ok=True); os.makedirs(f"{d}/hold", exist_ok=True)
     # re-entrant: a command started under a holder of this queue runs at once (no waiting for yourself)
     holders = {int(f.split(".")[0]) for f in os.listdir(f"{d}/hold") if f.split(".")[0].isdigit()}
@@ -302,6 +349,7 @@ def _fmt(s):
     m = lambda secs: f"{secs // 60} min" if secs >= 60 else f"{secs} s"
     h = "; ".join(f"{x['who'] or '?'} ({x['label']}, {m(x['secs'])}{', OVER' if x.get('over') else ''})" for x in s["holders"]) or "free"
     w = "; ".join(f"{x['pos']}. {x['who'] or '?'} ({x['label']}, {m(x['secs'])})" for x in s["waiting"])
-    return f"{s['id']}  {s['title']} [{s['slots']} at a time, for {', '.join(s['people'])}]\n  holding: {h}\n  waiting: {w or 'nobody'}"
+    p = f"\n  paused:  {s['paused']}" if s.get("paused") else ""
+    return f"{s['id']}  {s['title']} [{s['slots']} at a time, for {', '.join(s['people'])}]\n  holding: {h}{p}\n  waiting: {w or 'nobody'}"
 
 if __name__ == "__main__": sys.exit(main(sys.argv[1:]))
