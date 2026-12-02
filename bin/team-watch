@@ -76,10 +76,19 @@ def send(to, msg):
     """'delivered', 'queued: why' (the outbox keeps it until they can take it) or 'failed: why'."""
     try: return L.deliver(to, msg, "team-watch")
     except Exception as e: return f"failed: {type(e).__name__}"
+_ACT = [None, None]   # [mtime, module]
 def _activity_mod():   # team-activity (next to this tool): what everyone is really doing; the office reads the same
-    import importlib.machinery, importlib.util
+    """Loaded once, and again only when the file changes. A fresh copy every check was never freed in practice (a module
+    is a reference cycle, and this loop makes too few objects for Python's full collection to run), so each copy's
+    caches piled up: about 1 GB an hour."""
+    import importlib.machinery, importlib.util, gc
     f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "team-activity")
-    l = importlib.machinery.SourceFileLoader("team_activity", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
+    mt = os.path.getmtime(f)
+    if _ACT[0] != mt:
+        l = importlib.machinery.SourceFileLoader("team_activity", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m)
+        old = _ACT[1]; _ACT[:] = [mt, m]
+        if old is not None: del old; gc.collect()   # the replaced copy goes now, not whenever
+    return _ACT[1]
 def doing(c):
     """{herdrName: team-activity record}; {} if it cannot be read (then Herdr's status alone decides, as before)."""
     try: return _activity_mod().activity(subagent_within=c["subagentWithin"])

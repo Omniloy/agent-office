@@ -26,13 +26,18 @@ import teamlib as L
 
 SUBAGENT_WITHIN = 1800
 QUEUES = []   # the queues read by the last activity() call
-_NOTICES = {}
+_NOTICES = {}   # transcript -> (inode, bytes read, finished task ids)
 
+_QMOD = [None, None]   # [mtime, module]: loaded once, again only when team-queue changes (a fresh copy per call piles up)
 def _queues():
     import importlib.machinery, importlib.util
     f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "team-queue")
-    if not os.path.exists(f): return None
-    l = importlib.machinery.SourceFileLoader("team_queue", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
+    try: mt = os.path.getmtime(f)
+    except OSError: return None
+    if _QMOD[0] != mt:
+        l = importlib.machinery.SourceFileLoader("team_queue", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m)
+        _QMOD[:] = [mt, m]
+    return _QMOD[1]
 
 _TEAMS = {}
 def _cmd(p):
@@ -58,13 +63,26 @@ def _helpers(tr, now, within):
         except Exception: continue
         cand.append((aid, os.path.getmtime(f)))
     if not cand: return []
+    done = _finished(tr)
+    return [] if done is None else [(aid, w) for aid, w in cand if aid not in done]
+
+TASK_ID = re.compile(rb"<task-id>([^<]{1,200})</task-id>")
+def _finished(tr):
+    """The task ids a transcript has had a notice for (its helpers that finished), or None if it cannot be read.
+    Only the bytes added since the last call are read: _NOTICES keeps the ids and where reading stopped, never the
+    transcript itself (they are tens of MB each, and a long-running watcher read them every minute)."""
     try:
-        st = os.stat(tr); key = (st.st_mtime, st.st_size)
-        if _NOTICES.get(tr, (None, None))[:2] != key:
-            with open(tr, "rb") as h: _NOTICES[tr] = (*key, h.read())
-        text = _NOTICES[tr][2]
-    except Exception: return []
-    return [(aid, w) for aid, w in cand if f"<task-id>{aid}</task-id>".encode() not in text]
+        st = os.stat(tr)
+        ino, off, done = _NOTICES.get(tr, (None, 0, set()))
+        if ino != st.st_ino or st.st_size < off: off, done = 0, set()   # replaced or cut: read it again from the start
+        if st.st_size > off:
+            with open(tr, "rb") as h:
+                h.seek(off); new = h.read(); end = new.rfind(b"\n") + 1   # whole lines only: a tag is never cut in two
+            done |= {m.decode("utf-8", "replace") for m in TASK_ID.findall(new[:end])}
+            off += end
+        _NOTICES[tr] = (st.st_ino, off, done)
+        return done
+    except Exception: return None
 
 def _short(cmd):
     c = re.sub(r"^/bin/(ba|z)?sh -c ", "", cmd).strip("'\" ")
