@@ -23,6 +23,7 @@ step "office-floor: status, stand-ins, refusals (fake HOME, free ports)" bash bi
 step "floor registry: one list for the apps and the tools; a registry-only floor is listed, restarted, off and on" bash bin/tests/floor-registry.test.sh
 step "office-new-floor: suggest, plan, apply (local board + mstack, Jira without mstack), refusals" python3 bin/tests/office-new-floor.test.py
 step "new-floor wizard: one question file; LLM suggestion and its fallback; hub plan/create need the confirm token; installer --new-floor" python3 bin/tests/new-floor-wizard.test.py
+step "floor props: one recipe validator (Python = page), library and Claude Code with fallback, written on apply, covered by the confirm token, served to the room" python3 bin/tests/floor-props.test.py
 if [ "${MSTACK_LIVE_CODEX:-}" = 1 ]; then
   step "T13 Codex seat in a non-git folder" bash -c 'd=$(mktemp -d); codex exec -s read-only --skip-git-repo-check -C "$d" "Reply with the single word OK." < /dev/null > "$d/out" 2>/dev/null && grep -q OK "$d/out"'
 fi

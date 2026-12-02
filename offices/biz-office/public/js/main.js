@@ -122,6 +122,9 @@ async function api(path, body) {
   if (!r.ok) throw new Error(data.error || `Request failed (${r.status})`);
   return data;
 }
+// The floor's own props (its team folder's look/props.json, made by the new-floor wizard or office-new-floor --set-props):
+// drawn into the room once, when the page starts. None: the room as it always was.
+function loadProps() { api('/api/look/props').then((d) => { if (d && d.props) world.setProps(d.props); }).catch(() => {}); }
 function staleToken() { try { if (Date.now() - Number(sessionStorage.getItem('office.reloaded') || 0) < 30000) return; sessionStorage.setItem('office.reloaded', String(Date.now())); } catch {} location.reload(); }
 const PHONE = document.documentElement.classList.contains('phone');
 
@@ -562,6 +565,7 @@ function onState(s) {
       else if (f.status === 'idle' && f.prev === 'working') { toast(`<i class="dot idle"></i><b>${esc(first(from))}</b> finished`); chime([660, 880]); }
     }
   }
+  if (!booted) loadProps();
   booted = true;
   window.office.ready = true;
   $('#banner').classList.toggle('show', !s.hcOk);

@@ -31,8 +31,10 @@ answers to the questions they ask you.
   own terminal, and he is the one who changes the office system itself: new floors, new people, how things look and work.
 - **New floors in one step**: the new-floor wizard asks what the floor is for, its vibe, its kind, the people (a
   suggestion from Claude Code when it is available, rule-based otherwise, yours to edit), the room layout, whether it
-  runs mstack (with Lauren Tan's credit and sources), and whether its cards live in your Jira or on a local board; then
-  it shows `office-new-floor`'s preview and builds the floor only after you confirm. It is in three places with the
+  runs mstack (with Lauren Tan's credit and sources), whether its cards live in your Jira or on a local board, and the
+  props for its 3D room, made from the purpose and the vibe (designed by Claude Code, or from a small built-in
+  library; shown in a 3D preview, regenerate or none); then it shows `office-new-floor`'s preview and builds the floor
+  only after you confirm. It is in three places with the
   same questions (`setup/new-floor-questions.json`): **+ New floor** in the building view (phone too), Zeus's chat,
   and `python3 setup/install.py --new-floor`. Every floor is one entry in the floor registry (`~/.omniloy-team/floors.json`).
 - **Chat with every agent**, with markdown, tables, links to PRs and tickets, image attachments and dictation.

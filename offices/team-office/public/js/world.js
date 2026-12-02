@@ -4,6 +4,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { buildProps } from './props.js';
 
 const BACK_Z = -9, LEFT_X = -13, DESK_Z = -5.4, SEAT_Z = -6.55, AISLE_Z = -3.3, WALL_H = 7.2, ROW_D = 4.4;
 const STAND_Y = 0.53, SEAT_Y = 0.72;
@@ -203,6 +205,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard }) {
   // ---------------------------------------------------------------- room
   const room = new THREE.Group();
   scene.add(room);
+  let floorProps = null, propSpots = []; // the floor's own props (setProps), and where they stand: [x, z, radius]
   const roomLamps = [], sunPatches = [];
   {
     const f = surface(1024, 1024), g = f.ctx;
@@ -1345,9 +1348,11 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard }) {
     }
     tickLinks(dt);
     tickTravel(dt, t);
+    const rx0 = robot.position.x, rz0 = robot.position.z;
     robot.position.x += Math.sin(robotDir) * dt * 0.9; robot.position.z += Math.cos(robotDir) * dt * 0.9;
     const rz = Math.min(5, zA(lastAisle()) + 1.5);
-    if (robot.position.x < -5.5 || robot.position.x > 7 || robot.position.z < rz || robot.position.z > 7.2) {
+    if (propSpots.some(([x, z, r]) => { const d = Math.hypot(robot.position.x - x, robot.position.z - z); return d < r && d < Math.hypot(rx0 - x, rz0 - z); })) { robot.position.x = rx0; robot.position.z = rz0; robotDir += 2 + Math.random() * 2; } // around the floor's props
+    else if (robot.position.x < -5.5 || robot.position.x > 7 || robot.position.z < rz || robot.position.z > 7.2) {
       robot.position.x = Math.min(7, Math.max(-5.5, robot.position.x)); robot.position.z = Math.min(7.2, Math.max(rz, robot.position.z));
       robotDir += 2 + Math.random() * 2;
     }
@@ -1784,6 +1789,15 @@ html.phone .holo { font-size: 11px; max-width: 170px; padding: 4px 9px 5px; }
     // Someone from another room beams in beside `to`, says `text`, and leaves: { id, name, color, from, to, text, dur }
     visitor(o) { try { return addVisitor(o || {}); } catch (e) { console.warn('visitor', e); return false; } },
     setLight(mode) { lightMode = mode; dayNow = -1; applyLight(); },
+    // The floor's own props (props.js: built from the recipe in its team folder's look/props.json, at the places the
+    // room keeps free for them). null or no props: the room as it always was.
+    setProps(recipe) {
+      if (floorProps) { room.remove(floorProps); floorProps.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } }); floorProps = null; }
+      if (recipe && Array.isArray(recipe.props) && recipe.props.length) { floorProps = buildProps(THREE, { RoundedBoxGeometry, mergeGeometries }, recipe); room.add(floorProps); }
+      propSpots = floorProps ? floorProps.userData.placed.filter((p) => p.hint === 'floor' || p.hint === 'corner').map((p) => [p.at[0], p.at[2], Math.hypot(p.size[0], p.size[2]) / 2 + 0.4]) : [];
+      renderer.shadowMap.needsUpdate = true;
+      return floorProps ? floorProps.userData.placed : [];
+    },
     order: () => order,
     // Stops drawing entirely (used when the Herdr tab showing the office is not on screen).
     setPaused(paused) { held = !!paused; loop(); },

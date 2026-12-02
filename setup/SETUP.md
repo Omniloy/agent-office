@@ -252,7 +252,7 @@ user unit with `ExecStart=<node> %h/.omniloy-office/team-office/peer-link.mjs`, 
 ## New floors: the wizard
 
 The user adds floors with the **new-floor wizard**, which asks the questions in `setup/new-floor-questions.json`
-(purpose, name, vibe, kind, people, layout, mstack, cards, colour), shows `office-new-floor`'s preview and builds only
+(purpose, name, vibe, kind, people, layout, mstack, cards, colour, props), shows `office-new-floor`'s preview and builds only
 after the user confirms it. It is in three places: **+ New floor** in the building view (on the phone too: the floor
 list's top button), Zeus's chat (teams/admin/HANDBOOK.md, "New floor wizard"), and the terminal:
 
@@ -261,7 +261,9 @@ list's top button), Zeus's chat (teams/admin/HANDBOOK.md, "New floor wizard"), a
 A first install ends by offering it (only in an interactive terminal). The suggested team comes from Claude Code
 headless (`office-new-floor --suggest-llm`: `claude -p` with a strict JSON answer, 45 seconds at most) when `claude`
 is installed and signed in, and from simple rules otherwise; either way it passes the builder's validation and the
-user edits it. Building it and starting its people (paid sessions) is the user's call: the building view's Create
+user edits it. The props for the floor's 3D room come the same way (`office-new-floor --props-llm`: Claude Code
+designs them from the purpose and the vibe, two minutes at most; the built-in library otherwise); they are a recipe of
+simple shapes written to the floor's `look/props.json`, and `office-new-floor --set-props` changes them later. Building it and starting its people (paid sessions) is the user's call: the building view's Create
 runs `--apply --start` once the preview is confirmed; the terminal asks about starting separately.
 
 ## mstack on every floor

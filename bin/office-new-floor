@@ -8,6 +8,14 @@
                                                    (claude -p, strict JSON, short timeout); falls back to --suggest when
                                                    claude is missing, slow or its answer fails the spec validation
      both take [--vibe "<vibe>"] [--kind KIND]; "_source" says which one answered (llm or rules)
+  office-new-floor --props "<purpose>"             props for the floor's 3D room from the built-in library, by the themes the
+                                                   vibe and the purpose name (lab, studio, cozy, war room, garden, workshop...)
+  office-new-floor --props-llm "<purpose>"         the same, designed by Claude Code (claude -p, strict JSON, no tools, a
+                                                   timeout); falls back to --props when that does not work
+     both take [--vibe V] [--kind KIND] [--color #rrggbb] [--seed N: another draw] [--floor ID: an existing floor's
+     purpose, vibe, kind and colour] [--text: a summary instead of the recipe] [--out FILE: the recipe to FILE, the
+     summary to the screen]. The recipe format: offices/*/public/js/props.js
+  office-new-floor --set-props <port|id> FILE|-|none   an existing floor's props (cleaned, to <team folder>/look/props.json)
   office-new-floor SPEC.json [--plan] [--json]     preview: everything it would create and change (the default)
   office-new-floor SPEC.json --apply [--start]     build it; --start also starts the server, the phone door and the people
   office-new-floor - ...                           read the spec from stdin
@@ -16,7 +24,7 @@ Options: --repo DIR (the agent-office repo; default: the one this tool runs from
 
 The spec (JSON):
   {"name": "Research Lab", "id": "lab",                   id optional: from the name; folder ~/.omniloy-<id>
-   "purpose": "what the floor is for", "vibe": "how it should look and feel (kept for the 3D props, later)",
+   "purpose": "what the floor is for", "vibe": "how it should look and feel (what the props are made from)",
    "kind": "engineering" | "business" | "research" | "custom",
    "people": [{"name": "Alma Reyes", "role": "Research lead", "slug": "alma-research-lead", "runtime": "claude",
                "herdrName": "alma" (optional: the first name), "mstackRole": "lead|development|verification|infrastructure" (optional)}],
@@ -25,19 +33,21 @@ The spec (JSON):
    "cards": {"jira": {"site": "https://x.atlassian.net", "project": "LAB"}} | {"localBoard": {"prefix": "LAB"}},
    "color": "#7c3aed", "port": 4323 (optional: the first free port from 4323 up),
    "layout": "studio" | "pods" | "rows" | "ring" (optional: from the team size; the room for the 3D view, stored only),
-   "focus": "one paragraph on how this floor works (optional; the LLM suggestion writes one; goes into PROTOCOL.md)"}
+   "focus": "one paragraph on how this floor works (optional; the LLM suggestion writes one; goes into PROTOCOL.md)",
+   "props": {"palette": [...], "props": [...]} (optional: from --props or --props-llm; written to look/props.json)}
 The wizard that asks for all of this (building view, Zeus, setup/install.py --new-floor) reads its questions from
 setup/new-floor-questions.json, previews with this tool and applies only after the owner confirms that preview.
 
 What --apply builds, every piece from the Miscelaneous floor's pattern (teams/misc in the repo):
-  ~/.omniloy-<id>/team.json, PROTOCOL.md (adapted to the purpose and the people), memory/<slug>.md, work folders;
+  ~/.omniloy-<id>/team.json, PROTOCOL.md (adapted to the purpose and the people), memory/<slug>.md, work folders,
+  look/props.json when the spec has props;
   ~/.claude/agents/<slug>.md for each person; mstack's skills as the floor's project skills (setup/install.py's
   own logic) unless "mstack": false; the Jira or local board settings; a verification block for an engineering floor;
   the floor's entry in the floor registry (~/.omniloy-team/floors.json); the launcher ~/.local/bin/omniloy-<id>.
 It never overwrites: a folder, person, slug, port, board prefix or launcher that exists already makes it refuse, and
 nothing is written. It does not start anything unless --start is given; it prints the exact commands instead.
 Exit codes: 0 ok, 1 the spec is refused (the reasons are printed), 2 usage."""
-import glob, json, os, re, socket, subprocess, sys, unicodedata
+import glob, json, math, os, re, socket, subprocess, sys, unicodedata
 import importlib.machinery, importlib.util
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -232,6 +242,305 @@ def suggest_llm(purpose, repo, kind=None, vibe=""):
     if new: return fallback("Claude Code's suggestion failed the spec validation: " + "; ".join(new[:3]))
     return spec
 
+# ------------------------------------------------------------------ props: the room's things, from the purpose and the vibe
+# A floor's props are a recipe (offices/*/public/js/props.js documents it and draws it): a few props, each a short list
+# of the primitives the room is built from, with sizes, centres, rotations and colours. They are generated here, from
+# Claude Code (--props-llm: claude -p, strict JSON, no tools, a timeout) or from the small library below (--props), shown
+# to the owner and written to the floor's look/props.json only when he builds the floor (or sets them, --set-props).
+# clean_props() is the one validator, the same as cleanProps() in props.js (bin/tests compares them on the same input).
+PROP_LIMITS = {"props": 12, "parts": 40, "palette": 8, "name": 40, "about": 80, "size": (0.04, 3), "pos": (-3, 3), "rot": (-180, 180)}
+PROP_SHAPES = ("rbox", "box", "cyl", "cone", "sphere", "torus")
+PROP_HINTS = {"floor": 6, "wall": 3, "desk": 3, "corner": 3, "ceiling": 3}   # the places the room has for each (props.js ROOM_SLOTS)
+PROPS_FILE = "look/props.json"
+PROPS_TIMEOUT = int(os.environ.get("OFFICE_PROPS_TIMEOUT") or 120)   # seconds for claude -p in --props-llm (a long answer)
+_HEXRE = re.compile(r"#[0-9a-fA-F]{6}")
+
+def _r3(x): return math.floor(x * 1000 + 0.5) / 1000
+def _isnum(v): return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+def _text(v, n): return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", v).split())[:n] if isinstance(v, str) else ""
+
+def clean_props(r):
+    """(recipe, notes): the props as the room may use them, and what was changed on the way. Never raises."""
+    L, notes = PROP_LIMITS, []
+    if not isinstance(r, dict): return {"version": 1, "palette": [], "props": []}, ["the props are not a JSON object"]
+    palette = [c.lower() for c in (r.get("palette") if isinstance(r.get("palette"), list) else []) if isinstance(c, str) and _HEXRE.fullmatch(c)][:L["palette"]]
+    clamped = [0]
+    def num(v, lo, hi, d):
+        if not _isnum(v): clamped[0] += 1; return d
+        if v < lo or v > hi: clamped[0] += 1
+        return _r3(min(hi, max(lo, v)))
+    def vec(v, lim, d, given):
+        if not given: return [d, d, d]
+        if not isinstance(v, list) or len(v) != 3: clamped[0] += 1; return [d, d, d]
+        return [num(x, lim[0], lim[1], d) for x in v]
+    props, count = [], {}
+    raw = r.get("props") if isinstance(r.get("props"), list) else []
+    if not isinstance(r.get("props"), list): notes.append("no list of props")
+    for i, p in enumerate(raw):
+        if len(props) >= L["props"]: notes.append(f"at most {L['props']} props: {len(raw) - i} left out"); break
+        if not isinstance(p, dict): notes.append(f"prop {i + 1} is not an object: left out"); continue
+        name = _text(p.get("name"), L["name"]) or f"prop {len(props) + 1}"
+        hint = p.get("hint")
+        if not isinstance(hint, str) or hint not in PROP_HINTS:
+            notes.append(f"{name}: hint {json.dumps(hint)} is not one of {', '.join(PROP_HINTS)}: floor"); hint = "floor"
+        if count.get(hint, 0) >= PROP_HINTS[hint]: notes.append(f"{name}: the room has {PROP_HINTS[hint]} places for {hint} props, all taken: left out"); continue
+        rp = p.get("parts") if isinstance(p.get("parts"), list) else []
+        if len(rp) > L["parts"]: notes.append(f"{name}: at most {L['parts']} parts, {len(rp) - L['parts']} left out")
+        parts = []
+        for q in rp[:L["parts"]]:
+            if not isinstance(q, dict) or q.get("shape") not in PROP_SHAPES: notes.append(f"{name}: a part that is not one of {', '.join(PROP_SHAPES)}: left out"); continue
+            c = q.get("color")
+            isint = _isnum(c) and float(c).is_integer()
+            color = palette[int(c)] if isint and 0 <= c < len(palette) else c.lower() if isinstance(c, str) and _HEXRE.fullmatch(c) else (palette[0] if palette else "#c8bfae")
+            part = {"shape": q["shape"], "size": vec(q.get("size"), L["size"], 0.3, True), "pos": vec(q.get("pos"), L["pos"], 0, "pos" in q),
+                    "rot": vec(q.get("rot"), L["rot"], 0, "rot" in q), "color": color}
+            if q.get("glow") is True: part["glow"] = True
+            parts.append(part)
+        if not parts: notes.append(f"{name}: no usable parts: left out"); continue
+        out = {"name": name, "hint": hint, "parts": parts}
+        about = _text(p.get("about"), L["about"])
+        if about: out["about"] = about
+        count[hint] = count.get(hint, 0) + 1; props.append(out)
+    if clamped[0]: notes.append(f"{clamped[0]} number(s) out of range or missing: clamped")
+    return {"version": 1, "palette": palette, "props": props}, notes
+
+def props_lines(recipe):
+    """One line per prop: what the installer, the admin assistant and the plan show."""
+    return [f"{p['name']} ({p['hint']}, {len(p['parts'])} part{'' if len(p['parts']) == 1 else 's'})" + (f": {p['about']}" if p.get("about") else "")
+            for p in clean_props(recipe)[0]["props"]]
+
+# The library the rule-based props come from: chunky low-poly things in the room's style, by theme. Colours are palette
+# roles: 0 the floor's accent, 1 wood, 2 dark, 3 light, 4 green, 5 metal, 6 warm yellow, 7 red.
+def _p(shape, size, pos, color, rot=None, glow=False):
+    d = {"shape": shape, "size": [max(0.04, x) for x in size], "pos": list(pos), "color": color}   # chunky: nothing thinner than 0.04
+    if rot: d["rot"] = list(rot)
+    if glow: d["glow"] = True
+    return d
+def _leaves(y, r=0.35, n=5, c=4):
+    return [_p("sphere", (r, r * 2.2, r), (math.cos(i * 6.283 / n) * r * 0.6, y + (i % 2) * 0.2, math.sin(i * 6.283 / n) * r * 0.6), c, (0, 0, (i % 3 - 1) * 20)) for i in range(n)]
+PROP_LIBRARY = {
+    "lab": [
+        ("Lab bench", "floor", "a steel bench with flasks", [_p("rbox", (1.5, 0.9, 0.7), (0, 0.45, 0), 3), _p("box", (1.6, 0.06, 0.8), (0, 0.93, 0), 5),
+            _p("cyl", (0.16, 0.3, 0.16), (-0.5, 1.11, 0), 0), _p("cone", (0.22, 0.28, 0.22), (-0.15, 1.1, 0.1), 4), _p("cyl", (0.1, 0.4, 0.1), (0.25, 1.16, -0.1), 6),
+            _p("sphere", (0.22, 0.22, 0.22), (0.55, 1.07, 0.05), 7), _p("box", (1.4, 0.04, 0.04), (0, 0.6, 0.36), 2)]),
+        ("Microscope", "desk", "a chunky microscope", [_p("rbox", (0.36, 0.06, 0.3), (0, 0.03, 0), 2), _p("rbox", (0.08, 0.4, 0.1), (0, 0.24, -0.1), 3),
+            _p("cyl", (0.1, 0.32, 0.1), (0, 0.38, 0.02), 2, (25, 0, 0)), _p("box", (0.24, 0.03, 0.2), (0, 0.16, 0.03), 5), _p("cyl", (0.05, 0.08, 0.05), (0, 0.56, -0.05), 0, (25, 0, 0))]),
+        ("Flask rack", "desk", "test tubes in a rack", [_p("box", (0.5, 0.05, 0.16), (0, 0.15, 0), 1), _p("box", (0.04, 0.2, 0.16), (-0.24, 0.1, 0), 1), _p("box", (0.04, 0.2, 0.16), (0.24, 0.1, 0), 1),
+            *[_p("cyl", (0.06, 0.28, 0.06), (-0.15 + i * 0.1, 0.17, 0), [0, 4, 6, 7][i]) for i in range(4)]]),
+        ("Formula board", "wall", "a framed chart of elements", [_p("box", (1.2, 0.9, 0.04), (0, 0, 0.02), 3), _p("box", (1.26, 0.96, 0.02), (0, 0, 0.005), 2),
+            *[_p("box", (0.16, 0.16, 0.03), (-0.45 + (i % 6) * 0.18, 0.25 - (i // 6) * 0.2, 0.05), [0, 4, 6, 7, 5][i % 5]) for i in range(18)]]),
+        ("Hanging lamp", "ceiling", "an industrial pendant", [_p("cone", (0.7, 0.4, 0.7), (0, -0.25, 0), 2), _p("sphere", (0.3, 0.3, 0.3), (0, -0.45, 0), 6, glow=True), _p("cyl", (0.12, 0.1, 0.12), (0, -0.03, 0), 5)]),
+    ],
+    "tech": [
+        ("Server rack", "corner", "a rack with blinking lights", [_p("rbox", (0.9, 2.2, 0.8), (0, 1.1, 0), 2), _p("box", (0.75, 1.9, 0.02), (0, 1.15, 0.41), 5),
+            *[_p("box", (0.5, 0.05, 0.02), (-0.05, 0.4 + i * 0.25, 0.43), 2) for i in range(7)], *[_p("sphere", (0.06, 0.06, 0.03), (0.28, 0.4 + i * 0.25, 0.43), [4, 0, 6][i % 3], glow=True) for i in range(7)]]),
+        ("Rubber duck", "desk", "for talking bugs through", [_p("sphere", (0.3, 0.24, 0.36), (0, 0.12, 0), 6), _p("sphere", (0.2, 0.2, 0.2), (0, 0.3, 0.1), 6), _p("cone", (0.08, 0.1, 0.08), (0, 0.29, 0.22), 7, (90, 0, 0)), _p("sphere", (0.04, 0.04, 0.04), (0.06, 0.34, 0.18), 2)]),
+        ("Build light", "wall", "a sign that glows when the build is green", [_p("rbox", (1.2, 0.5, 0.1), (0, 0, 0.05), 2), _p("box", (1.0, 0.3, 0.04), (0, 0, 0.11), 4, glow=True), _p("sphere", (0.12, 0.12, 0.06), (0.48, 0.15, 0.12), 0, glow=True)]),
+        ("Cable spool table", "floor", "a cable drum used as a table", [_p("cyl", (1.2, 0.08, 1.2), (0, 0.04, 0), 1), _p("cyl", (0.6, 0.7, 0.6), (0, 0.43, 0), 0), _p("cyl", (1.2, 0.08, 1.2), (0, 0.82, 0), 1),
+            _p("cyl", (0.14, 0.12, 0.14), (0.3, 0.92, 0.1), 3), _p("box", (0.4, 0.04, 0.3), (-0.2, 0.88, -0.1), 2)]),
+        ("Pendant light", "ceiling", "a round lamp", [_p("sphere", (0.6, 0.45, 0.6), (0, -0.25, 0), 0), _p("sphere", (0.4, 0.2, 0.4), (0, -0.45, 0), 6, glow=True)]),
+    ],
+    "studio": [
+        ("Easel", "floor", "a canvas on a wooden easel", [_p("box", (0.06, 1.9, 0.06), (-0.35, 0.95, 0), 1, (0, 0, 8)), _p("box", (0.06, 1.9, 0.06), (0.35, 0.95, 0), 1, (0, 0, -8)), _p("box", (0.06, 1.7, 0.06), (0, 0.85, -0.4), 1, (-14, 0, 0)),
+            _p("box", (0.9, 0.06, 0.12), (0, 0.75, 0.05), 1), _p("box", (0.9, 0.7, 0.04), (0, 1.15, 0.06), 3), _p("box", (0.4, 0.25, 0.02), (-0.15, 1.2, 0.09), 0), _p("sphere", (0.25, 0.25, 0.02), (0.2, 1.05, 0.09), 6)]),
+        ("Paint pots", "desk", "three pots and a brush", [_p("cyl", (0.14, 0.14, 0.14), (-0.15, 0.07, 0), 0), _p("cyl", (0.14, 0.14, 0.14), (0.02, 0.07, 0.08), 6), _p("cyl", (0.14, 0.14, 0.14), (0.17, 0.07, -0.04), 7),
+            _p("cyl", (0.03, 0.34, 0.03), (0.02, 0.2, 0.08), 1, (0, 0, 15))]),
+        ("Neon sign", "wall", "a glowing squiggle", [_p("rbox", (1.2, 0.7, 0.05), (0, 0, 0.025), 2), _p("torus", (0.4, 0.4, 0.06), (-0.3, 0, 0.08), 0, glow=True), _p("box", (0.5, 0.06, 0.06), (0.25, 0.12, 0.08), 7, glow=True), _p("box", (0.5, 0.06, 0.06), (0.25, -0.1, 0.08), 6, glow=True)]),
+        ("Sculpture", "floor", "stacked shapes on a plinth", [_p("rbox", (0.6, 0.9, 0.6), (0, 0.45, 0), 3), _p("sphere", (0.45, 0.45, 0.45), (0, 1.12, 0), 0), _p("cone", (0.35, 0.5, 0.35), (0, 1.55, 0), 6), _p("torus", (0.4, 0.4, 0.1), (0, 1.12, 0), 7, (0, 45, 0))]),
+        ("Paper lantern", "ceiling", "a big paper lantern", [_p("sphere", (0.8, 0.9, 0.8), (0, -0.5, 0), 3, glow=True), _p("cyl", (0.3, 0.06, 0.3), (0, -0.05, 0), 2), _p("cyl", (0.3, 0.06, 0.3), (0, -0.95, 0), 2)]),
+    ],
+    "cozy": [
+        ("Armchair", "floor", "a deep armchair", [_p("rbox", (1.0, 0.45, 0.9), (0, 0.32, 0), 0), _p("rbox", (1.0, 0.8, 0.25), (0, 0.75, -0.35), 0), _p("rbox", (0.22, 0.55, 0.9), (-0.45, 0.55, 0), 0),
+            _p("rbox", (0.22, 0.55, 0.9), (0.45, 0.55, 0), 0), _p("rbox", (0.55, 0.3, 0.2), (0, 0.72, -0.15), 6), *[_p("cyl", (0.08, 0.12, 0.08), (x, 0.06, z), 1) for x in (-0.4, 0.4) for z in (-0.35, 0.35)]]),
+        ("Small bookcase", "corner", "books and a plant", [_p("rbox", (1.0, 1.8, 0.4), (0, 0.9, -0.05), 1), *[_p("box", (0.9, 0.04, 0.36), (0, 0.3 + i * 0.5, 0.02), 1) for i in range(3)],
+            *[_p("box", (0.08, 0.36, 0.26), (-0.36 + i * 0.1, 0.5 + (i // 4) * 0.5, 0.04), [0, 6, 7, 3, 4, 2][i % 6]) for i in range(8)], _p("cyl", (0.2, 0.18, 0.2), (0.3, 1.89, 0), 3), *_leaves(2.0, 0.18, 4)]),
+        ("Cushion pile", "floor", "floor cushions", [_p("rbox", (0.8, 0.22, 0.8), (0, 0.11, 0), 0), _p("rbox", (0.7, 0.2, 0.7), (0.05, 0.32, 0.02), 6, (0, 20, 0)), _p("rbox", (0.6, 0.18, 0.6), (-0.03, 0.51, 0), 7, (0, -15, 0))]),
+        ("String lights", "ceiling", "warm bulbs on a wire", [_p("box", (1.1, 0.02, 0.02), (0, -0.05, 0), 2), *[_p("sphere", (0.1, 0.13, 0.1), (-0.5 + i * 0.2, -0.13 - (0.06 if i % 2 else 0), 0), 6, glow=True) for i in range(6)]]),
+        ("Framed picture", "wall", "a landscape in a wooden frame", [_p("box", (1.1, 0.8, 0.05), (0, 0, 0.025), 1), _p("box", (0.95, 0.65, 0.02), (0, 0, 0.06), 3), _p("box", (0.95, 0.25, 0.02), (0, -0.2, 0.07), 4), _p("cone", (0.4, 0.3, 0.02), (0.15, 0, 0.075), 0), _p("sphere", (0.12, 0.12, 0.02), (-0.3, 0.18, 0.075), 6)]),
+        ("Candle", "desk", "a candle on a dish", [_p("cyl", (0.3, 0.03, 0.3), (0, 0.015, 0), 5), _p("cyl", (0.14, 0.24, 0.14), (0, 0.15, 0), 3), _p("cone", (0.06, 0.1, 0.06), (0, 0.32, 0), 6, glow=True)]),
+    ],
+    "war": [
+        ("Map table", "floor", "a table with a lit map", [_p("rbox", (1.5, 0.85, 1.1), (0, 0.42, 0), 2), _p("box", (1.4, 0.04, 1.0), (0, 0.87, 0), 0, glow=True), _p("cyl", (0.1, 0.16, 0.1), (-0.3, 0.97, 0.2), 7), _p("cyl", (0.1, 0.16, 0.1), (0.35, 0.97, -0.15), 6), _p("cone", (0.12, 0.2, 0.12), (0.1, 0.99, 0.25), 3)]),
+        ("Alert beacon", "ceiling", "a red rotating light", [_p("cyl", (0.4, 0.15, 0.4), (0, -0.08, 0), 2), _p("sphere", (0.36, 0.36, 0.36), (0, -0.3, 0), 7, glow=True)]),
+        ("Radio", "desk", "a field radio", [_p("rbox", (0.5, 0.3, 0.25), (0, 0.15, 0), 4), _p("cyl", (0.1, 0.03, 0.1), (-0.12, 0.2, 0.13), 2, (90, 0, 0)), _p("box", (0.16, 0.12, 0.02), (0.1, 0.17, 0.13), 3), _p("cyl", (0.02, 0.4, 0.02), (0.2, 0.5, -0.05), 5)]),
+        ("Status wall", "wall", "screens with live dials", [_p("rbox", (1.2, 0.8, 0.08), (0, 0, 0.04), 2), *[_p("box", (0.5, 0.3, 0.02), (-0.28 + (i % 2) * 0.56, 0.18 - (i // 2) * 0.36, 0.09), [4, 0, 6, 7][i], glow=True) for i in range(4)]]),
+        ("Crate stack", "corner", "supply crates", [_p("rbox", (0.9, 0.7, 0.9), (0, 0.35, 0), 1), _p("rbox", (0.7, 0.6, 0.7), (0.05, 1.0, 0.03), 1, (0, 15, 0)), _p("box", (0.92, 0.08, 0.92), (0, 0.35, 0), 2), _p("box", (0.4, 0.2, 0.02), (0, 0.35, 0.46), 6)]),
+    ],
+    "garden": [
+        ("Planter box", "floor", "a long box of plants", [_p("rbox", (1.5, 0.5, 0.6), (0, 0.25, 0), 1), *_leaves(0.75, 0.3, 4), *[_p("sphere", (0.14, 0.14, 0.14), (-0.55 + i * 0.36, 0.62, 0.15), [7, 6, 0, 3][i]) for i in range(4)]]),
+        ("Potted tree", "corner", "a small tree", [_p("cyl", (0.6, 0.55, 0.6), (0, 0.27, 0), 3), _p("cyl", (0.12, 1.2, 0.12), (0, 1.1, 0), 1), _p("sphere", (1.1, 0.9, 1.1), (0, 1.9, 0), 4), _p("sphere", (0.7, 0.6, 0.7), (0.3, 2.3, 0.1), 4)]),
+        ("Hanging plant", "ceiling", "a basket with trailing leaves", [_p("sphere", (0.5, 0.35, 0.5), (0, -0.35, 0), 1), *_leaves(-0.4, 0.2, 5)]),
+        ("Watering can", "desk", "a green watering can", [_p("cyl", (0.26, 0.26, 0.2), (0, 0.13, 0), 4), _p("cyl", (0.04, 0.3, 0.04), (0.18, 0.2, 0), 4, (0, 0, -55)), _p("torus", (0.2, 0.2, 0.04), (-0.05, 0.3, 0), 4)]),
+        ("Birdhouse", "wall", "a little wooden birdhouse", [_p("rbox", (0.5, 0.55, 0.4), (0, -0.1, 0.2), 1), _p("cone", (0.7, 0.35, 0.5), (0, 0.32, 0.2), 7), _p("cyl", (0.12, 0.02, 0.12), (0, -0.05, 0.41), 2, (90, 0, 0))]),
+        ("Flower pot", "floor", "a pot of tall flowers", [_p("cyl", (0.5, 0.5, 0.5), (0, 0.25, 0), 0), *[_p("cyl", (0.04, 0.8, 0.04), (-0.12 + i * 0.12, 0.85, 0), 4) for i in range(3)], *[_p("sphere", (0.2, 0.2, 0.2), (-0.12 + i * 0.12, 1.28, 0), [7, 6, 3][i]) for i in range(3)]]),
+    ],
+    "workshop": [
+        ("Workbench", "floor", "a heavy wooden bench", [_p("box", (1.6, 0.12, 0.8), (0, 0.9, 0), 1), *[_p("box", (0.1, 0.85, 0.1), (x, 0.42, z), 1) for x in (-0.7, 0.7) for z in (-0.3, 0.3)],
+            _p("box", (1.4, 0.06, 0.6), (0, 0.25, 0), 1), _p("rbox", (0.3, 0.2, 0.2), (-0.5, 1.06, 0), 7), _p("box", (0.06, 0.3, 0.06), (0.4, 1.1, 0.1), 5, (0, 0, 30))]),
+        ("Pegboard", "wall", "tools on a pegboard", [_p("box", (1.2, 0.9, 0.04), (0, 0, 0.02), 6), _p("box", (0.05, 0.5, 0.04), (-0.4, 0, 0.07), 5), _p("torus", (0.25, 0.25, 0.05), (-0.1, 0.1, 0.07), 7),
+            _p("box", (0.06, 0.4, 0.04), (0.15, -0.05, 0.07), 1), _p("box", (0.25, 0.08, 0.04), (0.38, 0.2, 0.07), 2), _p("cyl", (0.08, 0.3, 0.08), (0.38, -0.15, 0.08), 0)]),
+        ("Toolbox", "desk", "a red toolbox", [_p("rbox", (0.5, 0.25, 0.25), (0, 0.13, 0), 7), _p("box", (0.52, 0.03, 0.27), (0, 0.2, 0), 2), _p("torus", (0.2, 0.12, 0.04), (0, 0.29, 0), 2)]),
+        ("Crate stack", "corner", "parts crates", [_p("rbox", (0.9, 0.7, 0.9), (0, 0.35, 0), 1), _p("rbox", (0.7, 0.6, 0.7), (0.05, 1.0, 0.03), 1, (0, 15, 0)), _p("box", (0.92, 0.08, 0.92), (0, 0.35, 0), 2)]),
+        ("Work lamp", "ceiling", "a cage lamp", [_p("cone", (0.6, 0.35, 0.6), (0, -0.2, 0), 6), _p("sphere", (0.25, 0.25, 0.25), (0, -0.38, 0), 3, glow=True), _p("torus", (0.4, 0.4, 0.04), (0, -0.4, 0), 2, (90, 0, 0))]),
+    ],
+    "biz": [
+        ("Water cooler", "floor", "a water cooler", [_p("rbox", (0.5, 1.0, 0.5), (0, 0.5, 0), 3), _p("cyl", (0.4, 0.5, 0.4), (0, 1.27, 0), 0), _p("box", (0.1, 0.06, 0.06), (-0.1, 0.8, 0.27), 7), _p("box", (0.1, 0.06, 0.06), (0.1, 0.8, 0.27), 0)]),
+        ("Globe", "desk", "a globe on a stand", [_p("cyl", (0.24, 0.04, 0.24), (0, 0.02, 0), 1), _p("cyl", (0.04, 0.1, 0.04), (0, 0.08, 0), 1), _p("sphere", (0.36, 0.36, 0.36), (0, 0.32, 0), 0), _p("torus", (0.42, 0.42, 0.03), (0, 0.32, 0), 6, (0, 90, 20))]),
+        ("Trophy", "desk", "the quarter's trophy", [_p("rbox", (0.24, 0.1, 0.24), (0, 0.05, 0), 2), _p("cyl", (0.05, 0.16, 0.05), (0, 0.18, 0), 6), _p("cyl", (0.26, 0.24, 0.26), (0, 0.38, 0), 6), _p("torus", (0.14, 0.14, 0.03), (-0.14, 0.4, 0), 6, (0, 90, 0)), _p("torus", (0.14, 0.14, 0.03), (0.14, 0.4, 0), 6, (0, 90, 0))]),
+        ("Growth chart", "wall", "a framed chart going up", [_p("box", (1.1, 0.8, 0.04), (0, 0, 0.02), 3), *[_p("box", (0.14, 0.15 + i * 0.13, 0.03), (-0.36 + i * 0.18, -0.3 + (0.15 + i * 0.13) / 2, 0.05), 0 if i < 4 else 4) for i in range(5)]]),
+        ("Potted palm", "corner", "a tall palm", [_p("cyl", (0.6, 0.6, 0.6), (0, 0.3, 0), 2), _p("cyl", (0.1, 1.4, 0.1), (0, 1.3, 0), 1), *[_p("sphere", (0.25, 0.08, 0.9), (math.cos(i * 1.257) * 0.35, 2.05, math.sin(i * 1.257) * 0.35), 4, (0, (180 - i * 72) % 360 - 180, 15)) for i in range(5)]]),
+    ],
+    "sea": [
+        ("Life ring", "wall", "a red and white life ring", [_p("torus", (0.9, 0.9, 0.2), (0, 0, 0.1), 7), _p("box", (0.2, 0.2, 0.22), (0.38, 0, 0.1), 3), _p("box", (0.2, 0.2, 0.22), (-0.38, 0, 0.1), 3)]),
+        ("Surfboard", "corner", "a surfboard against the wall", [_p("sphere", (0.55, 2.3, 0.1), (0, 1.15, 0), 0, (-8, 0, 0)), _p("box", (0.06, 2.0, 0.11), (0, 1.15, 0.01), 3, (-8, 0, 0))]),
+        ("Aquarium", "floor", "a fish tank on a stand", [_p("rbox", (1.3, 0.7, 0.6), (0, 0.35, 0), 2), _p("box", (1.3, 0.7, 0.55), (0, 1.05, 0), 0, glow=True), _p("sphere", (0.2, 0.12, 0.06), (-0.3, 1.1, 0.29), 6), _p("sphere", (0.16, 0.1, 0.06), (0.25, 0.95, 0.29), 7), _p("cone", (0.12, 0.3, 0.06), (0.4, 0.85, 0.29), 4)]),
+        ("Beach ball", "floor", "a striped beach ball", [_p("sphere", (0.6, 0.6, 0.6), (0, 0.3, 0), 3), _p("torus", (0.62, 0.62, 0.08), (0, 0.3, 0), 7), _p("torus", (0.62, 0.62, 0.08), (0, 0.3, 0), 0, (0, 90, 0))]),
+        ("Fish mobile", "ceiling", "paper fish on strings", [_p("box", (1.0, 0.03, 0.03), (0, -0.05, 0), 1), *[_p("sphere", (0.3, 0.16, 0.08), (-0.4 + i * 0.4, -0.4 - (i % 2) * 0.15, 0), [6, 0, 7][i]) for i in range(3)], *[_p("cone", (0.1, 0.14, 0.04), (-0.23 + i * 0.4, -0.4 - (i % 2) * 0.15, 0), [6, 0, 7][i], (0, 0, 90)) for i in range(3)]]),
+    ],
+    "retro": [
+        ("Arcade cabinet", "corner", "an old arcade machine", [_p("rbox", (0.8, 1.9, 0.75), (0, 0.95, 0), 0), _p("box", (0.6, 0.45, 0.04), (0, 1.4, 0.38), 2), _p("box", (0.5, 0.35, 0.02), (0, 1.4, 0.4), 4, glow=True),
+            _p("box", (0.75, 0.1, 0.35), (0, 1.0, 0.45), 2), _p("sphere", (0.08, 0.08, 0.08), (-0.15, 1.1, 0.5), 7), _p("cyl", (0.07, 0.03, 0.07), (0.15, 1.07, 0.5), 6), _p("box", (0.7, 0.18, 0.04), (0, 1.75, 0.38), 6, glow=True)]),
+        ("Neon arrow", "wall", "a glowing arrow", [_p("rbox", (1.2, 0.6, 0.05), (0, 0, 0.025), 2), _p("box", (0.6, 0.08, 0.06), (-0.1, 0, 0.08), 0, glow=True), _p("box", (0.3, 0.08, 0.06), (0.25, 0.1, 0.08), 0, glow=True, rot=(0, 0, -35)), _p("box", (0.3, 0.08, 0.06), (0.25, -0.1, 0.08), 0, glow=True, rot=(0, 0, 35))]),
+        ("Jukebox", "floor", "a jukebox", [_p("rbox", (0.9, 1.3, 0.6), (0, 0.65, 0), 1), _p("cyl", (0.9, 0.6, 0.6), (0, 1.3, 0), 0, (90, 0, 0)), _p("box", (0.6, 0.3, 0.02), (0, 0.85, 0.31), 6, glow=True), _p("box", (0.6, 0.25, 0.02), (0, 0.4, 0.31), 2)]),
+        ("Pixel lamp", "desk", "a blocky lamp", [*[_p("box", (0.12, 0.12, 0.12), (-0.12 + (i % 3) * 0.12, 0.06 + (i // 3) * 0.12, 0), [0, 6, 7][i % 3], glow=i >= 3) for i in range(6)]]),
+        ("Disco ball", "ceiling", "a mirror ball", [_p("sphere", (0.6, 0.6, 0.6), (0, -0.35, 0), 5), _p("cyl", (0.1, 0.06, 0.1), (0, -0.03, 0), 2)]),
+    ],
+}
+PROP_THEMES = [("war", r"war ?room|\bops\b|incident|command|alert|on-?call|security|monitor|mission|urgent"),
+               ("garden", r"garden|green|plant|nature|forest|\beco|botan|organic|leaf|jungle"),
+               ("workshop", r"workshop|maker|hardware|tool|craft|repair|robot|factory|garage|wood ?work"),
+               ("sea", r"\bsea\b|ocean|beach|surf|marine|nautical|boat|island|harbou?r"),
+               ("retro", r"retro|arcade|\bgames?\b|neon|80s|pixel|synth|playful"),
+               ("studio", r"design|studio|\bart\b|creative|brand|video|music|photo|paint|content|marketing"),
+               ("cozy", r"cozy|cosy|warm|calm|quiet|home|library|books?|reading|soft|relax"),
+               ("lab", r"\blab\b|research|experiment|scien|chem|\bbio|benchmark|evaluat|model"),
+               ("biz", r"sales|client|customer|business|financ|account|deal|partner|legal|proposal|tender"),
+               ("tech", r"code|software|engineer|\bdev|\bapi\b|server|platform|infra|data|cloud|\bapps?\b")]
+KIND_THEME = {"engineering": "tech", "research": "lab", "business": "biz", "custom": "cozy"}
+
+def props_palette(color):
+    c = color.lower() if isinstance(color, str) and _HEXRE.fullmatch(color) else "#5b6ee1"
+    return [c, "#c8a27a", "#2d3246", "#f3ead9", "#3bb273", "#8b93a6", "#fbbf24", "#f05a5a"]
+
+def props_rules(purpose, vibe="", kind=None, color=None, seed=0):
+    """Props from the library: the themes the vibe and the purpose name (the vibe first), then the kind's own."""
+    import random
+    themes = []
+    for text in (vibe or "", purpose or ""):
+        for t, pat in PROP_THEMES:
+            if re.search(pat, text.lower()) and t not in themes: themes.append(t)
+    k = KIND_THEME.get(kind) or "cozy"
+    if k not in themes: themes.append(k)
+    rnd = random.Random(int(seed or 0))
+    picks, used, names = [], {}, set()
+    pools = [list(PROP_LIBRARY[t]) for t in themes]
+    if seed:   # another draw: each theme's props in another order, the themes too (the vibe's still leads)
+        for p in pools: rnd.shuffle(p)
+        head, rest = pools[:1], pools[1:]; rnd.shuffle(rest); pools = head + rest
+    while any(pools) and len(picks) < 8:   # one from each theme in turn, so every theme shows
+        for pool in pools:
+            while pool:
+                name, hint, about, parts = pool.pop(0)
+                if name in names or used.get(hint, 0) >= PROP_HINTS[hint]: continue
+                picks.append({"name": name, "hint": hint, "about": about, "parts": parts}); names.add(name); used[hint] = used.get(hint, 0) + 1
+                break
+            if len(picks) >= 8: break
+    recipe, _ = clean_props({"palette": props_palette(color), "props": picks})
+    return {**recipe, "_source": "rules", "_themes": themes, "_seed": int(seed or 0)}
+
+PROPS_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["palette", "props"], "properties": {
+    "palette": {"type": "array", "minItems": 2, "maxItems": 8, "items": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"}},
+    "props": {"type": "array", "minItems": 4, "maxItems": 10, "items": {"type": "object", "additionalProperties": False, "required": ["name", "about", "hint", "parts"], "properties": {
+        "name": {"type": "string", "maxLength": 40}, "about": {"type": "string", "maxLength": 80}, "hint": {"type": "string", "enum": list(PROP_HINTS)},
+        "parts": {"type": "array", "minItems": 1, "maxItems": 40, "items": {"type": "object", "additionalProperties": False, "required": ["shape", "size", "pos", "color"], "properties": {
+            "shape": {"type": "string", "enum": list(PROP_SHAPES)},
+            "size": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}},
+            "pos": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}},
+            "rot": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}},
+            "color": {"type": "integer", "minimum": 0, "maximum": 7}, "glow": {"type": "boolean"}}}}}}}}}
+def props_prompt(purpose, vibe, kind, color, seed):
+    return ("You design 3D props for one floor of a cosy low-poly office of AI agents (a chibi, KayKit-like style: chunky "
+            "rounded shapes, flat colours, no text, no logos). Answer with ONE JSON object and nothing else, matching this JSON "
+            f"schema: {json.dumps(PROPS_SCHEMA)}\n"
+            "How a prop is made: a list of parts, each one primitive: rbox (a box with rounded edges, the main shape of most "
+            "things), box, cyl (cylinder, axis up), cone (tip up), sphere, torus (a ring standing in the x-y plane, size[2] is "
+            "its thickness). size is the part's bounding box [width, height, depth] before rotation, pos its centre, rot its "
+            "rotation in degrees [x, y, z]. Units: a person is 1.9 tall, a desk top is at 1.0, a chair seat at 0.5. y is up, "
+            "+z faces the room. The prop's origin is the centre of its base on the floor; parts sit at y >= 0. "
+            "hint is where it goes: floor (stands in the room, at most 1.6 wide and 2.4 tall, at most 6), corner (tall things "
+            "for a corner, at most 1.4 wide and 2.6 tall, at most 3), wall (hangs on a wall facing +z, its back at z = 0, at most "
+            "1.2 by 1.2 and 0.3 deep, at most 3), desk (small things for a table top, at most 0.6 a side, at most 3), ceiling "
+            "(hangs from above: parts at y <= 0, the top at y = 0, at most 1.2 a side, at most 3). Bigger props are scaled down. "
+            "color is an index into palette: give 4 to 8 colours that fit the vibe, the first one the floor's colour "
+            f"{color}; glow: true for lights, screens and neon. Make 6 to 9 props, 3 to 20 parts each: silhouette first, "
+            "chunky (no part thinner than 0.04), details as colour, recognisable at a glance. Things that say what this floor "
+            "is for and how it should feel; not desks, chairs, computers, a sofa or a whiteboard (the room has those). "
+            f"name: 1 to 3 words; about: a short phrase.\nPurpose: {purpose}\nVibe: {vibe or '-'}\nKind: {kind}\n"
+            + (f"Variation {seed}: make a different set from the obvious first one.\n" if seed else ""))
+
+def props_llm(purpose, vibe="", kind=None, color=None, seed=0):
+    """Claude Code's props, cleaned; the rule-based ones when that does not work (with "_why")."""
+    base = props_rules(purpose, vibe, kind, color, seed)
+    def fallback(why): return {**base, "_why": why}
+    exe = claude_bin()
+    if not exe: return fallback("Claude Code (claude) is not installed here")
+    col = color if isinstance(color, str) and _HEXRE.fullmatch(color) else props_palette(None)[0]
+    cmd = [exe, "-p", props_prompt(purpose, vibe, kind or "custom", col, int(seed or 0)), "--output-format", "json", "--json-schema", json.dumps(PROPS_SCHEMA),
+           "--tools", "", "--no-session-persistence", "--strict-mcp-config"]
+    import tempfile
+    try:
+        with tempfile.TemporaryDirectory(prefix="office-props-") as cwd:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=PROPS_TIMEOUT, cwd=cwd, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired: return fallback(f"Claude Code did not answer within {PROPS_TIMEOUT} s")
+    except OSError as e: return fallback(f"Claude Code could not be started: {e}")
+    if r.returncode: return fallback(f"Claude Code failed (exit {r.returncode}): {(r.stderr or r.stdout).strip()[-200:]}")
+    d = parse_llm(r.stdout)
+    if isinstance(d, dict) and "props" not in d and isinstance(d.get("structured_output"), dict): d = d["structured_output"]
+    if not isinstance(d, dict) or not isinstance(d.get("props"), list): return fallback("Claude Code's answer was not a props object")
+    recipe, notes = clean_props(d)
+    if len(recipe["props"]) < 2: return fallback("Claude Code's props did not pass the validation: " + "; ".join(notes[:3]))
+    return {**recipe, "_source": "llm", "_seed": int(seed or 0), **({"_notes": notes} if notes else {})}
+
+def floor_props_path(f): return os.path.join(f["teamDir"], PROPS_FILE)
+def write_props(team_dir, recipe):
+    """Write the cleaned recipe to <team folder>/look/props.json (atomically). Returns the cleaned recipe."""
+    clean, _ = clean_props(recipe)
+    os.makedirs(os.path.join(team_dir, "look"), exist_ok=True)
+    p = os.path.join(team_dir, PROPS_FILE); t = p + ".tmp"
+    with open(t, "w", encoding="utf-8") as fh: json.dump(clean, fh, indent=1, ensure_ascii=False); fh.write("\n")
+    os.replace(t, p); return clean
+def set_props(key, src):
+    """--set-props: an existing floor's props, from a file, stdin, or none (removed). Its registry entry's look says so."""
+    f = REG.get(key)
+    if not f: print(f"no floor {key} (office-floors ls)", file=sys.stderr); return 1
+    if not os.path.isdir(f["teamDir"]): print(f"{f['name']}: its team folder {f['teamDir']} does not exist", file=sys.stderr); return 1
+    p = floor_props_path(f)
+    if src == "none":
+        if os.path.exists(p): os.remove(p)
+        recipe = None
+    else:
+        try: recipe = json.load(sys.stdin) if src == "-" else json.load(open(src, encoding="utf-8"))
+        except Exception as e: print(f"the props are not valid JSON: {e}", file=sys.stderr); return 2
+        _, notes = clean_props(recipe)
+        for n in notes: print("NOTE: " + n)
+        recipe = write_props(f["teamDir"], recipe)
+        if not recipe["props"]: os.remove(p); print("no usable props: nothing written", file=sys.stderr); return 1
+    raw = REG.raw()
+    if raw is not None:   # the registry says where the props are (the floor's server reads the file either way)
+        for e in raw:
+            if int(e["port"]) == f["port"]:
+                look = dict(e["look"]) if isinstance(e.get("look"), dict) else REG.look_of(REG.normalize(e)["color"])
+                if recipe: look["props"] = PROPS_FILE
+                else: look.pop("props", None)
+                e["look"] = look
+        REG.save(raw)
+    if recipe:
+        print(f"ok: {p.replace(HOME, '~')}: {len(recipe['props'])} props")
+        for l in props_lines(recipe): print("  " + l)
+    else: print(f"ok: {f['name']} has no props now")
+    print(f"Reload {f['name']}'s page to see them (no restart needed).")
+    return 0
+
 # ------------------------------------------------------------------ the plan
 def plan(spec, repo):
     """Validate the spec and work out everything the build would do. Never writes."""
@@ -342,16 +651,25 @@ def plan(spec, repo):
     focus = spec.get("focus") or ""
     if not isinstance(focus, str) or len(focus) > 1200: E.append("focus: one paragraph of at most 1200 characters"); focus = ""
     focus = " ".join(focus.split())
+    # the room's props (office-new-floor --props / --props-llm, chosen in the wizard): cleaned here, written on --apply
+    props = None
+    if spec.get("props") is not None:
+        if not isinstance(spec["props"], dict): E.append("props: a props recipe ({\"palette\", \"props\"}, from office-new-floor --props) or nothing")
+        else:
+            props, pnotes = clean_props(spec["props"])
+            W += [f"props: {n}" for n in pnotes]
+            if not props["props"]: props = None; W.append("props: none of them is usable: the floor gets no props")
     app = "biz-office" if kind == "business" else "team-office"
     entry = {"id": fid, "name": name, "port": port, "dir": rel, "app": app, "kind": kind, "color": color,
              "purpose": str(spec.get("purpose") or ""), "vibe": str(spec.get("vibe") or ""), "layout": layout}
     code = kind == "engineering" or bool(spec.get("writesCode"))
     if code and "verification" not in byrole: W.append("no one plays Verification: the lead owns the verification kits (kitOwner)")
     if not mstack and code: W.append("mstack is off on a floor that writes code: the evidence gate still runs, the mx- skills are not installed")
-    floor = {**entry, "focus": focus, "teamDir": d, "lead": lead, "mstack": mstack, "cards": board, "writesCode": code, "launcher": REG.launcher(fid)}
+    floor = {**entry, "focus": focus, "props": props, "teamDir": d, "lead": lead, "mstack": mstack, "cards": board, "writesCode": code, "launcher": REG.launcher(fid)}
     create = [f"~/{rel}/team.json", f"~/{rel}/PROTOCOL.md", f"~/{rel}/memory/ (one file per person)",
               f"~/{rel}/handovers/, reports/" + (", evidence/, verify/registry.json, work/lanes/, garden/ledger.tsv, proposals/" if code else "")]
     if mstack: create.append(f"~/{rel}/.claude/skills/mx-* (the {len(glob.glob(f'{repo}/mstack/skills/mx-*/SKILL.md')) if repo else 44} mstack skills) and .claude/agents/ (mx-worker, mx-comment-sicko)")
+    if props: create.append(f"~/{rel}/{PROPS_FILE} ({len(props['props'])} props for the 3D room)")
     create += [f"~/.claude/agents/{p['slug']}.md ({p['name']}, {p['role']})" for p in people]
     create.append(f"~/.local/bin/{REG.launcher(fid)} (start|stop|ls|runtime the floor's people)")
     change = [f"~/.omniloy-team/floors.json: add {name} on {port} ({app})" + ("" if REG.raw() is not None else ", writing the file from the floors running now")]
@@ -385,6 +703,8 @@ def show(pl):
         L += [f"New floor: {f['name']} (id {f['id']}, port {f['port']}, {f['kind']}, app {f['app']}, colour {f['color']})",
               f"  purpose: {f['purpose'] or '-'}", f"  vibe:    {f['vibe'] or '-'}", f"  layout:  {f['layout']}",
               *([f"  focus:   {f['focus']}"] if f.get("focus") else []),
+              f"  props:   {len(f['props']['props']) if f.get('props') else 'none'}" + (" (built from shapes in the room's style; they go where the room has space)" if f.get("props") else ""),
+              *[f"           {l}" for l in (props_lines(f["props"]) if f.get("props") else [])],
               f"  mstack:  {'on' if f['mstack'] else 'off'}  ({MSTACK_NOTE})",
               "  cards:   " + (f"Jira {f['cards']['jira']['site']}, project {f['cards']['jira']['project']}" if f["cards"] and "jira" in f["cards"]
                                 else f"local board, prefix {f['cards']['localBoard']['prefix']}" if f["cards"] else "-") + ("; evidence gate on" if f["cards"] else ""),
@@ -576,6 +896,9 @@ def apply(pl, repo, start):
     if f["mstack"]: r.mstack(f["id"], d)
     else: r.work_dirs(d); print(f"ok: {d}: work folders (mstack off)")
     entry = {k: f[k] for k in ("id", "name", "port", "dir", "app", "kind", "color", "purpose", "vibe", "layout")}
+    if f.get("props"):
+        n = len(write_props(d, f["props"])["props"]); print(f"ok: {d}/{PROPS_FILE} ({n} props)")
+        entry["look"] = {**REG.look_of(f["color"]), "props": PROPS_FILE}
     errs = REG.add(entry)
     if errs: print("FAILED to add the floor to the registry: " + "; ".join(errs) + f" (the folder {d} was built; add it with office-floors add)"); return 1
     print(f"ok: {REG.path()}: {f['name']} on {f['port']}")
@@ -603,6 +926,34 @@ def main(a):
         q = wizard_info(repo_dir(a))
         if q is None: print("setup/new-floor-questions.json was not found (give --repo DIR)", file=sys.stderr); return 1
         print(json.dumps(q, indent=2, ensure_ascii=False)); return 0
+    if "--set-props" in a:
+        i = a.index("--set-props")
+        if len(a) < i + 3: print("--set-props needs the floor (port or id) and a props file, - for stdin, or none", file=sys.stderr); return 2
+        return set_props(a[i + 1], a[i + 2])
+    for flag in ("--props", "--props-llm"):
+        if flag in a:
+            purpose = opt(flag); purpose = None if purpose is None or purpose.startswith("--") else purpose
+            vibe, kind, color, seed = opt("--vibe"), opt("--kind"), opt("--color"), opt("--seed") or "0"
+            if opt("--floor"):   # an existing floor: what it is for and how it should feel come from the registry
+                f = REG.get(opt("--floor"))
+                if not f: print(f"no floor {opt('--floor')} (office-floors ls)", file=sys.stderr); return 1
+                try: t = json.load(open(os.path.join(f["teamDir"], "team.json")))
+                except Exception: t = {}
+                purpose = purpose or f.get("purpose") or t.get("purpose") or f["name"]
+                vibe = vibe if vibe is not None else (f.get("vibe") or t.get("vibe") or "")
+                kind, color = kind or f["kind"], color or f["color"]
+            if not purpose or not purpose.strip(): print(f"{flag} needs the purpose in quotes (or --floor ID)", file=sys.stderr); return 2
+            if not re.fullmatch(r"\d{1,9}", seed): print("--seed is a whole number", file=sys.stderr); return 2
+            kind = kind if kind in KINDS else suggest(purpose)["kind"]
+            r = (props_llm if flag == "--props-llm" else props_rules)(purpose, vibe or "", kind, color, int(seed))
+            if opt("--out"):   # the recipe to a file, the summary to the screen: what is shown is what gets used
+                out = os.path.expanduser(opt("--out")); os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+                with open(out, "w", encoding="utf-8") as fh: json.dump(r, fh, ensure_ascii=False); fh.write("\n")
+            if "--text" in a or opt("--out"):
+                print(f"{len(r['props'])} props ({'Claude Code' if r['_source'] == 'llm' else 'the built-in library'}" + (f"; Claude Code's were not used: {r['_why']}" if r.get("_why") else "") + "):")
+                for l in props_lines(r): print("  " + l)
+            else: print(json.dumps(r, ensure_ascii=False))
+            return 0
     for flag in ("--suggest", "--suggest-llm"):
         if flag in a:
             purpose = opt(flag)
