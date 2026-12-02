@@ -4,6 +4,10 @@
 //   suggest    after the purpose: the builder's rule-based suggestion at once (kind, roles, name, colour, layout);
 //              after the vibe: Claude Code's suggestion as a job (names, roles, how the floor works), used when it
 //              arrives and the team was not edited yet, offered with a button otherwise
+//   props      the last question: props for the 3D room from the purpose and the vibe, POST /api/floors/props (the
+//              built-in library's at once, Claude Code's as a job that replaces them when it arrives), drawn in a small
+//              3D preview (props.js, the same code that draws them in the room; a list when 3D is off), with
+//              Regenerate and "No props". The chosen recipe is part of the spec, so the preview's confirm covers it
 //   preview    POST /api/floors/plan: the builder's own preview, REFUSED lines and all; Create is there only when it
 //              would build, and it sends back the confirm token the preview gave for this exact spec
 //   create     POST /api/floors/create, a job polled until it ends. The build restarts the floors (this one too): the
@@ -75,6 +79,14 @@ html.phone #newfloor .pp { width: 100vw; height: 100dvh; border-radius: 0; borde
 #newfloor footer .msg:empty { display: none; }
 #newfloor footer .msg.err { color: #fca5a5; }
 @media (max-width: 520px) { #newfloor .person { grid-template-columns: 1fr auto; } #newfloor .person .rt { grid-column: 1; } #newfloor .person .rm { grid-column: 2; grid-row: 1 / 4; } }
+#newfloor .pv3d { position: relative; height: 240px; border-radius: 12px; overflow: hidden; background: radial-gradient(ellipse at 50% 30%, #2a3147, #141824); touch-action: none; cursor: grab; }
+html.phone #newfloor .pv3d { height: 200px; }
+#newfloor .pv3d canvas { display: block; width: 100%; height: 100%; }
+#newfloor .pv3d[hidden] { display: none; }
+#newfloor ul.plist { margin: 0; padding-left: 18px; font-size: 13.5px; line-height: 1.6; color: var(--text, #e8eaf2); }
+#newfloor ul.plist small { color: var(--muted, #98a2b8); }
+#newfloor .prow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#newfloor .prow label { flex-direction: row; align-items: center; gap: 8px; font-size: 14px; color: var(--text, #e8eaf2); min-height: 40px; }
 body.embed #newfloor { display: none !important; }`;
   document.head.append(css);
 
@@ -90,6 +102,8 @@ body.embed #newfloor { display: none !important; }`;
   const qOf = (id) => Q.questions.find((q) => q.id === id);
   const say = (t, err) => { const m = $('.msg', foot); m.textContent = t || ''; m.classList.toggle('err', !!err); };
   const KEEP = 'office.newFloorJob';
+  // the props step: what was asked for (purpose, vibe, kind, colour), the draw, the recipe shown, Claude Code's job
+  let pr = { key: '', seed: 0, recipe: null, source: '', why: '', state: '', job: '', none: false };
 
   async function open() {
     opener = document.activeElement;
@@ -109,7 +123,8 @@ body.embed #newfloor { display: none !important; }`;
   }
   function reset() {
     step = 0; sug = null; touched = {}; pv = null; job = null; ai = { job: '', state: '', spec: null, why: '', for: '' };
-    spec = { purpose: '', name: '', vibe: '', kind: '', people: [], layout: '', mstack: true, cards: { localBoard: { prefix: '' } }, color: '', focus: '' };
+    spec = { purpose: '', name: '', vibe: '', kind: '', people: [], layout: '', mstack: true, cards: { localBoard: { prefix: '' } }, color: '', focus: '', props: null };
+    pr = { key: '', seed: 0, recipe: null, source: '', why: '', state: '', job: '', none: false };
     for (const q of Q.questions) if ('default' in q) spec[q.field] = q.default;
   }
   function close() {
@@ -129,6 +144,8 @@ body.embed #newfloor { display: none !important; }`;
       return { name: p.name.trim(), role: p.role.trim(), runtime: p.runtime, herdrName: h, slug: `${h}-${fid}`.slice(0, 41), ...(p.mstackRole && p.role.trim() === p.suggestedRole ? { mstackRole: p.mstackRole } : {}) };
     });
     if (!s.focus) delete s.focus;
+    if (spec.props && spec.props.props && spec.props.props.length) s.props = { version: 1, palette: spec.props.palette, props: spec.props.props }; // notes like _source stay out of the spec
+    else delete s.props;
     return s;
   }
   const personOf = (p, i) => ({ name: /^Person \d+$/.test(p.name) ? '' : p.name, role: p.role, runtime: Q.runtimes.includes(p.runtime) ? p.runtime : Q.runtimes[0], mstackRole: p.mstackRole || '', suggestedRole: p.role, key: `${Date.now()}-${i}` });
@@ -206,7 +223,94 @@ body.embed #newfloor { display: none !important; }`;
         ${spec.people.length < (q.max || 8) ? '<button type="button" class="small" data-addp>+ Add a person</button>' : ''}
         ${spec.focus ? `<label>How this floor works (goes into its protocol)<textarea name="focus" rows="5">${esc(spec.focus)}</textarea></label>` : ''}`;
     }
+    if (q.type === 'props') {
+      return `${head}<div class="note${pr.source === 'llm' ? ' ai' : ''}" data-pnote>${propsNote()}</div>
+        <div class="pv3d" data-pv3d aria-hidden="true"${pr.none ? ' hidden' : ''}></div>
+        <ul class="plist" data-plist${pr.none ? ' hidden' : ''}></ul>
+        <div class="prow"><button type="button" class="small" data-regen${pr.state === 'thinking' && !pr.recipe ? ' disabled' : ''}>Regenerate</button>
+          <label><input type="checkbox" name="noprops"${pr.none ? ' checked' : ''}> No props: the room as it is</label></div>`;
+    }
     return head;
+  }
+  // ---------------------------------------------------------------- the props step
+  const propsKey = () => `${spec.purpose}\n${spec.vibe}\n${spec.kind}\n${spec.color}`;
+  function propsNote() {
+    if (pr.none) return 'No props: the floor gets the room as every floor has it. Untick to get them back.';
+    if (!pr.recipe) return pr.state === 'thinking' ? 'Making props from the purpose and the vibe…' : 'No props yet.';
+    const n = pr.recipe.props.length;
+    if (pr.source === 'llm') return `<b>Designed by Claude</b> from the purpose and the vibe: ${n} props. Drag to turn them; Regenerate for another set.`;
+    if (pr.state === 'thinking') return `${n} props from the built-in library, for now: Claude is designing a set for this floor (up to two minutes) and it replaces these when it arrives. You can go on with these.`;
+    return `${n} props from the built-in library${pr.why ? ` (Claude's were not available: ${esc(pr.why)})` : ''}. Drag to turn them; Regenerate for another set.`;
+  }
+  async function makeProps() { // the library's set at once, then Claude Code's as a job; the newest request wins
+    const mine = { seed: pr.seed, key: propsKey() }, body = { purpose: spec.purpose, vibe: spec.vibe, kind: spec.kind, color: spec.color, seed: pr.seed };
+    pr.key = mine.key; pr.state = 'thinking'; pr.why = ''; pr.job = ''; paintProps();
+    const live = () => pr.key === mine.key && pr.seed === mine.seed;
+    try { const r = await api('/api/floors/props', body); if (live()) { pr.recipe = r.props; pr.source = 'rules'; pr.why = r.props._why || ''; paintProps(); } } catch (e) { if (live()) { pr.state = ''; pr.why = e.message; paintProps(); } return; }
+    let id = '';
+    try { id = (await api('/api/floors/props', { ...body, llm: true })).job; } catch (e) { if (live()) { pr.state = ''; pr.why = e.message; paintProps(); } return; }
+    if (!live()) return;
+    pr.job = id;
+    for (let n = 0; n < 100 && pr.job === id; n++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      let j; try { j = await api(`/api/floors/job?id=${encodeURIComponent(id)}`); } catch { continue; }
+      if (j.state === 'running') continue;
+      if (pr.job !== id) return;
+      const r = j.result; pr.state = ''; pr.job = '';
+      if (r && r._source === 'llm') { pr.recipe = r; pr.source = 'llm'; } else pr.why = (r && r._why) || 'no answer';
+      paintProps(); return;
+    }
+    if (pr.job === id) { pr.state = ''; pr.job = ''; pr.why = 'it took too long'; paintProps(); }
+  }
+  function paintProps() {
+    if (steps()[step] !== 'props') return; // only the props screen changes the spec: a set arriving after it is not used
+    spec.props = pr.none ? null : pr.recipe;
+    const note = $('[data-pnote]', body); if (note) { note.innerHTML = propsNote(); note.classList.toggle('ai', pr.source === 'llm' && !pr.none); }
+    const list = $('[data-plist]', body), host = $('[data-pv3d]', body), regen = $('[data-regen]', body);
+    if (regen) regen.disabled = pr.none || (pr.state === 'thinking' && !pr.recipe);
+    if (list) { list.hidden = pr.none || !pr.recipe; list.innerHTML = pr.recipe ? pr.recipe.props.map((p) => `<li>${esc(p.name)} <small>(${esc(p.hint)}${p.about ? `: ${esc(p.about)}` : ''})</small></li>`).join('') : ''; }
+    if (host) { host.hidden = pr.none || !pr.recipe; if (!host.hidden) preview3d(host, pr.recipe); }
+  }
+  // The 3D preview: props.js's buildPreview on a little stage, drawn only when something changes (a new set, a drag).
+  // No 3D in this browser: the box hides and the list says what they are.
+  let P3 = null;
+  const mixHex = (c, t) => { const n = parseInt(String(c || '#5b6ee1').slice(1), 16) || 0x5b6ee1; return [16, 8, 0].reduce((a, sh) => { const x = (n >> sh) & 255; return a * 256 + Math.round(x + (255 - x) * t); }, 0); };
+  async function preview3d(host, recipe) {
+    try {
+      if (!P3) {
+        const [THREE, { RoundedBoxGeometry }, { mergeGeometries }, props] = await Promise.all([import('three'), import('three/addons/geometries/RoundedBoxGeometry.js'), import('three/addons/utils/BufferGeometryUtils.js'), import('./props.js')]);
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(32, 2, 0.1, 200);
+        const sun = new THREE.DirectionalLight(0xffffff, 2.4); sun.position.set(5, 10, 7); sun.castShadow = true;
+        Object.assign(sun.shadow.camera, { left: -10, right: 10, top: 8, bottom: -8 }); sun.shadow.mapSize.set(1024, 1024);
+        const ground = new THREE.Mesh(new THREE.CircleGeometry(12, 40), new THREE.MeshStandardMaterial({ color: 0xead7b4, roughness: 1 }));
+        ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true;
+        scene.add(new THREE.HemisphereLight(0xffffff, 0x7a6a5a, 1.5), sun, ground);
+        P3 = { THREE, kit: { RoundedBoxGeometry, mergeGeometries }, props, renderer, scene, camera, ground, group: null, width: 4, turn: 0, from: null };
+        const el = renderer.domElement;
+        el.addEventListener('pointerdown', (e) => { P3.from = e.clientX; el.setPointerCapture(e.pointerId); });
+        el.addEventListener('pointermove', (e) => { if (P3.from == null) return; P3.turn += (e.clientX - P3.from) * 0.01; P3.from = e.clientX; draw3d(); });
+        for (const ev of ['pointerup', 'pointercancel']) el.addEventListener(ev, () => { P3.from = null; });
+      }
+      if (host.firstChild !== P3.renderer.domElement) host.replaceChildren(P3.renderer.domElement);
+      if (P3.recipe !== recipe) {
+        if (P3.group) { P3.scene.remove(P3.group); P3.group.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } }); }
+        const { group, width } = P3.props.buildPreview(P3.THREE, P3.kit, recipe);
+        P3.group = group; P3.width = width; P3.recipe = recipe; P3.turn = 0; P3.scene.add(group);
+      }
+      P3.ground.material.color.setHex(mixHex(spec.color, 0.78));
+      draw3d();
+    } catch (e) { console.warn('props preview', e); host.hidden = true; }
+  }
+  function draw3d() {
+    const host = P3 && P3.renderer.domElement.parentNode; if (!host || !host.clientWidth) return;
+    const w = host.clientWidth, h = host.clientHeight, c = P3.camera;
+    P3.renderer.setSize(w, h, false); c.aspect = w / h;
+    const dist = Math.max(5, (P3.width * 0.62) / Math.tan((c.fov * Math.PI) / 360) / c.aspect + 1.5);
+    c.position.set(0, dist * 0.55 + 1.2, dist); c.lookAt(0, 0.9, 0); c.updateProjectionMatrix();
+    P3.group.rotation.y = P3.turn;
+    P3.renderer.render(P3.scene, c);
   }
   function read(q) { // the screen's answers into the spec
     if (!q) return;
@@ -217,6 +321,7 @@ body.embed #newfloor { display: none !important; }`;
     else if (q.type === 'bool') spec[q.field] = radio(q.id) !== 'off';
     else if (q.type === 'cards') spec.cards = radio('cardsKind') === 'jira' ? { jira: { site: Q.jiraSite, project: val('project').trim().toUpperCase() } } : { localBoard: { prefix: val('prefix').trim().toUpperCase() } };
     else if (q.type === 'color') spec.color = radio('color') || spec.color;
+    else if (q.type === 'props') spec.props = pr.none ? null : pr.recipe;
     else if (q.type === 'people') {
       body.querySelectorAll('.person').forEach((row) => { const p = spec.people[Number(row.dataset.i)]; if (!p) return; p.name = $('[name=pname]', row).value; p.role = $('[name=prole]', row).value; p.runtime = $('[name=prt]', row).value; });
       if ($('[name=focus]', body)) spec.focus = val('focus').trim();
@@ -246,6 +351,7 @@ body.embed #newfloor { display: none !important; }`;
     foot.querySelectorAll('button').forEach((b) => b.remove()); say('');
     if (q) {
       body.innerHTML = screen(q);
+      if (q.type === 'props') setTimeout(paintProps); // after layout: the 3D box needs its size
       foot.insertAdjacentHTML('beforeend', `<button type="button" class="pri" data-next>${step === n - 1 ? 'Preview' : 'Next'}</button>`);
     } else if (id === 'preview') {
       const lines = pv ? esc(pv.preview).split('\n').map((l) => (/^REFUSED/.test(l) ? `<span class="bad">${l}</span>` : /^NOTE/.test(l) ? `<span class="warn">${l}</span>` : l)).join('\n') : '';
@@ -275,6 +381,8 @@ body.embed #newfloor { display: none !important; }`;
       if (id === 'purpose' && (!sug || sug.purpose !== spec.purpose)) { say('Suggesting a floor for that…'); await suggestRules(touched.kind ? spec.kind : ''); }
       if (id === 'vibe') suggestAI(); // in the background
       if (id === 'kind' && sug && spec.kind !== sug.kind && !touched.people) { await suggestRules(spec.kind); }
+      if (id === 'props') pr.job = ''; // what is shown is what goes into the preview: a set arriving later is not used
+      if (ids[step + 1] === 'props' && pr.key !== propsKey()) { pr.seed = 0; pr.recipe = null; pr.source = ''; makeProps(); } // in the background
       if (id === 'people' && !touched.layout) { const n = spec.people.length; spec.layout = n <= 3 ? 'studio' : n <= 6 ? 'pods' : 'rows'; }
       step++;
       if (ids[step] === 'preview') { pv = null; render(); pv = await api('/api/floors/plan', { spec: built() }); }
@@ -312,13 +420,17 @@ body.embed #newfloor { display: none !important; }`;
     else if (n === 'prefix' || n === 'project') { touched.cards = true; e.target.value = e.target.value.toUpperCase(); }
     else if (n) touched[n === 'color' ? 'color' : n] = true;
   });
-  el.addEventListener('change', (e) => { if (e.target.name === 'prt') touched.people = true; });
+  el.addEventListener('change', (e) => {
+    if (e.target.name === 'prt') touched.people = true;
+    if (e.target.name === 'noprops') { pr.none = e.target.checked; paintProps(); }
+  });
   el.addEventListener('click', (e) => {
     const t = e.target;
     if (t === el || t.closest('.x') || t.closest('[data-close]')) return close();
     if (t.closest('.back')) { if (busy) return; read(qOf(steps()[step])); step = Math.max(0, step - 1); render(); return; }
     if (t.closest('[data-next]')) return next();
     if (t.closest('[data-create]')) return create();
+    if (t.closest('[data-regen]')) { pr.seed += 1; makeProps(); return; }
     if (t.closest('[data-addp]')) { read(qOf('people')); touched.people = true; spec.people.push({ name: '', role: '', runtime: Q.runtimes[0], mstackRole: '', suggestedRole: '', key: String(Date.now()) }); render(); const last = [...body.querySelectorAll('[name=pname]')].pop(); if (last) last.focus(); return; }
     const rm = t.closest('[data-rm]'); if (rm) { read(qOf('people')); touched.people = true; spec.people.splice(Number(rm.dataset.rm), 1); render(); return; }
     if (t.closest('[data-useai]') && ai.spec) { read(qOf('people')); touched.people = false; touched.name = false; take(ai.spec, 'ai'); ai.state = 'used'; render(); }

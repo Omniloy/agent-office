@@ -461,11 +461,28 @@ def new_floor():
                 c = q["options"][int(a) - 1] if a.isdigit() and 1 <= int(a) <= len(q["options"]) else a.lower()
                 if re.fullmatch(r"#[0-9a-f]{6}", c): S["color"] = c; break
                 print("  a number above or a colour like #7c3aed")
+        elif qid == "props":   # props for the 3D room: Claude Code's design when it answers, the built-in library's otherwise
+            head(q); seed = 0
+            while True:
+                key = (S["purpose"], S.get("vibe", ""), S["kind"], S["color"], seed)
+                if S.get("props_for") != key or S.get("props") is None:
+                    if yes_llm[0]: print("  Asking Claude Code to design them (up to two minutes)...")
+                    r = (B.props_llm if yes_llm[0] else B.props_rules)(S["purpose"], S.get("vibe", ""), S["kind"], S["color"], seed)
+                    if r.get("_why"): print(f"  Claude Code's props were not used ({r['_why']}): the built-in library's instead.")
+                    S["props"] = {k: r[k] for k in ("version", "palette", "props")}; S["props_for"] = key
+                    S["props_src"] = "Claude Code" if r["_source"] == "llm" else "the built-in library"
+                print(f"  {len(S['props']['props'])} props, from {S['props_src']}:")
+                for l in B.props_lines(S["props"]): print("    " + l)
+                a = input("Enter to keep them, r for another set, n for no props: ").strip().lower()
+                if a == "r": seed += 1; continue
+                if a == "n": S["props"] = None; S["props_for"] = None; print("  No props: the room as every floor has it.")
+                return
     def spec():
         fid = sug["id"] if S["name"] == sug["name"] else B.ascii_word(S["name"].split(" ")[0])[:16]
         out = {k: S[k] for k in ("name", "purpose", "vibe", "kind", "layout", "mstack", "cards", "color") if k in S}
         out["id"] = fid
         if S.get("focus"): out["focus"] = S["focus"]
+        if S.get("props"): out["props"] = S["props"]
         out["people"] = []
         for p in S["people"]:
             h = B.ascii_word(p["name"].split(" ")[0])[:16]

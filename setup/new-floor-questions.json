@@ -1,5 +1,5 @@
 {
-  "_about": "The new-floor wizard's questions, in the order they are asked. The one definition: the building view (offices/*/public/js/newfloor.js, through GET /api/floors/questions), Zeus (teams/admin/HANDBOOK.md, 'New floor wizard') and the installer (setup/install.py --new-floor) all read it. Every answer fills the spec field named in `field`; the spec goes to bin/office-new-floor, which previews it, and builds it only after the owner confirms. bin/tests/new-floor-questions.test.py checks this file against the builder and the handbook.",
+  "_about": "The new-floor wizard's questions, in the order they are asked. The one definition: the building view (offices/*/public/js/newfloor.js, through GET /api/floors/questions), Zeus (teams/admin/HANDBOOK.md, 'New floor wizard') and the installer (setup/install.py --new-floor) all read it. Every answer fills the spec field named in `field` (props: a recipe from office-new-floor --props or --props-llm); the spec goes to bin/office-new-floor, which previews it, and builds it only after the owner confirms. bin/tests/new-floor-questions.test.py checks this file against the builder and the handbook.",
   "version": 1,
   "questions": [
     {"id": "purpose", "field": "purpose", "type": "longtext", "required": true,
@@ -10,7 +10,7 @@
      "help": "The floor's name in the menus and on the building (at most 40 characters). Its folder is ~/.omniloy-<id>, the id from the first word."},
     {"id": "vibe", "field": "vibe", "type": "longtext", "required": false,
      "ask": "What should it look and feel like?",
-     "help": "Free text: the mood, materials, things in the room. Kept with the floor for the 3D props made later; nothing is generated now."},
+     "help": "Free text: the mood, materials, things in the room. The room's props are made from it (and from the purpose) at the end."},
     {"id": "kind", "field": "kind", "type": "choice", "required": true, "from": "suggest",
      "ask": "What kind of floor is it?",
      "help": "Pre-chosen from the purpose. Engineering floors write code and get the verification block; business floors run on the business app.",
@@ -49,7 +49,10 @@
     {"id": "color", "field": "color", "type": "color", "required": true, "from": "suggest",
      "ask": "Which colour?",
      "help": "The floor's accent; its slab and walls are derived from it.",
-     "options": ["#2563eb", "#7c3aed", "#0d9488", "#16a34a", "#f59e0b", "#ea580c", "#e11d48", "#ec4899", "#06b6d4", "#84cc16"]}
+     "options": ["#2563eb", "#7c3aed", "#0d9488", "#16a34a", "#f59e0b", "#ea580c", "#e11d48", "#ec4899", "#06b6d4", "#84cc16"]},
+    {"id": "props", "field": "props", "type": "props", "required": false,
+     "ask": "These props for the room?",
+     "help": "Things for the floor's 3D room, made from its purpose and vibe: designed by Claude Code when it is available, from a small built-in library otherwise. Regenerate for another set, or build the floor without props. They are only shapes in the room's style, placed where the room has space (never on desks or paths), and they go into the preview you confirm."}
   ],
   "after": {
     "preview": "The builder's preview (office-new-floor SPEC --plan): everything it would create and change, and REFUSED lines when something clashes. Nothing is built from a preview.",
