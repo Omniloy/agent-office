@@ -24,6 +24,20 @@ class Jobs(unittest.TestCase):
         self.assertTrue(all(x.startswith("line ") for x in cut), "the first line, cut by the window, is left out")
         os.unlink(f.name); self.assertIsNone(A._tail(f.name))
 
+    def test_wait_loops_and_monitor_events(self):
+        self.assertTrue(A.WAITLOOP.search('while pgrep -f "cargo build" >/dev/null; do sleep 10; done; echo built'))
+        self.assertTrue(A.WAITLOOP.search("until [ -s out.txt ]; do sleep 2; done"))
+        self.assertFalse(A.WAITLOOP.search("cargo test 2>&1 | tail -15"))
+        import json
+        f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+        f.write(json.dumps({"message": {"content": [{"type": "tool_use", "id": "t1", "name": "Monitor", "input": {"command": "zsh watch.sh", "description": "game run: errors"}}]}}) + "\n")
+        f.write(json.dumps({"type": "user", "message": {"content": '<task-notification> <summary>Monitor event: "game run: errors"</summary> <event>\x1b[32m24.8 fps\x1b[0m\nEXIT=0</event> </task-notification>'}}) + "\n")
+        f.close()
+        desc, mon = A._conversation(f.name, [])
+        self.assertEqual(mon["game run: errors"]["cmd"], "zsh watch.sh")
+        self.assertEqual(mon["game run: errors"]["events"], ["24.8 fps\nEXIT=0"])
+        os.unlink(f.name)
+
 
 if __name__ == "__main__":
     unittest.main()
