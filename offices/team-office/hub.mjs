@@ -55,7 +55,10 @@ const num = (h) => parseInt(String(h).slice(1), 16);
 export function floorList() {
   return OFFICES.map((o) => {
     let n = 4; try { n = (JSON.parse(readFileSync(path.join(HOME, o.dir, 'team.json'), 'utf8')).personas || []).length || 4; } catch { /* not readable: the usual four */ }
-    return { name: o.name, port: String(o.port), kind: o.kind, floor: num(o.look.floor), wall: num(o.look.wall), line: num(o.look.line), desks: Math.max(1, Math.min(8, n)) };
+    // the rest of the look goes through as it is (dark: the night room floors.js draws; props, ...), colours as numbers
+    const rest = Object.fromEntries(Object.entries(o.look).filter(([k, v]) => !['floor', 'wall', 'line'].includes(k) && ['string', 'number', 'boolean'].includes(typeof v)));
+    if ('dark' in rest) { if (rest.dark) rest.dark = true; else delete rest.dark; }
+    return { ...rest, name: o.name, port: String(o.port), kind: o.kind, floor: num(o.look.floor), wall: num(o.look.wall), line: num(o.look.line), desks: Math.max(1, Math.min(8, n)) };
   });
 }
 // Fill in the page's floor placeholders (server.mjs of both apps, and the guest page in peers.mjs).
