@@ -17,7 +17,11 @@ Claude runtimes only, not Codex; use it when __OWNER__ asks for a model), appear
 Only the team's lead can hire or release. At most `maxTemps` (team.json, default 2) at once per team."""
 import json, os, sys, subprocess, datetime, time, fcntl
 HOME = os.path.expanduser("~"); HC = f"{HOME}/.local/bin/hc"
-DIRS = [f"{HOME}/.omniloy-team", f"{HOME}/.omniloy-biz", f"{HOME}/.omniloy-misc"]
+def _registry():  # the one list of floors (office-floors, next to this tool)
+    import importlib.machinery, importlib.util
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "office-floors")
+    l = importlib.machinery.SourceFileLoader("office_floors", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
+DIRS = [f["teamDir"] for f in _registry().load()]   # every floor in the registry (office-floors)
 def sh(*a): return subprocess.run(a, capture_output=True, text=True)
 def now(): return datetime.datetime.now().isoformat(timespec="seconds")
 def teams():

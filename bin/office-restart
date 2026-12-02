@@ -6,10 +6,13 @@ Only the office's own listener on 127.0.0.1 is touched: Tailscale listens on the
 (office-floor on is the way that also brings its people back)."""
 import sys, os, re, subprocess, time, urllib.request, signal, json
 H = os.path.expanduser
-FLOORS = {'4317': ('Dev', H('~/.omniloy-office/team-office'), ''), '4318': ('Business', H('~/.omniloy-office/biz-office'), H('~/.omniloy-biz')),
-          '4322': ('Miscelaneous', H('~/.omniloy-office/team-office'), H('~/.omniloy-misc'))}
-# an optional floor counts only where its team folder exists (Miscelaneous is `floors: []` by default)
-FLOORS = {p: v for p, v in FLOORS.items() if not v[2] or os.path.exists(os.path.join(v[2], 'team.json'))}
+def _registry():  # the one list of floors (office-floors, next to this tool)
+    import importlib.machinery, importlib.util
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "office-floors")
+    l = importlib.machinery.SourceFileLoader("office_floors", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
+# port -> (name, app folder, team folder); the Dev floor runs without TEAM_DIR (it lists every floor's requests).
+# The list is the floor registry (office-floors): an optional floor counts only where its team folder exists.
+FLOORS = {str(f['port']): (f['name'], f['appDir'], '' if f['dir'] == '.omniloy-team' else f['teamDir']) for f in _registry().load()}
 def get(port, path): return urllib.request.urlopen(f'http://127.0.0.1:{port}{path}', timeout=5).read().decode()
 def up(port):
     try: return '"ok":true' in get(port, '/health')
@@ -23,6 +26,7 @@ def node():
 NEW = '--new-token' in sys.argv  # give the floor a fresh page token (open pages need one reload)
 def restart(port):
     name, cwd, team = FLOORS[port]; tok = ''
+    if not os.path.exists(os.path.join(cwd, 'server.mjs')): print(f'{name} ({port}): app not found at {cwd} (appDir in the floor registry, office-floors get {port})'); return False
     if up(port):
         m = re.search(r"__TOKEN__ = '([0-9a-f]+)'", get(port, '/')); tok = m.group(1) if m else ''
         pid = listener(port)

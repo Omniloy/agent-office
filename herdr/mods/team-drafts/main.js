@@ -5,6 +5,12 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView } from "gpui-base";
 import { exec, readTextFile, theme, home, run } from "herdr";
 
+// Every floor of this computer, from the floor registry (`office-floors ls --json`); the built-in floors if the tool is missing.
+async function floorList() {
+  try { const r = await exec(`${home()}/.local/bin/office-floors`, ["ls", "--json"], { timeout: 10000 }); if (r.code === 0) { const l = JSON.parse(r.stdout); if (Array.isArray(l) && l.length) return l; } } catch {}
+  return [{ dir: ".omniloy-team", app: "team-office" }, { dir: ".omniloy-biz", app: "biz-office" }, { dir: ".omniloy-misc", app: "team-office" }];
+}
+
 // Text the person can select and copy (plain divs are not selectable).
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const sel = (id, s, color) => { const el = TextView.html(id, `<span>${esc(s).replace(/\n/g, "<br>")}</span>`).selectable(true); return color ? el.text_color(color) : el; };
@@ -32,7 +38,7 @@ export default class TeamDrafts extends View {
       try {
         if (!this.peopleAt || Date.now() - this.peopleAt > 60000) {
           const people = {};
-          for (const f of [".omniloy-biz", ".omniloy-team", ".omniloy-misc"]) {
+          for (const f of [".omniloy-biz", ...(await floorList()).map((x) => x.dir).filter((x) => x !== ".omniloy-biz")]) {
             try { for (const p of JSON.parse(await readTextFile(`${home()}/${f}/team.json`)).personas ?? []) people[p.herdrName] = p; } catch {}
           }
           this.people = people; this.peopleAt = Date.now();

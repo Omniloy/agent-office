@@ -81,9 +81,13 @@ def opts(args):
 def team():
     try: return json.load(open(D + "/team.json"))
     except Exception: return {}
+def _registry():  # the one list of floors (office-floors, next to this tool)
+    import importlib.machinery, importlib.util
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "office-floors")
+    l = importlib.machinery.SourceFileLoader("office_floors", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
 def people():
     out = {}
-    for f in (D + "/team.json", os.path.expanduser("~/.omniloy-team/team.json"), os.path.expanduser("~/.omniloy-misc/team.json")):
+    for f in [D + "/team.json"] + [x["teamDir"] + "/team.json" for x in _registry().load() if x["teamDir"] != D]:   # Business first, then every other floor
         try:
             for p in json.load(open(f)).get("personas", []): out[p["herdrName"]] = p
         except Exception: pass

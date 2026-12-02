@@ -27,6 +27,13 @@ MX_SKILLS = 44              # mx- skills in mstack/skills; --check and the tests
 RESERVED = {"lucia", "daniel", "marta", "kenji", "irene", "pablo", "elena", "zeus", "ines", "gonzalo", "lorena", "alvaro", "all", "team", "owner"}
 REPO_ONLY = {"tests", "mstack-vendor"}   # bin/ entries that stay in the repo (dev tools and their tests)
 STAMP = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+KNOWN_DIRS = {".omniloy-team", ".omniloy-biz", ".omniloy-admin", ".omniloy-misc"}   # team folders this repo knows about
+
+def registry():
+    """The floor registry tool (bin/office-floors) as a module: the one list of floors, ~/.omniloy-team/floors.json."""
+    import importlib.machinery, importlib.util
+    l = importlib.machinery.SourceFileLoader("office_floors", f"{REPO}/bin/office-floors")
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
 
 def which(cmd, extra=()):
     p = shutil.which(cmd)
@@ -181,6 +188,10 @@ class Run:
         n = self.tree(f"{MSTACK}/skills", f"{d}/.claude/skills", backup=True, tokens=tok)
         n += self.tree(f"{MSTACK}/subagents", f"{d}/.claude/agents", backup=True, tokens=tok)
         self.say(f"{d}: mstack skills and helpers, {n} file(s) written to .claude/")
+        self.work_dirs(d)
+    def work_dirs(self, d):
+        """The folders a floor works in (handovers, reports), and for a floor that writes code (a `verification` block in
+        its team.json) the ones the levers write to. office-new-floor calls this for a floor built without mstack."""
         if self.dry: return
         try: code = bool(json.load(open(f"{d}/team.json")).get("verification"))
         except Exception: code = False
@@ -194,6 +205,26 @@ class Run:
         if os.path.exists(f"{src}/routines.json") and self.put(f"{src}/routines.json", f"{d}/routines.json", keep_existing=True): self.say(f"{d}/routines.json written (not running: see setup/SETUP.md)")
         if self.dry: return
         for sub in ("routines", "history"): os.makedirs(f"{d}/{sub}", exist_ok=True)
+    def floors_file(self):
+        """The floor registry: written from this config when there is none, and each floor this config installs is added
+        to it when missing. Floors already in it (made with office-new-floor, or by hand) are never changed or removed.
+        A computer that already runs floors this repo does not know (team folders with no registry) is left alone: the
+        registry is written by hand there first (office-floors init, then office-floors add), see teams/admin/HANDBOOK.md."""
+        reg = registry(); have = reg.raw()
+        if have is None:
+            other = sorted(os.path.basename(os.path.dirname(t)) for t in glob.glob(f"{HOME}/.omniloy-*/team.json")
+                           if os.path.basename(os.path.dirname(t)) not in KNOWN_DIRS)
+            if other:
+                self.warn.append(f"floor registry NOT written: this computer has team folders the repo does not know ({', '.join(other)}). "
+                                 "Write ~/.omniloy-team/floors.json listing every floor first (`office-floors init`, then `office-floors add` for each), "
+                                 "or the tools will list only the built-in floors")
+                return
+        want = [d for d in reg.DEFAULTS if d["id"] in ("team", "biz") or d["id"] in (self.cfg.get("floors") or [])]
+        listed = {(int(x["port"]), x["dir"]) for x in (have or [])} | {x["dir"] for x in (have or [])}
+        new = [{k: v for k, v in d.items() if k != "look"} for d in want if d["dir"] not in listed]
+        if not new: self.say(f"floor registry {reg.path()}: every floor of this config is listed"); return
+        if not self.dry: reg.save((have or []) + new)
+        self.say(f"floor registry {reg.path()}: " + ", ".join(f"{d['name']} {d['port']}" for d in new) + (" added" if have else " (new file)"))
     def people(self):
         n = 0; linked = 0
         personal = f"{HOME}/.claude-personal/agents"
@@ -271,10 +302,17 @@ def check():
     for name in ("team-office", "biz-office", "artifacts"): line(os.path.exists(f"{APPS}/{name}/server.mjs") and os.path.isdir(f"{APPS}/{name}/node_modules"), f"app {name}")
     line(os.path.exists(f"{APPS}/team-office/floor-off.mjs"), "stand-in for floors turned off (office-floor)")
     for t in ("team-ask", "team-card", "team-person", "team-peer", "omniloy-team", "office-restart", "office-up", "office-floor", "team-artifact", "team-memory", "team-names",
-              "team-board", "team-evidence", "team-verify", "team-lanes", "smells"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
+              "team-board", "team-evidence", "team-verify", "team-lanes", "smells", "office-floors", "office-new-floor"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
     for kind, d in TEAMS.items(): line(os.path.exists(f"{d}/team.json"), f"team folder {d}")
-    for kind, d in {**TEAMS, **OPTIONAL}.items():   # mstack on every floor that is installed
+    reg = registry(); FLOORS = reg.load()
+    r = subprocess.run([sys.executable, f"{REPO}/bin/office-floors", "check"], capture_output=True, text=True)
+    line(r.returncode == 0, "floor registry", r.stdout.strip().replace("\n", "; ")[:300])
+    for f in FLOORS: line(f["present"], f"{f['name']} ({f['port']}): team folder ~/{f['dir']}")
+    for d in sorted({*TEAMS.values(), *(f["teamDir"] for f in FLOORS)}):   # mstack on every floor that is installed
         if not os.path.exists(f"{d}/team.json"): continue
+        try: mx = json.load(open(f"{d}/team.json")).get("mstack", True)
+        except Exception: mx = True
+        if mx is False: opt(False, f"{d}: mstack is off for this floor (team.json \"mstack\": false)"); continue
         n = len(glob.glob(f"{d}/.claude/skills/mx-*/SKILL.md"))
         line(n == MX_SKILLS, f"{d}: the {MX_SKILLS} mstack skills", "" if n == MX_SKILLS else f"{n} found; rerun setup/install.py")
         line(os.path.exists(f"{d}/.claude/agents/mx-worker.md"), f"{d}: mstack helpers (mx-worker, mx-comment-sicko)")
@@ -296,13 +334,13 @@ def check():
         except Exception: return False
     try: off = json.load(open(f"{TEAMS['dev']}/floors-off.json"))  # floors turned off on purpose (office-floor off) are not a fault
     except Exception: off = {}
-    for port, name in (("4317", "Dev"), ("4318", "Business")):
+    for f in FLOORS:   # every floor in the registry (office-floors ls)
+        port, name = str(f["port"]), f["name"]
         if port in off: opt(False, f"{name} floor is turned off on purpose", f"office-floor on {port}")
-        else: line(up(int(port)), f"{name} floor answers on {port}", "" if up(int(port)) else "office-restart all")
+        else: line(up(int(port)), f"{name} floor answers on {port}", "" if up(int(port)) else f"office-restart {port}")
+        line(os.path.exists(f"{f['appDir']}/server.mjs"), f"{name}: app {f['appDir']}")
+        if f["id"] != "team": line(os.access(f"{BIN}/{f['launcher']}", os.X_OK), f"{name}: launcher {f['launcher']}")
     line(up(4340, "/"), "artifacts server answers on 4340")
-    if os.path.exists(f"{OPTIONAL['misc']}/team.json"):
-        if "4322" in off: opt(False, "Miscelaneous floor is turned off on purpose", "office-floor on 4322")
-        else: opt(up(4322), "Miscelaneous floor answers on 4322", "" if up(4322) else "office-restart 4322")
     opt(up(4330, "/health") or up(4330, "/"), "voice transcriber on 4330 (optional)")
     opt(bool(tailscale()), "Tailscale (optional, for the phone)", tailscale())
     opt(os.path.exists(f"{LA}/com.omniloy.mail-round.plist"), "email rounds scheduled (optional)")
@@ -332,7 +370,7 @@ def main():
     bad = [r for r in cfg.get("runtimes") or [] if r not in ("claude", "codex")]
     if bad or not cfg.get("runtimes"): sys.exit('config: runtimes must list what is installed: ["claude"], ["codex"] or ["claude", "codex"]')
     r = Run(cfg, a.dry_run)
-    r.apps(); r.tools(); r.teams(); r.people(); r.skills(); r.herdr(); r.names()
+    r.apps(); r.tools(); r.teams(); r.floors_file(); r.people(); r.skills(); r.herdr(); r.names()
     if not a.no_services: r.services()
     r.record()
     for w in r.warn: print("NOTE: " + w)

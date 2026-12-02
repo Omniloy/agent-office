@@ -61,4 +61,29 @@ class T(unittest.TestCase):
         for f in ("dev", "biz", "admin"):
             t = json.load(open(f"{H}/.omniloy-{'team' if f == 'dev' else f}/team.json"))
             for p in t["personas"]: self.assertIn(p["runtime"], ("claude", "claude-personal"), (f, p["herdrName"], p["runtime"]))
+class Registry(unittest.TestCase):
+    """floors_file(): the floor registry is written from the config, extended without touching other floors, and NOT
+    written on a computer whose unknown team folders it cannot place (their floors would vanish from every tool)."""
+    def run_in(self, h, cfg, pre=None):
+        old = ins.HOME; ins.HOME = h; os.environ["HOME"] = h
+        try:
+            for d, body in (pre or {}).items(): os.makedirs(os.path.dirname(f"{h}/{d}"), exist_ok=True); open(f"{h}/{d}", "w").write(body)
+            r = ins.Run(cfg, False); r.floors_file(); return r
+        finally: ins.HOME = old; os.environ["HOME"] = H
+    def fresh(self):
+        h = tempfile.mkdtemp(prefix="install-reg-"); atexit.register(shutil.rmtree, h, True); return h
+    def test_written_from_config(self):
+        h = self.fresh(); self.run_in(h, CFG)
+        l = json.load(open(f"{h}/.omniloy-team/floors.json"))
+        self.assertEqual([(x["port"], x["dir"], x["app"]) for x in l], [(4317, ".omniloy-team", "team-office"), (4318, ".omniloy-biz", "biz-office"), (4322, ".omniloy-misc", "team-office")])
+        self.assertTrue(l[2]["optional"])
+    def test_other_floors_kept_and_missing_added(self):
+        h = self.fresh(); lab = [{"name": "Dev", "port": 4317, "dir": ".omniloy-team"}, {"name": "Lab", "port": 4323, "dir": ".omniloy-lab", "kind": "research"}]
+        self.run_in(h, CFG, {".omniloy-team/floors.json": json.dumps(lab)})
+        l = json.load(open(f"{h}/.omniloy-team/floors.json"))
+        self.assertEqual([x["port"] for x in l], [4317, 4323, 4318, 4322]); self.assertEqual(l[1], lab[1])
+    def test_unknown_team_folders_block_the_first_write(self):
+        h = self.fresh(); r = self.run_in(h, CFG, {".omniloy-private/team.json": "{}"})
+        self.assertFalse(os.path.exists(f"{h}/.omniloy-team/floors.json"))
+        self.assertTrue(any("registry NOT written" in w and ".omniloy-private" in w for w in r.warn), r.warn)
 if __name__ == "__main__": unittest.main()

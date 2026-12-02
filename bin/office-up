@@ -49,7 +49,11 @@ def sh(*c, **k): return subprocess.run(c, capture_output=True, text=True, **k)
 st = "" if ONLY else sh("/usr/bin/python3", f"{BIN}/office-restart", "status").stdout
 try: OFF = json.load(open(f"{HOME}/.omniloy-team/floors-off.json"))  # floors turned off on purpose (office-floor off)
 except Exception: OFF = {}
-DIRS = {"4317": ".omniloy-team", "4318": ".omniloy-biz", "4322": ".omniloy-misc"}  # office-floor records the folder; these are the defaults
+def _registry():  # the one list of floors (office-floors, next to this tool)
+    import importlib.machinery, importlib.util
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "office-floors")
+    l = importlib.machinery.SourceFileLoader("office_floors", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
+DIRS = {str(f["port"]): f["dir"] for f in _registry().load(True)}  # office-floor records the folder; older records lack it
 OFFDIRS = {(v or {}).get("dir") or DIRS.get(p) for p, v in OFF.items()} - {None}
 for name, port in re.findall(r"^(.+?) \((\d+)\): DOWN", st, re.M):
     if port in OFF: log(f"floor {name} ({port}) is turned off: left off"); continue

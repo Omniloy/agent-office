@@ -4,6 +4,12 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
 import { exec, readTextFile, theme, home, run, setShared } from "herdr";
 
+// Every floor of this computer, from the floor registry (`office-floors ls --json`); the built-in floors if the tool is missing.
+async function floorList() {
+  try { const r = await exec(`${home()}/.local/bin/office-floors`, ["ls", "--json"], { timeout: 10000 }); if (r.code === 0) { const l = JSON.parse(r.stdout); if (Array.isArray(l) && l.length) return l; } } catch {}
+  return [{ dir: ".omniloy-team", app: "team-office" }, { dir: ".omniloy-biz", app: "biz-office" }, { dir: ".omniloy-misc", app: "team-office" }];
+}
+
 // Text the person can select and copy (plain divs are not selectable).
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const refOf = (u) => { // a GitHub or Jira address reads as what it is: "PR #412 · repo", "SOC-472"
@@ -41,8 +47,9 @@ export default class TeamRequests extends View {
         if (!this.team || !this.teamAt || Date.now() - this.teamAt > 60000) {
           const dev = JSON.parse(await readTextFile(`${home()}/.omniloy-team/team.json`));
           let biz = null; try { biz = JSON.parse(await readTextFile(`${home()}/.omniloy-biz/team.json`)); } catch {}
-          const mar = { personas: [], leads: [] }; for (const d of [".omniloy-misc"]) { try { const x = JSON.parse(await readTextFile(`${home()}/${d}/team.json`)); mar.personas.push(...x.personas); mar.leads.push(x.lead); } catch {} }
-          const temps = []; for (const d of [".omniloy-team", ".omniloy-biz", ".omniloy-misc"]) { try { temps.push(...JSON.parse(await readTextFile(`${home()}/${d}/temps.json`))); } catch {} }
+          const floors = (await floorList()).map((f) => f.dir);
+          const mar = { personas: [], leads: [] }; for (const d of floors.filter((x) => x !== ".omniloy-team" && x !== ".omniloy-biz")) { try { const x = JSON.parse(await readTextFile(`${home()}/${d}/team.json`)); mar.personas.push(...x.personas); mar.leads.push(x.lead); } catch {} }
+          const temps = []; for (const d of floors) { try { temps.push(...JSON.parse(await readTextFile(`${home()}/${d}/temps.json`))); } catch {} }
           mar.personas.push(...temps);
           this.team = { ...dev, personas: [...dev.personas, ...(biz?.personas ?? []), ...(mar?.personas ?? [])], leads: [dev.lead ?? "lucia", biz?.lead, ...mar.leads].filter(Boolean) };
           this.teamAt = Date.now();

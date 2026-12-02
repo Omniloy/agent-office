@@ -15,9 +15,13 @@ __OWNER__ deletes pages himself from the office when he is done with them; do no
 import sys, os, json, re, shutil, datetime, time, unicodedata
 HOME = os.path.expanduser("~"); ROOT = f"{HOME}/.omniloy-team/artifacts"; BASE = "http://127.0.0.1:4340"
 SAFE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,80}$")
+def _registry():  # the one list of floors (office-floors, next to this tool)
+    import importlib.machinery, importlib.util
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "office-floors")
+    l = importlib.machinery.SourceFileLoader("office_floors", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
 def names():
     out = set()
-    for d in (".omniloy-team", ".omniloy-biz", ".omniloy-admin", ".omniloy-misc"):
+    for d in [f["dir"] for f in _registry().load()] + [".omniloy-admin"]:   # every floor in the registry, and Zeus
         for f in ("team.json", "temps.json"):
             try: x = json.load(open(f"{HOME}/{d}/{f}"))
             except Exception: continue
