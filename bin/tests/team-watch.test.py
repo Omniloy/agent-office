@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""team-watch with a fake HOME and a fake Herdr: who is caught, who is told, and when.
+
+  - the conversation moved in the last activeWithin seconds: working, whatever Herdr says
+  - a background subagent still running (no completion notice, its transcript recent): working
+  - a card taken in the last graceAfter seconds is not counted
+  - the first nudge goes to the person, the second to their lead, then nothing (maxPings per card a day), also
+    across a busy spell in between (the ledger is per person and card, not per stall)
+  - __OWNER__ gets a note only after the lead was told and ownerAfter passed with no sign of work
+Nothing live is touched: HOME, hc and team-ask are fakes in a temporary folder."""
+import json, os, subprocess, sys, tempfile, time, unittest, datetime, shutil, re
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+WATCH = f"{ROOT}/bin/team-watch"
+
+HC = r'''#!/usr/bin/env python3
+import json, os, sys
+H = os.environ["HOME"]; a = sys.argv[1:]
+open(f"{H}/hc.log", "a").write(json.dumps(a) + "\n")
+st = json.load(open(f"{H}/terms.json"))
+if a[:1] == ["ls"]: print(json.dumps({"terminals": [{"name": n, "state": "live", **v} for n, v in st.items()]}))
+elif a[:1] == ["get"]: print(json.dumps({"status_ms": st.get(a[1], {}).get("status_ms", 0), **st.get(a[1], {})}))
+elif a[:1] == ["read"]: print("screen")
+elif a[:1] == ["send"]: print(json.dumps({"ok": True}))
+'''
+ASK = '#!/bin/sh\necho "$@" >> "$HOME/ask.log"\n'
+
+
+class Watch(unittest.TestCase):
+    def setUp(self):
+        self.T = tempfile.mkdtemp(prefix="watch-"); self.H = f"{self.T}/home"; H = self.H
+        os.makedirs(f"{H}/.local/bin"); os.makedirs(f"{H}/.omniloy-team")
+        for name, body in (("hc", HC), ("team-ask", ASK)):
+            open(f"{H}/.local/bin/{name}", "w").write(body); os.chmod(f"{H}/.local/bin/{name}", 0o755)
+        # a "claude" wrapper that keeps its conversations in a folder of the test
+        self.cc = f"{self.T}/cc"; open(f"{self.T}/claude", "w").write(f'#!/bin/sh\nCLAUDE_CONFIG_DIR="{self.cc}" exec true\n')
+        team = {"name": "Dev Team", "lead": "lea", "tabPrefix": "team-",
+                "runtimes": {"claude": {"argv": [f"{self.T}/claude", "--agent", "{slug}"]}},
+                "personas": [{"name": "Lea Lead", "herdrName": "lea", "slug": "lea-lead", "runtime": "claude"},
+                             {"name": "Dan Dev", "herdrName": "dan", "slug": "dan-dev", "runtime": "claude"}]}
+        json.dump(team, open(f"{H}/.omniloy-team/team.json", "w"))
+        self.cfg({})
+        self.card("DEV-1", "dan", age=3600)
+        old = (time.time() - 900) * 1000
+        self.terms({"lea": {"status": "idle", "turn": 3, "status_ms": old}, "dan": {"status": "idle", "turn": 5, "status_ms": old}})
+        # Dan's conversation, last written an hour ago
+        self.proj = f"{self.cc}/projects/" + re.sub(r"[^A-Za-z0-9]", "-", f"{H}/.omniloy-team")
+        os.makedirs(self.proj); self.sid = "11111111-2222-3333-4444-555555555555"; self.tr = f"{self.proj}/{self.sid}.jsonl"
+        open(self.tr, "w").write('{"type":"user","agentSetting":"dan-dev"}\n'); self.age(self.tr, 3600)
+
+    def tearDown(self): shutil.rmtree(self.T, ignore_errors=True)
+
+    def cfg(self, extra):
+        json.dump({"repeatAfter": 0, "hours": None, "quiet": False, **extra}, open(f"{self.H}/.omniloy-team/watch-config.json", "w"))
+    def terms(self, t): json.dump(t, open(f"{self.H}/terms.json", "w"))
+    def card(self, key, owner, age):
+        since = (datetime.datetime.now() - datetime.timedelta(seconds=age)).isoformat(timespec="seconds")
+        json.dump({key: {"owner": owner, "team": "Dev Team", "since": since, "title": "t", "waiting": None}}, open(f"{self.H}/.omniloy-team/cards.json", "w"))
+    def age(self, f, secs): t = time.time() - secs; os.utime(f, (t, t))
+    def once(self):
+        r = subprocess.run([sys.executable, WATCH, "once"], capture_output=True, text=True, env={**os.environ, "HOME": self.H}, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+    def sends(self):
+        try: lines = open(f"{self.H}/hc.log").read().splitlines()
+        except FileNotFoundError: return []
+        out = []
+        for l in lines:
+            a = json.loads(l)
+            if a[:1] == ["send"]: out.append(next(x for x in a[1:] if not x.startswith("-")))
+        return out
+    def state(self): return json.load(open(f"{self.H}/.omniloy-team/watch.json"))
+
+    def test_person_first_then_lead_then_nothing(self):
+        self.once(); self.assertEqual(self.sends(), ["dan"], "the first nudge goes to the person")
+        self.once(); self.assertEqual(self.sends(), ["dan", "lea"], "the second goes to the lead")
+        self.once(); self.assertEqual(self.sends(), ["dan", "lea"], "maxPings (2) for that card today: no third")
+
+    def test_ledger_survives_a_busy_spell(self):
+        self.once(); self.once()
+        self.assertEqual(len(self.sends()), 2)
+        open(self.tr, "a").write('{"type":"assistant"}\n')   # a turn of work: the conversation moves
+        self.once(); self.assertEqual(self.state()["agents"]["dan"]["status"], "working")
+        self.age(self.tr, 3600); self.once()
+        self.assertEqual(len(self.sends()), 2, "the count is per person and card for a day, not per stop")
+
+    def test_conversation_moving_is_working(self):
+        open(self.tr, "a").write('{"type":"assistant"}\n')   # written just now
+        out = self.once()
+        self.assertEqual(self.sends(), [], out)
+        a = self.state()["agents"]["dan"]
+        self.assertEqual(a["status"], "working"); self.assertIn("conversation", a["busy"])
+
+    def test_background_subagent_is_working(self):
+        sub = f"{self.proj}/{self.sid}/subagents"; os.makedirs(sub)
+        json.dump({"agentType": "mx-worker", "requestShape": "background"}, open(f"{sub}/agent-abc123.meta.json", "w"))
+        open(f"{sub}/agent-abc123.jsonl", "w").write("{}\n"); self.age(f"{sub}/agent-abc123.jsonl", 600)   # wrote 10 min ago: a long tool call
+        self.once(); self.assertEqual(self.sends(), [])
+        self.assertIn("subagent", self.state()["agents"]["dan"]["busy"])
+        # it finished: the completion notice is in the conversation (written long ago here); idle counts from its last write
+        open(self.tr, "a").write('{"type":"user","content":"<task-notification><task-id>abc123</task-id><status>completed</status>"}\n'); self.age(self.tr, 3600)
+        self.once(); self.assertEqual(self.sends(), ["dan"])
+
+    def test_old_or_foreground_subagent_does_not_count(self):
+        sub = f"{self.proj}/{self.sid}/subagents"; os.makedirs(sub)
+        json.dump({"requestShape": "background"}, open(f"{sub}/agent-old.meta.json", "w"))
+        open(f"{sub}/agent-old.jsonl", "w").write("{}\n"); self.age(f"{sub}/agent-old.jsonl", 7200)   # silent for 2 h: died with a restart
+        json.dump({"requestShape": "foreground"}, open(f"{sub}/agent-fg.meta.json", "w"))
+        open(f"{sub}/agent-fg.jsonl", "w").write("{}\n")
+        self.once(); self.assertEqual(self.sends(), ["dan"])
+
+    def test_fresh_card_has_grace(self):
+        self.card("DEV-1", "dan", age=60)   # passed to Dan a minute ago
+        self.once(); self.assertEqual(self.sends(), [])
+        self.card("DEV-1", "dan", age=400)   # past graceAfter (5 min)
+        self.once(); self.assertEqual(self.sends(), ["dan"])
+
+    def test_owner_only_after_lead_and_ownerAfter(self):
+        self.cfg({"ownerAfter": 3600})
+        self.once(); self.once(); self.once()
+        self.assertFalse(os.path.exists(f"{self.H}/ask.log"), "15 min idle: the owner is not told yet")
+        self.terms({"lea": {"status": "idle", "turn": 3, "status_ms": (time.time() - 900) * 1000},
+                    "dan": {"status": "idle", "turn": 5, "status_ms": (time.time() - 4000) * 1000}})
+        st = self.state(); st["agents"]["dan"]["idleSince"] = time.time() - 4000; json.dump(st, open(f"{self.H}/.omniloy-team/watch.json", "w"))
+        self.once(); self.once()
+        notes = open(f"{self.H}/ask.log").read().splitlines()
+        self.assertEqual(len(notes), 1, "one note, once"); self.assertIn("Dan has done nothing", notes[0])
+
+    def test_working_status_wins(self):
+        self.terms({"lea": {"status": "idle", "turn": 3}, "dan": {"status": "working", "turn": 6}})
+        self.once(); self.assertEqual(self.sends(), [])
+
+
+class Defaults(unittest.TestCase):
+    def test_office_popup_defaults_match_the_watchdog(self):
+        import ast
+        src = open(WATCH).read()
+        DEF = ast.literal_eval(re.search(r"^DEF = (\{.*?\})$", src, re.S | re.M).group(1).replace("6 * 3600", "21600"))
+        js = open(f"{ROOT}/offices/team-office/server.mjs").read()
+        block = re.search(r"const WATCH_FIELDS = \{(.*?)\n\};", js, re.S).group(1)
+        office = {k: int(v) for k, v in re.findall(r"(\w+): \{ def: (\d+),", block)}
+        self.assertTrue(office)
+        for k, v in office.items(): self.assertEqual(DEF.get(k), v, k)
+
+
+if __name__ == "__main__":
+    unittest.main()

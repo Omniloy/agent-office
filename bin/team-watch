@@ -26,9 +26,17 @@ Never caught: someone with a question on their screen (a menu: that waits for __
 someone with an open request to __OWNER__, cards marked with `team-card approval` (only __OWNER__'s approval or
 merge is missing; the office shows those to him), people who are not running, teams in `paused`.
 A terminal that reports no status (Herdr's status hook is missing) counts as working while its screen changes.
-Config ~/.omniloy-team/watch-config.json: interval, idleAfter, repeatAfter, quietAfter, quietWithin (seconds),
-maxPings, quiet (false: no quiet-floor check), hours ([8, 22]: send nothing outside those hours; the bolts and
-the state still show), paused (team names the watchdog leaves alone; switched from each 3D office: More > Watchdog).
+Herdr's status is not the whole story: a Claude person whose conversation was written in the last `activeWithin`
+seconds, or who has a background subagent still running (launched, no completion notice yet, and its own transcript
+written in the last `subagentWithin` seconds), is working too, whatever the terminal says.
+A card someone took or was passed in the last `graceAfter` seconds is not counted yet.
+Nudges: at most `maxPings` per person and card in 24 hours, `repeatAfter` apart. The first goes to the person, the
+next to the floor's lead; __OWNER__ gets a note only when the person has done nothing for `ownerAfter` seconds after
+the lead was told (once per person and set of cards in 24 hours).
+Config ~/.omniloy-team/watch-config.json (set from each 3D office: the Watchdog button): interval, idleAfter,
+activeWithin, subagentWithin, graceAfter, repeatAfter, ownerAfter, quietAfter, quietWithin (seconds), maxPings,
+quiet (false: no quiet-floor check), hours ([8, 22]: send nothing outside those hours; the bolts and the state still
+show), paused (team names the watchdog leaves alone).
 Messages go through the outbox (team-deliver): typed in at once, or kept until a person who is on a menu or not
 running can take them. Every 10 s the watchdog types in what the outbox holds; a message still waiting after 2 days
 is reported to __OWNER__ once. Every 10 minutes it also runs `team-memory check`.
@@ -40,7 +48,9 @@ HOME = L.HOME; T = L.SHARED; STATE = f"{T}/watch.json"; LOCK = f"{T}/watch.lock"
 OWNER = "__OWNER_ID__"
 RUN = {}   # what `run` adds to the state file: its pid, when it started, the last memory check and outbox flush
 DEF = {"interval": 60, "idleAfter": 120, "repeatAfter": 1800, "maxPings": 2,
+       "activeWithin": 300, "subagentWithin": 1800, "graceAfter": 300, "ownerAfter": 3600,
        "quiet": True, "quietAfter": 1200, "quietWithin": 6 * 3600, "hours": None}
+DAY = 24 * 3600   # the nudge ledger's window: maxPings per person and card in a day
 def rj(p, d):
     try: return json.load(open(p))
     except Exception: return d
@@ -65,32 +75,80 @@ def send(to, msg):
     """'delivered', 'queued: why' (the outbox keeps it until they can take it) or 'failed: why'."""
     try: return L.deliver(to, msg, "team-watch")
     except Exception as e: return f"failed: {type(e).__name__}"
-def activity(n, t, a, now):
+def runtimes():
+    """{herdrName: (command, team folder, slug)} for the people whose conversations can be read (Claude runtimes)."""
+    out = {}
+    for d, t, _ in L.teams():
+        for p in list(t["personas"]) + L.temps_of(d):
+            rt = (t.get("runtimes") or {}).get(p.get("runtime")) or {}
+            if p.get("herdrName") and rt.get("argv") and not rt.get("promptFromFile"): out[p["herdrName"]] = (rt["argv"][0], d, p["slug"])
+    return out
+NOTICES = {}   # transcript -> (mtime, size, text): read again only when it changed
+def convo(n, a, now, c, rts):
+    """(when, why) if the person's conversation shows work Herdr's status does not, else None: written in the last
+    activeWithin seconds, or a background subagent still running (no completion notice in the conversation, and its
+    own transcript written in the last subagentWithin seconds). The session is looked up every 2 minutes."""
+    if n not in rts: return None
+    cmd, cwd, slug = rts[n]
+    try:
+        if not a.get("sid") or now - a.get("sidAt", 0) > 120:
+            a["sid"] = L.last_session(cmd, cwd, slug)[1]; a["sidAt"] = now
+        if not a["sid"]: return None
+        f = L.session_file(cmd, cwd, a["sid"]); m = os.path.getmtime(f)
+        if now - m < c["activeWithin"]: return m, "its conversation is moving"
+        sub = f[:-6] + "/subagents"; running = []
+        for meta in (os.listdir(sub) if os.path.isdir(sub) else []):
+            if not (meta.startswith("agent-") and meta.endswith(".meta.json")): continue
+            aid = meta[6:-10]; tr = f"{sub}/agent-{aid}.jsonl"
+            try:
+                if now - os.path.getmtime(tr) >= c["subagentWithin"]: continue
+                if json.load(open(f"{sub}/{meta}")).get("requestShape") != "background": continue
+            except Exception: continue
+            running.append((aid, os.path.getmtime(tr)))
+        if not running: return None
+        st = os.stat(f); key = (st.st_mtime, st.st_size)
+        if NOTICES.get(f, (None,))[0:2] != key:
+            with open(f, "rb") as h: NOTICES[f] = (*key, h.read())
+        text = NOTICES[f][2]
+        live = [(aid, w) for aid, w in running if f"<task-id>{aid}</task-id>".encode() not in text]
+        if live: return max(w for _, w in live), f"{len(live)} background subagent(s) still running"
+    except Exception: return None
+    return None
+def activity(n, t, a, now, c=None, rts=None):
     """working | blocked | stopped, keeping a['idleSince'] = when they last stopped."""
     s = t.get("status")
     if s == "working": a["lastWork"] = now; a.pop("idleSince", None); a["turn"], a["was"] = t.get("turn"), s; return "working"
     if s == "blocked": a["was"] = s; a.setdefault("idleSince", now); return "blocked"
+    busy = convo(n, a, now, c, rts) if c and rts is not None else None
+    if busy:   # Herdr says stopped (or nothing), the conversation says otherwise
+        a["convoAt"] = busy[0]; a["busy"] = busy[1]; a["lastWork"] = now; a.pop("idleSince", None); a["was"] = "convo"; a["turn"] = t.get("turn")
+        return "working"
+    a.pop("busy", None)
     if not s:   # no status from Herdr (its hook is missing): a screen that changes is someone working
         h = screen(n); a["nostatus"] = True; a["was"] = None
         if h and a.get("screen") and h != a["screen"]: a["screen"] = h; a["lastWork"] = now; a.pop("idleSince", None); a.pop("stall", None); return "working"
         if h: a["screen"] = h
-        a.setdefault("idleSince", now); return "stopped"
+        a.setdefault("idleSince", max(a.get("convoAt", 0), now if "convoAt" not in a else 0) or now); return "stopped"
     a.pop("nostatus", None)
     # done and idle are the same here (idle only means someone looked at the terminal): the clock restarts on the
     # first look, after a turn (the turn counter moved), or when they come out of working, a menu or no status
     if "idleSince" not in a or a.get("turn") != t.get("turn") or a.get("was") not in ("done", "idle"):
         if "turn" in a and a.get("turn") != t.get("turn"): a["lastWork"] = now
-        a["turn"] = t.get("turn"); a["idleSince"] = min(now, status_ms(n) or now)
+        a["turn"] = t.get("turn"); a["idleSince"] = max(min(now, status_ms(n) or now), a.get("convoAt", 0))   # the last sign of work, Herdr's or the conversation's
     a["was"] = s
     return "stopped"
 
 def check(dry=False):
     c = cfg(); now = time.time(); FL = floors(); P = people(FL)
     st = rj(STATE, {}); ag = st.get("agents", {}); events = st.get("events", []); teams = st.get("teams", {})
+    nudges = {k: [x for x in v if now - x < DAY] for k, v in (st.get("nudges") or {}).items()}   # "name|CARD" -> when each nudge went
+    nudges = {k: v for k, v in nudges.items() if v}
+    try: rts = runtimes()
+    except Exception: rts = {}
     def save(**extra):
         if dry: return
         L.save(STATE, {"checkedAt": int(now * 1000), "config": c, "stalled": stalls, "parked": parked, "quiet": quiet,
-                       "agents": ag, "teams": teams, "events": events[-60:], **RUN, **extra})
+                       "agents": ag, "teams": teams, "nudges": nudges, "events": events[-60:], **RUN, **extra})
     stalls, parked, quiet = [], [], []
     try: terms = {t["name"]: t for t in json.loads(hc("ls", "--json").stdout)["terminals"] if t.get("name") and t.get("state") == "live"}
     except Exception as e:
@@ -108,39 +166,50 @@ def check(dry=False):
         if p["team"] in paused: ag[n] = {"paused": True}; continue   # switched off for this team from its 3D office
         if n not in terms: ag[n] = {"status": "not running"}; continue
         a = ag.setdefault(n, {}); a.pop("paused", None)
-        a["status"] = act = activity(n, terms[n], a, now)
+        a["status"] = act = activity(n, terms[n], a, now, c, rts)
         if act == "working": continue   # the stall record stays: a one-turn reply to the reminder is not moving the work
         if act == "blocked": a.pop("stall", None); continue        # a question on their screen: it waits for __OWNER__
         if asks_owner(n): a["waitingOn"] = OWNER; a.pop("stall", None); continue
         a.pop("waitingOn", None)
-        mine = sorted(k for k, x in cards.items() if x.get("owner") == n and not x.get("waiting"))
+        def fresh_card(x):   # taken or passed in the last graceAfter seconds: give them time to pick it up
+            try: return now - datetime.datetime.fromisoformat(x.get("since") or "").timestamp() < c["graceAfter"]
+            except Exception: return False
+        mine = sorted(k for k, x in cards.items() if x.get("owner") == n and not x.get("waiting") and not fresh_card(x))
         asked = sorted(f'#{x["id"]}' for x in reqs if x.get("status") == "open" and x.get("kind") == "request" and x.get("to") == n)
         if not mine and not asked: a.pop("stall", None); continue
         idle = now - a["idleSince"]
         if idle < c["idleAfter"]: continue
-        s = a.get("stall")
-        if s and (a.get("turn") or 0) - (s.get("turn") or 0) >= 2: a.pop("stall")   # real work since the last reminder: a new stop
         s = a.setdefault("stall", {"since": now, "pings": 0, "last": 0, "turn": a.get("turn")})
         s["cards"], s["requests"] = mine, asked
         stalls.append(n)
-        if s["pings"] >= c["maxPings"] or (s["pings"] and now - s["last"] < c["repeatAfter"]): continue
-        if not speak and not dry: continue   # at night: caught (the office shows it) but nobody is woken; pinged in the morning
-        s["pings"] += 1; s["last"] = now; s["turn"] = a.get("turn")
         what = " and ".join(x for x in [f'holding {", ".join(mine[:6])}{" and more" if len(mine) > 6 else ""}' if mine else "", f'with open request(s) {", ".join(asked)} from teammates' if asked else ""] if x)
         lead = p["lead"]; is_lead = n == lead or lead not in terms
-        if is_lead:
+        items = mine + asked; sent = {k: nudges.get(f"{n}|{k}", []) for k in items}
+        # __OWNER__: only once the lead was told and the person has still done nothing for ownerAfter (once a day per set)
+        okey = f"{n}|owner:{','.join(items)}"
+        if (speak and idle >= c["ownerAfter"] and lead in P and any(len(v) >= 2 or (is_lead and v) for v in sent.values()) and not nudges.get(okey)):
+            nudges[okey] = [now]
+            subprocess.run([f"{BIN}/team-ask", "note", "--from", lead, f"Watchdog: {p['name']} has done nothing for {mins(idle)}, {what}"[:140],
+                            "--body", f"{p['name']} was reminded and {'is the lead' if is_lead else P.get(lead, {}).get('name', lead) + ' (the lead) was told'}, and there has been no sign of work for {mins(idle)} (no turn, no conversation, no subagent) while nothing marks those cards as waiting. A person should look at why."], capture_output=True)
+        due = [k for k in items if len(sent[k]) < c["maxPings"]]   # at most maxPings per person and card in a day
+        last = max((max(v) for v in sent.values() if v), default=0)
+        if not due or now - last < c["repeatAfter"]: continue
+        if not speak and not dry: continue   # at night: caught (the office shows it) but nobody is woken; pinged in the morning
+        ping = 1 + min(len(sent[k]) for k in due)
+        if not dry:
+            for k in due: nudges.setdefault(f"{n}|{k}", []).append(now)
+        s["pings"] = ping; s["last"] = now; s["turn"] = a.get("turn")
+        to_self = ping == 1 or is_lead   # first the person; then their lead
+        if to_self:
             msg = (f"Watchdog: you have been stopped for {mins(idle)} {what}. Those are yours to move. For each one: act on it now, hand it over (team-card pass), "
                    f"mark it waiting if someone outside the team must act (team-card wait), or close it (team-card done). If you are stuck or need a decision, ask __OWNER__ now: "
                    f'team-ask request --from {n} --to {OWNER} "one clear question" --ticket KEY. Do not just reply to this message.')
         else:
-            msg = (f"Watchdog: {p['name']} ({n}) has been stopped for {mins(idle)} {what}, and nothing says they are waiting for anyone. Write to them now (hc send {n} \"...\") to get it moving. "
+            msg = (f"Watchdog: {p['name']} ({n}) has been stopped for {mins(idle)} {what}; they were reminded and nothing says they are waiting for anyone. Write to them now (hc send {n} \"...\") to get it moving. "
                    f"If the card is really someone else's move, fix it with team-card pass; if nobody can move it, ask __OWNER__ with team-ask request --to {OWNER}.")
-        to = n if is_lead else lead
-        catch(n, idle, f"{n}: {what}", {"agent": n, "name": p["name"], "team": p["team"], "cards": mine, "requests": asked, "ping": s["pings"],
+        to = n if to_self else lead
+        catch(n, idle, f"{n}: {what}", {"agent": n, "name": p["name"], "team": p["team"], "cards": mine, "requests": asked, "ping": ping,
                                         "text": f"stopped {mins(idle)} {what}"}, msg, to)
-        if not dry and s["pings"] >= 2 and lead in P:   # a reminder did not work: __OWNER__ sees it in "Messages for you"
-            subprocess.run([f"{BIN}/team-ask", "note", "--from", lead, f"Watchdog: {p['name']} still stopped after a reminder, {what}"[:140],
-                            "--body", f"{p['name']} has not worked for {mins(idle)} and nothing marks those cards as waiting. A reminder was sent {mins(c['repeatAfter'])} ago with no effect. A person should look at why."], capture_output=True)
     for d, tj in FL:
         tn, lead = tj.get("name", ""), tj.get("lead")
         if tn in paused: teams.pop(tn, None); continue
