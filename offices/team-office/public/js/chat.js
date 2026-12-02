@@ -174,6 +174,32 @@ html:not(.phone).chat-person #panel { visibility: hidden; pointer-events: none; 
 #chat .log .m.them.fin::before { background: var(--wc, #8e9bff); width: 3px; left: 4px; }
 #chat .log .m.them.fin::after { top: 16px; box-shadow: 0 0 0 4px color-mix(in srgb, var(--wc, #8e9bff) 28%, transparent); }
 #chat .wkbar { display: none; flex: none; align-items: center; gap: 9px; margin: 0 10px 8px; padding: 8px 12px; border-radius: 11px; border: 1px solid var(--line, rgba(255,255,255,.14)); background: rgba(255, 255, 255, .05); color: inherit; font: 600 13px var(--sans, system-ui, sans-serif); text-align: left; cursor: pointer; }
+/* "Now": what the person is doing while no reply is being written: thinking, the commands they left running (each
+   with what it is for, the command and the last lines of its log), the queue they wait in */
+#chat .now { display: none; flex: none; flex-direction: column; margin: 0 10px 8px; border-radius: 11px; border: 1px solid var(--line, rgba(255,255,255,.14)); background: rgba(255, 255, 255, .045); overflow: hidden; max-height: 62%; }
+#chat .now.on { display: flex; } #chat.sec .now, #chat.art .now, #chat.wkv .now, #chat.wkl .now { display: none; }
+#chat .now .nh { display: flex; align-items: center; gap: 9px; padding: 8px 12px; border: 0; background: none; color: inherit; font: 600 13px var(--sans, system-ui, sans-serif); text-align: left; cursor: pointer; width: 100%; }
+#chat .now .nh:hover { background: rgba(255, 255, 255, .05); }
+#chat .now .nh span { min-width: 0; flex: 1; font-weight: 500; color: var(--muted, #9aa4bd); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#chat .now .nh small { font-weight: 500; color: var(--muted, #9aa4bd); white-space: nowrap; }
+#chat .now .pl { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: now-spin 1s linear infinite; box-sizing: border-box; }
+#chat .now .pl.q { border-right-color: currentColor; animation: now-pulse 1.6s ease-in-out infinite; }
+@keyframes now-spin { to { transform: rotate(360deg); } } @keyframes now-pulse { 50% { opacity: .35; } }
+#chat .now .jl { overflow: auto; border-top: 1px solid var(--line, rgba(255,255,255,.1)); }
+#chat .now .jl[hidden] { display: none; }
+#chat .now .jr { border-bottom: 1px solid var(--line, rgba(255,255,255,.07)); }
+#chat .now .jr > button { display: grid; grid-template-columns: 14px 1fr auto; gap: 8px; align-items: baseline; width: 100%; padding: 7px 12px; border: 0; background: none; color: inherit; font: 13px var(--sans, system-ui, sans-serif); text-align: left; cursor: pointer; }
+#chat .now .jr > button:hover { background: rgba(255, 255, 255, .04); }
+#chat .now .jr > button i { font-style: normal; color: var(--muted, #9aa4bd); transition: transform .15s; } #chat .now .jr.open > button i { transform: rotate(90deg); }
+#chat .now .jr b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+#chat .now .jr em { display: block; font-style: normal; font-size: 11.5px; color: var(--muted, #9aa4bd); margin-top: 1px; }
+#chat .now .jr em .tg { color: #60a5fa; } #chat .now .jr em .tg.h { color: #22d3ee; }
+#chat .now .jr .tm { font-size: 12px; color: var(--muted, #9aa4bd); font-variant-numeric: tabular-nums; }
+#chat .now .jd { display: none; padding: 0 12px 10px 34px; } #chat .now .jr.open .jd { display: block; }
+#chat .now pre { margin: 0; font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#chat .now pre.cmd { color: #c4b5fd; max-height: 5.9em; overflow: auto; margin-bottom: 6px; }
+#chat .now pre.lg { background: rgba(0, 0, 0, .35); border-radius: 7px; padding: 7px 9px; color: #d1d5db; max-height: 180px; overflow: auto; }
+#chat .now .nolog { font-size: 12px; color: var(--muted, #9aa4bd); }
 #chat .wkbar.on { display: flex; } #chat.sec .wkbar, #chat.art .wkbar, #chat.wkv .wkbar, #chat.wkl .wkbar { display: none; }
 #chat.wkv header .stop { display: none; } /* Stop is for the person, not for one helper */
 #chat .wkbar:hover { background: rgba(255, 255, 255, .09); }
@@ -200,7 +226,7 @@ body.embed #chat { display: none !important; }`;
   box.innerHTML = `<header><button type="button" class="back" aria-label="Back">‹</button><div class="av"></div><div class="who"><b class="nm" id="chat-nm"></b><small></small></div><button type="button" class="stop" title="Stop what they are doing">Stop</button><button type="button" class="arts none" aria-label="Their artifacts" title="Pages they have published"><svg viewBox="0 0 24 24"><path d="M7 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-10A.5.5 0 0 1 7 20z"/><path d="M14 3.5V8h4M10 12.5h5M10 16h5"/></svg><i></i></button><button type="button" class="dots" aria-label="More about them">⋯</button><button type="button" class="x" aria-label="Close">✕</button></header>
 <div class="menu"><button type="button" class="chat" data-tab="">Chat</button><button type="button" data-tab="overview">Overview</button><button type="button" data-tab="activity">Activity</button><button type="button" data-tab="terminal">Live screen</button><button type="button" data-tab="notes">Notes</button></div>
 <button type="button" class="need">Needs your answer ›</button>
-<button type="button" class="wkhead"></button><div class="log"></div><div class="wklist"></div><div class="detail"></div><div class="artview"></div><button type="button" class="wkbar"></button><div class="err" role="status" aria-live="polite"></div>
+<button type="button" class="wkhead"></button><div class="log"></div><div class="wklist"></div><div class="detail"></div><div class="artview"></div><div class="now"></div><button type="button" class="wkbar"></button><div class="err" role="status" aria-live="polite"></div>
 <form><textarea rows="1" placeholder="Message" enterkeyhint="send"></textarea><button type="submit" class="go" title="Send"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form>`;
   document.body.append(box);
   const log = $('.log', box), nm = $('.nm', box), sub = $('.who small', box), av = $('.av', box), ta = $('textarea', box), err = $('.err', box);
@@ -393,6 +419,55 @@ body.embed #chat { display: none !important; }`;
     for (const a of o.agents()) { const l = (r.byName || {})[a.herdrName]; if (l) map[a.slug] = l.filter((x) => !x.done || Date.now() - x.ended < 8_000).slice(-10).map((x) => ({ id: x.id, done: x.done })); }
     o.world.setWorkers(map);
   }
+  // ---------------------------------------------------------------- now: what they are doing between replies
+  // The typing row only shows while a reply is being written. The rest of the time a person can still be busy: a build
+  // or a game run they left running, a turn in a shared queue, helpers. This strip says which, lists each command
+  // (what it is for, as written in their conversation), and a tap shows the command and its log as it grows.
+  const nowEl = $('.now', box), nowOpen = new Set();
+  let nowData = null, nowWho = '', nowAt = 0, nowBusy = false, nowList = false, nowErr = 0;
+  const dur = (s) => (s < 90 ? `${Math.round(s)}s` : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`);
+  const NOWLBL = { thinking: 'Thinking', running: 'Running', queued: 'In line', helpers: 'Helpers working', blocked: 'Waiting for you' };
+  function paintNow() {
+    const d = nowData, show = open && !!target && !wk && d && d.name === who && ((d.work && NOWLBL[d.work]) || (d.jobs || []).length);
+    nowEl.classList.toggle('on', !!show); if (!show) return;
+    const js = d.jobs || [], n = js.length;
+    const sub = d.work === 'thinking' ? (doing || 'writing their next step') : d.detail || '';
+    const head = `<button type="button" class="nh"><i class="pl ${d.work === 'queued' ? 'q' : ''}" style="color:${{ thinking: '#22c55e', running: '#22d3ee', queued: '#60a5fa', helpers: '#a78bfa', blocked: '#f59e0b' }[d.work] || '#9aa4bd'}"></i><b>${NOWLBL[d.work] || 'Commands'}</b><span>${esc(sub)}</span>${n ? `<small>${n} command${n === 1 ? '' : 's'} ${nowList ? '▾' : '›'}</small>` : ''}</button>`;
+    const rows = js.map((j) => {
+      const first = String(j.cmd || '').split('\n').find((l) => l.trim()) || '', title = j.what || first;
+      const tag = j.holding ? `<span class="tg h">using ${esc(j.holding)}</span> · ` : j.waiting ? `<span class="tg">in line for ${esc(j.waiting)}</span> · ` : '';
+      const lg = j.log, body = !lg ? '<div class="nolog">Its output is not kept where the office can read it.</div>'
+        : !lg.bytes ? '<div class="nolog">Nothing written yet: it prints at the end (or its output goes through a pipe such as | tail).</div>'
+        : `<pre class="lg">${esc(lg.lines.join('\n'))}</pre>`;
+      return `<div class="jr ${nowOpen.has(j.pid) ? 'open' : ''}" data-p="${j.pid}"><button type="button"><i>›</i><span><b>${esc(title)}</b><em>${tag}${j.cpu >= 1 ? `${Math.round(j.cpu)}% CPU` : 'resting'}${j.procs > 1 ? ` · ${j.procs} processes` : ''}</em></span><span class="tm">${dur(j.secs)}</span></button>
+        <div class="jd"><pre class="cmd">$ ${esc(j.cmd)}</pre>${body}</div></div>`;
+    }).join('');
+    const html = head + `<div class="jl" ${nowList && n ? '' : 'hidden'}>${rows}</div>`;
+    if (nowEl.dataset.html === html) return;
+    const keep = {}; nowEl.querySelectorAll('.jr').forEach((r) => { const l = $('pre.lg', r); if (l) keep[r.dataset.p] = l.scrollTop + l.clientHeight >= l.scrollHeight - 12 ? -1 : l.scrollTop; });
+    const ls = ($('.jl', nowEl) || {}).scrollTop || 0;
+    nowEl.dataset.html = html; nowEl.innerHTML = html;
+    const jl = $('.jl', nowEl); if (jl) jl.scrollTop = ls;
+    nowEl.querySelectorAll('.jr').forEach((r) => { const l = $('pre.lg', r); if (l) l.scrollTop = keep[r.dataset.p] === undefined || keep[r.dataset.p] === -1 ? l.scrollHeight : keep[r.dataset.p]; }); // a log follows its end unless you scrolled up
+  }
+  nowEl.addEventListener('click', (e) => {
+    if (e.target.closest('.nh')) { nowList = !nowList; nowEl.dataset.html = ''; paintNow(); nowAt = 0; return; }
+    const r = e.target.closest('.jr > button'); if (!r) return;
+    const p = Number(r.parentNode.dataset.p); if (nowOpen.has(p)) nowOpen.delete(p); else nowOpen.add(p);
+    nowEl.dataset.html = ''; paintNow(); nowAt = 0;
+    const row = nowEl.querySelector(`.jr[data-p="${p}"]`); if (row && nowOpen.has(p)) row.scrollIntoView({ block: 'nearest' }); // the log you opened in view
+  });
+  async function nowTick() {
+    if (!open || !target || wk || !who || document.hidden || nowBusy || nowErr >= 3) { if (who && who !== nowWho) nowErr = 0; paintNow(); return; }
+    if (who !== nowWho) { nowWho = who; nowData = null; nowOpen.clear(); nowList = false; nowAt = 0; nowErr = 0; }
+    if (Date.now() - nowAt < (nowList ? 2000 : 4000)) { paintNow(); return; }
+    nowBusy = true; nowAt = Date.now();
+    try { const d = await api(`/api/jobs?name=${encodeURIComponent(who)}`); if (d && d.name === who) { nowData = d; nowErr = 0; } }
+    catch { nowErr++; nowData = null; } // three in a row (not on this floor, an older server): stop asking until the next person
+    finally { nowBusy = false; }
+    paintNow();
+  }
+  setInterval(nowTick, 1000);
   const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, innerHeight * 0.4)}px`; };
   const freeMenu = (label) => /type something|tell (Claude|Codex)|what to do differently|chat about this/i.test(label);
   const menuChoice = (menu, text) => menu && /^[1-9]$/.test(text) ? menu.options.find((x) => x.startsWith(`${text}. `)) : null;

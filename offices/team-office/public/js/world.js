@@ -1078,10 +1078,22 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
         P.lean = -0.18; P.aRx = -2.5; P.aRz = 0.5; P.aLx = -0.5 + Math.sin(t * 2.1 + s) * 0.18; P.yaw = Math.sin(t * 0.4 + s) * 0.4;
         P.mouth = (t + s) % 7 < 4 ? Math.abs(Math.sin(t * 9)) * 0.8 : 0;
       } else if (st.status === 'working' && RESTING.has(st.work)) {
-        // their job (or their helpers) works: sat back, arms folded, eyes on the screen; now and then a look at the watch
-        P.lean = -0.2; P.pitch = 0.04 + Math.sin(t * 0.4 + s) * 0.03; P.yaw = Math.sin(t * 0.25 + s) * 0.18;
-        P.aLx = P.aRx = -1.05; P.aLz = 0.85; P.aRz = -0.85;
-        if ((t + s * 4) % 21 < 1.8) { P.aLx = -1.75; P.aLz = 0.15; P.pitch = 0.38; P.yaw = 0.25; }
+        // their job (or their helpers) works: they keep an eye on it. A loop of a few seconds each, offset per person so
+        // a row of them never moves together: reading the log as it scrolls, chin on a hand; a quick look on the keyboard;
+        // sat back with arms folded and a foot tapping; a look at the watch.
+        const c = (t + s * 9) % 16, tap = Math.sin(t * 7 + s) * 0.16;
+        if (c < 6) { // leaning in, chin on the right hand, eyes following the lines down the screen
+          P.lean = 0.12; P.aRx = -2.05; P.aRz = 0.42; P.aLx = -1.0; P.aLz = -0.12;
+          P.pitch = 0.1 + ((t * 0.9 + s) % 1.4) * 0.06; P.yaw = Math.sin(t * 1.1 + s) * 0.12;
+        } else if (c < 8) { // a quick check: a few keys
+          P.lean = 0.16; P.pitch = 0.18; P.yaw = Math.sin(t * 0.8 + s) * 0.06;
+          P.aLx = -1.12 + Math.sin(t * 19 + s) * 0.09; P.aRx = -1.12 + Math.sin(t * 23 + s * 2) * 0.09; P.aLz = -0.16; P.aRz = 0.16;
+        } else if (c < 14) { // sat back, arms folded, a foot tapping, a slow look round the room and back
+          P.lean = -0.2; P.pitch = 0.03 + Math.sin(t * 0.6 + s) * 0.04; P.yaw = Math.sin((c - 8) / 6 * Math.PI) * 0.35;
+          P.aLx = P.aRx = -1.05; P.aLz = 0.85; P.aRz = -0.85; P.lRx = -1.5 + Math.max(0, tap);
+        } else { // the watch
+          P.lean = -0.08; P.aLx = -1.75; P.aLz = 0.15; P.pitch = 0.38; P.yaw = 0.25; P.aRx = -0.9;
+        }
       } else if (st.status === 'working') {
         P.lean = 0.14; P.pitch = 0.16 + Math.sin(t * 1.3 + s) * 0.03; P.yaw = Math.sin(t * 0.45 + s) * 0.1;
         P.aLx = -1.12 + Math.sin(t * 17 + s) * 0.08; P.aRx = -1.12 + Math.sin(t * 21 + s * 2) * 0.08; P.aLz = -0.16; P.aRz = 0.16;

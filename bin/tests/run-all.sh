@@ -27,6 +27,7 @@ step "wizard live fixes: repo found without install.json; --start leaves off flo
 step "floor props: one recipe validator (Python = page), library and Claude Code with fallback, written on apply, covered by the confirm token, served to the room" python3 bin/tests/floor-props.test.py
 step "watchdog: conversation and background subagents count as work, card grace, person then lead, per-card daily limit, owner after an hour" python3 bin/tests/team-watch.test.py
 step "team-queue: turns in order, N at a time, only the people on it, builds refused, re-entrant, dead entries cleared, unused queues reported, an adopted metal-slot queue" python3 bin/tests/team-queue.test.py
+step "team-activity: the command as typed out of the runtime's wrapper shell, a log's last lines as a terminal shows them" python3 bin/tests/team-activity.test.py
 step "watchdog settings popup API: values, defaults and limits; only known fields within limits; on/off per office" bash bin/tests/watchdog-config.test.sh
 if [ "${MSTACK_LIVE_CODEX:-}" = 1 ]; then
   step "T13 Codex seat in a non-git folder" bash -c 'd=$(mktemp -d); codex exec -s read-only --skip-git-repo-check -C "$d" "Reply with the single word OK." < /dev/null > "$d/out" 2>/dev/null && grep -q OK "$d/out"'
