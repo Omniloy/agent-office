@@ -6,3 +6,6 @@ office.config.json
 .token
 __pycache__/
 *.pyc
+
+# agents' own working copies (Claude Code worktrees)
+.claude/worktrees/
