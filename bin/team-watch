@@ -26,9 +26,10 @@ Never caught: someone with a question on their screen (a menu: that waits for __
 someone with an open request to __OWNER__, cards marked with `team-card approval` (only __OWNER__'s approval or
 merge is missing; the office shows those to him), people who are not running, teams in `paused`.
 A terminal that reports no status (Herdr's status hook is missing) counts as working while its screen changes.
-Herdr's status is not the whole story: a Claude person whose conversation was written in the last `activeWithin`
-seconds, or who has a background subagent still running (launched, no completion notice yet, and its own transcript
-written in the last `subagentWithin` seconds), is working too, whatever the terminal says.
+Herdr's status is not the whole story: what each person is really doing comes from team-activity (the office shows
+the same). Someone thinking, running something (a build, a test, a timer, a queue turn they hold), with background
+helpers still working (written in the last `subagentWithin` seconds), or waiting in line for a shared queue
+(team-queue) is working, whatever the terminal says; so is a conversation written in the last `activeWithin` seconds.
 A card someone took or was passed in the last `graceAfter` seconds is not counted yet.
 Nudges: at most `maxPings` per person and card in 24 hours, `repeatAfter` apart. The first goes to the person, the
 next to the floor's lead; __OWNER__ gets a note only when the person has done nothing for `ownerAfter` seconds after
@@ -75,55 +76,28 @@ def send(to, msg):
     """'delivered', 'queued: why' (the outbox keeps it until they can take it) or 'failed: why'."""
     try: return L.deliver(to, msg, "team-watch")
     except Exception as e: return f"failed: {type(e).__name__}"
-def runtimes():
-    """{herdrName: (command, team folder, slug)} for the people whose conversations can be read (Claude runtimes)."""
-    out = {}
-    for d, t, _ in L.teams():
-        for p in list(t["personas"]) + L.temps_of(d):
-            rt = (t.get("runtimes") or {}).get(p.get("runtime")) or {}
-            if p.get("herdrName") and rt.get("argv") and not rt.get("promptFromFile"): out[p["herdrName"]] = (rt["argv"][0], d, p["slug"])
-    return out
-NOTICES = {}   # transcript -> (mtime, size, text): read again only when it changed
-def convo(n, a, now, c, rts):
-    """(when, why) if the person's conversation shows work Herdr's status does not, else None: written in the last
-    activeWithin seconds, or a background subagent still running (no completion notice in the conversation, and its
-    own transcript written in the last subagentWithin seconds). The session is looked up every 2 minutes."""
-    if n not in rts: return None
-    cmd, cwd, slug = rts[n]
-    try:
-        if not a.get("sid") or now - a.get("sidAt", 0) > 120:
-            a["sid"] = L.last_session(cmd, cwd, slug)[1]; a["sidAt"] = now
-        if not a["sid"]: return None
-        f = L.session_file(cmd, cwd, a["sid"]); m = os.path.getmtime(f)
-        if now - m < c["activeWithin"]: return m, "its conversation is moving"
-        sub = f[:-6] + "/subagents"; running = []
-        for meta in (os.listdir(sub) if os.path.isdir(sub) else []):
-            if not (meta.startswith("agent-") and meta.endswith(".meta.json")): continue
-            aid = meta[6:-10]; tr = f"{sub}/agent-{aid}.jsonl"
-            try:
-                if now - os.path.getmtime(tr) >= c["subagentWithin"]: continue
-                if json.load(open(f"{sub}/{meta}")).get("requestShape") != "background": continue
-            except Exception: continue
-            running.append((aid, os.path.getmtime(tr)))
-        if not running: return None
-        st = os.stat(f); key = (st.st_mtime, st.st_size)
-        if NOTICES.get(f, (None,))[0:2] != key:
-            with open(f, "rb") as h: NOTICES[f] = (*key, h.read())
-        text = NOTICES[f][2]
-        live = [(aid, w) for aid, w in running if f"<task-id>{aid}</task-id>".encode() not in text]
-        if live: return max(w for _, w in live), f"{len(live)} background subagent(s) still running"
-    except Exception: return None
-    return None
-def activity(n, t, a, now, c=None, rts=None):
+def _activity_mod():   # team-activity (next to this tool): what everyone is really doing; the office reads the same
+    import importlib.machinery, importlib.util
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "team-activity")
+    l = importlib.machinery.SourceFileLoader("team_activity", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
+def doing(c):
+    """{herdrName: team-activity record}; {} if it cannot be read (then Herdr's status alone decides, as before)."""
+    try: return _activity_mod().activity(subagent_within=c["subagentWithin"])
+    except Exception as e: print("team-activity failed:", e, flush=True); return {}
+BUSY = ("thinking", "running", "helpers", "queued")
+def activity(n, t, a, now, c=None, act=None):
     """working | blocked | stopped, keeping a['idleSince'] = when they last stopped."""
     s = t.get("status")
     if s == "working": a["lastWork"] = now; a.pop("idleSince", None); a["turn"], a["was"] = t.get("turn"), s; return "working"
     if s == "blocked": a["was"] = s; a.setdefault("idleSince", now); return "blocked"
-    busy = convo(n, a, now, c, rts) if c and rts is not None else None
-    if busy:   # Herdr says stopped (or nothing), the conversation says otherwise
-        a["convoAt"] = busy[0]; a["busy"] = busy[1]; a["lastWork"] = now; a.pop("idleSince", None); a["was"] = "convo"; a["turn"] = t.get("turn")
+    x = act or {}
+    if x.get("convoAt"): a["convoAt"] = x["convoAt"]
+    recent = c and x.get("convoAt") and now - x["convoAt"] < c["activeWithin"]
+    if x.get("work") in BUSY or recent:   # Herdr says stopped (or nothing); the session, its jobs, helpers or queue say otherwise
+        a["busy"] = x.get("detail") or ("its conversation is moving" if recent else x.get("work")); a["work"] = x.get("work") if x.get("work") in BUSY else "thinking"
+        a["lastWork"] = now; a.pop("idleSince", None); a["was"] = "busy"; a["turn"] = t.get("turn")
         return "working"
-    a.pop("busy", None)
+    a.pop("busy", None); a.pop("work", None)
     if not s:   # no status from Herdr (its hook is missing): a screen that changes is someone working
         h = screen(n); a["nostatus"] = True; a["was"] = None
         if h and a.get("screen") and h != a["screen"]: a["screen"] = h; a["lastWork"] = now; a.pop("idleSince", None); a.pop("stall", None); return "working"
@@ -143,8 +117,7 @@ def check(dry=False):
     st = rj(STATE, {}); ag = st.get("agents", {}); events = st.get("events", []); teams = st.get("teams", {})
     nudges = {k: [x for x in v if now - x < DAY] for k, v in (st.get("nudges") or {}).items()}   # "name|CARD" -> when each nudge went
     nudges = {k: v for k, v in nudges.items() if v}
-    try: rts = runtimes()
-    except Exception: rts = {}
+    ACT = doing(c)
     def save(**extra):
         if dry: return
         L.save(STATE, {"checkedAt": int(now * 1000), "config": c, "stalled": stalls, "parked": parked, "quiet": quiet,
@@ -166,7 +139,7 @@ def check(dry=False):
         if p["team"] in paused: ag[n] = {"paused": True}; continue   # switched off for this team from its 3D office
         if n not in terms: ag[n] = {"status": "not running"}; continue
         a = ag.setdefault(n, {}); a.pop("paused", None)
-        a["status"] = act = activity(n, terms[n], a, now, c, rts)
+        a["status"] = act = activity(n, terms[n], a, now, c, ACT.get(n))
         if act == "working": continue   # the stall record stays: a one-turn reply to the reminder is not moving the work
         if act == "blocked": a.pop("stall", None); continue        # a question on their screen: it waits for __OWNER__
         if asks_owner(n): a["waitingOn"] = OWNER; a.pop("stall", None); continue

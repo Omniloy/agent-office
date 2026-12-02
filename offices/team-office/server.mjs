@@ -25,6 +25,7 @@ const LOCAL_BIN = path.join(HOME, '.local', 'bin');
 process.env.PATH = `${LOCAL_BIN}:${process.env.PATH || ''}`;
 const bin = (n) => (existsSync(path.join(LOCAL_BIN, n)) ? path.join(LOCAL_BIN, n) : n);
 const HC = bin('hc');
+const TEAM_ACTIVITY = bin('team-activity'); // what each person is really doing, and the shared queues (the watchdog reads the same)
 const TEAM_JIRA = bin('team-jira');
 const TEAM_BOARD = bin('team-board'); // the team's local board (team.json `localBoard`): same commands and output as team-jira, no Jira
 const localKey = (team, key) => !!(team && team.localBoard && String(key).startsWith(`${team.localBoard.prefix}-`));
@@ -449,6 +450,41 @@ function mapStatus(t) {
   if (s === 'blocked' || s === 'error') return 'blocked';
   return 'idle';
 }
+// team-activity, read at most every 8 s and never in the way of a refresh: Herdr only knows "in a turn or not". Under a
+// finished turn people run builds, keep helpers working, or wait in line for a shared queue (team-queue).
+let doing = { at: 0, people: {}, queues: [], busy: false };
+async function loadDoing() {
+  if (doing.busy || Date.now() - doing.at < 8000) return false;
+  doing.busy = true;
+  try {
+    const r = await run(TEAM_ACTIVITY, ['--queues', '--floor', TEAM_DIR], { timeout: 30000 });
+    if (!r.ok) return false;
+    const d = JSON.parse(r.stdout), before = JSON.stringify([doing.people, doing.queues]);
+    doing = { ...doing, people: d.people || {}, queues: d.queues || [] };
+    return JSON.stringify([doing.people, doing.queues]) !== before;
+  } catch { return false; } finally { doing.at = Date.now(); doing.busy = false; }
+}
+// The person's status, with what team-activity knows: working (work: thinking | running | helpers), queued, idle,
+// blocked, offline. Herdr decides blocked and offline; the rest only ever moves away from idle.
+function withDoing(agent) {
+  const d = doing.people[agent.herdrName];
+  agent.work = agent.status === 'working' ? 'thinking' : '';
+  if (!d || !agent.online || agent.status === 'blocked') return agent;
+  if (agent.status === 'idle' && ['thinking', 'running', 'helpers', 'queued'].includes(d.work)) {
+    agent.status = d.work === 'queued' ? 'queued' : 'working'; agent.work = d.work;
+    if (d.since) agent.statusSince = Math.round(d.since * 1000);
+  }
+  agent.workText = d.detail || '';
+  agent.helpers = d.helpers || 0;
+  agent.queue = d.queue || null;
+  return agent;
+}
+const queuesForPage = () => doing.queues.map((q) => ({
+  id: q.id, title: q.title, why: q.why, slots: q.slots, maxHold: q.maxHold || null,
+  holders: q.holders.map((h) => ({ who: h.who || '', label: h.label, secs: h.secs, over: !!h.over })),
+  waiting: q.waiting.map((w) => ({ who: w.who || '', label: w.label, secs: w.secs, pos: w.pos })),
+}));
+
 function screenLines(text) {
   const lines = String(text).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split('\n').map((l) => l.replace(/\s+$/, ''));
   while (lines.length && !lines[lines.length - 1]) lines.pop();
@@ -477,6 +513,7 @@ async function buildAgent(p, team, names, shared) {
     tickets: p.temp ? [Object.values(jira.byLabel).flat().find((t) => t.key === p.ticket) || { key: p.ticket, status: p.state === 'done' ? 'finished' : 'temp', type: '', summary: p.task, url: cardUrl(team, p.ticket) }] : (jira.byLabel[p.herdrName] || []),
   };
   if (!agent.online) return agent;
+  withDoing(agent);
 
   const [scr, file] = await Promise.all([
     run(HC, ['read', hn, '--lines', '40']),
@@ -497,9 +534,9 @@ async function buildAgent(p, team, names, shared) {
   const lastAct = [...items].reverse().find((i) => i.kind !== 'inbox');
   agent.lastSaid = lastSay ? clip(lastSay.text, 600) : '';
   if (agent.menu && !agent.menu.said) agent.menu.said = saidOf(agent); // the agent's last words next to its question (For you, the phone, the Dev floor)
-  agent.nowDoing = status === 'working'
+  agent.nowDoing = agent.work === 'thinking'
     ? (agent.statusMsg || (lastAct ? clip(oneLine(lastAct.text), 120) : 'Thinking'))
-    : status === 'blocked' ? (agent.statusMsg || 'Needs your answer in the terminal') : '';
+    : agent.work ? agent.workText : status === 'blocked' ? (agent.statusMsg || 'Needs your answer in the terminal') : '';
   for (const it of items) {
     for (const n of it.nudges || []) agent.nudges.push({ id: `msg:${it.id}:${n.to}`, ts: it.ts, type: 'msg', from: hn, to: n.to, text: clip(n.text, 500) });
     if (it.jiraKey) agent.nudges.push({ id: `jira:${it.id}`, ts: it.ts, type: 'jira', from: hn, key: it.jiraKey, text: `commented on ${it.jiraKey}` });
@@ -766,6 +803,7 @@ async function refresh() {
     // only a real GitHub read schedules another round: scheduling one after every refresh made the floor refresh
     // ~4 times a second forever (hc ls + hc get/read per person each time)
     refreshPrs(team).then((read) => { if (read) scheduleRefresh(); }).catch(() => {});
+    loadDoing().then((changed) => { if (changed) scheduleRefresh(); }).catch(() => {});
     // a card taken, passed or created (cards.json changed) is looked up at once, not on the next 90 s round: until then it
     // shows only its short local title and no status
     const cm = (await fs.stat(path.join(HOME, '.omniloy-team', 'cards.json')).catch(() => null))?.mtimeMs || 0;
@@ -789,7 +827,7 @@ async function refresh() {
     const feed = [...statusEvents, ...youEvents, ...zaps, ...agents.flatMap((a) => a.nudges)].sort((x, y) => x.ts - y.ts).slice(-150);
     agents.forEach((a) => delete a.nudges);
     const next = {
-      agents, feed, approvals: await approvalCards(team), watchdog: await watchdogState(team), trace: await loadTrace(team), hcOk: probe.ok,
+      agents, feed, queues: queuesForPage(), approvals: await approvalCards(team), watchdog: await watchdogState(team), trace: await loadTrace(team), hcOk: probe.ok,
       prs: await assignPrs(agents), prsError: prs.error, prsAt: prs.at, prsMerged: prs.merged,
       team: { name: await spaceName(team) }, theme: await themeSetting(),
       jira: { site: team.jira && team.jira.site, error: jira.error, updatedMs: jira.updatedMs },

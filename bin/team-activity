@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""team-activity: what each person is really doing now. The office and the watchdog both read this, so they agree.
+
+  team-activity [--json] [--floor DIR] [NAME...]
+  team-activity --queues [--floor DIR]     {people, queues}: what the office reads (the floor's queues and the building's)
+
+Herdr only knows whether someone is in the middle of a reply. Underneath, people run builds, wait for a shared
+machine, or have helpers working. Each person gets one of:
+
+  thinking   in a turn (Claude Code says busy, or Herdr says working)
+  running    their turn is over but something they started is running: a build, a test, a script, a timer, or a
+             queue turn they hold (team-queue)
+  helpers    background subagents still working (launched, no completion notice yet, written in the last 30 min)
+  queued     a job of theirs is waiting in line for a shared queue (team-queue ls)
+  idle       none of the above: really stopped
+  blocked    waiting on a question in their terminal
+  offline    not running
+
+Sources: `hc get` (status, pid), Claude Code's own session record (<config>/sessions/<pid>.json: the session id of
+that very terminal, and busy/shell/idle), the processes under the terminal (ps; browser and MCP helpers left out),
+the conversation's subagents, and the queues (team-queue)."""
+import json, os, re, sys, time, glob
+sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import teamlib as L
+
+SUBAGENT_WITHIN = 1800
+QUEUES = []   # the queues read by the last activity() call
+_NOTICES = {}
+
+def _queues():
+    import importlib.machinery, importlib.util
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "team-queue")
+    if not os.path.exists(f): return None
+    l = importlib.machinery.SourceFileLoader("team_queue", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
+
+_TEAMS = {}
+def _cmd(p):
+    """The command of this person's runtime (its wrapper may set where Claude keeps its sessions), or None."""
+    d = p.get("dir", "")
+    if d not in _TEAMS: _TEAMS[d] = L.read_quiet(f"{os.path.expanduser(d)}/team.json", {}) or {}
+    rt = (_TEAMS[d].get("runtimes") or {}).get(p.get("runtime")) or {}
+    return (rt.get("argv") or [None])[0] if not rt.get("promptFromFile") else None
+
+def _herdr(t):
+    s = t.get("status")
+    return (s.get("state") if isinstance(s, dict) else s) or ""
+
+def _helpers(tr, now, within):
+    """Background subagents of the conversation in transcript `tr` that are still working."""
+    sub = tr[:-6] + "/subagents"; cand = []
+    for meta in os.listdir(sub) if os.path.isdir(sub) else []:
+        if not (meta.startswith("agent-") and meta.endswith(".meta.json")): continue
+        aid = meta[6:-10]; f = f"{sub}/agent-{aid}.jsonl"
+        try:
+            if now - os.path.getmtime(f) >= within: continue
+            if json.load(open(f"{sub}/{meta}")).get("requestShape") != "background": continue
+        except Exception: continue
+        cand.append((aid, os.path.getmtime(f)))
+    if not cand: return []
+    try:
+        st = os.stat(tr); key = (st.st_mtime, st.st_size)
+        if _NOTICES.get(tr, (None, None))[:2] != key:
+            with open(tr, "rb") as h: _NOTICES[tr] = (*key, h.read())
+        text = _NOTICES[tr][2]
+    except Exception: return []
+    return [(aid, w) for aid, w in cand if f"<task-id>{aid}</task-id>".encode() not in text]
+
+def _short(cmd):
+    c = re.sub(r"^/bin/(ba|z)?sh -c ", "", cmd).strip("'\" ")
+    w = c.split()
+    if not w: return c
+    w[0] = os.path.basename(w[0])
+    if w[0] in ("python", "python3", "node", "zsh", "bash", "sh") or w[0].startswith("python3.") or w[0] == "Python":
+        rest = [x for x in w[1:] if not x.startswith("-")]
+        if rest: w = [os.path.basename(rest[0])] + rest[1:]
+    return " ".join(w)[:70]
+
+def activity(names=None, floor=None, subagent_within=SUBAGENT_WITHIN):
+    now = time.time(); ppl = L.people()
+    if floor: ppl = {n: p for n, p in ppl.items() if os.path.realpath(os.path.expanduser(p.get("dir", ""))) == os.path.realpath(os.path.expanduser(floor))}
+    if names: ppl = {n: p for n, p in ppl.items() if n in names}
+    procs = L.processes(); terms = {}
+    for n in ppl:
+        try:
+            import subprocess
+            terms[n] = json.loads(subprocess.run([L.HC, "get", n, "--json"], capture_output=True, text=True, timeout=20).stdout)
+        except Exception: terms[n] = {}
+    roots = {int(t["pid"]): n for n, t in terms.items() if t.get("state") == "live" and t.get("pid")}
+    Q = _queues(); qs = []
+    if Q:
+        try: qs = Q.all_status(roots=roots, procs=procs)
+        except Exception as e: print(f"team-activity: queues unreadable: {e}", file=sys.stderr)
+    global QUEUES
+    QUEUES = [q for q in qs if not floor or not q.get("floor") or os.path.realpath(os.path.expanduser(q["floor"])) == os.path.realpath(os.path.expanduser(floor))]
+    out = {}
+    for n, p in ppl.items():
+        t = terms.get(n) or {}; r = {"work": "offline", "detail": "", "since": 0}
+        out[n] = r
+        if t.get("state") != "live": continue
+        pid = int(t.get("pid") or 0); hs = _herdr(t)
+        r["herdr"] = hs; r["since"] = (t.get("status_ms") or 0) / 1000
+        cs = L.claude_session(pid, _cmd(p)) if pid else None
+        r["claude"] = cs.get("status") if cs else None
+        if cs and cs.get("sessionId"):
+            r["sid"] = cs["sessionId"]
+            tr = f"{cs['configDir']}/projects/" + re.sub(r"[^A-Za-z0-9]", "-", cs.get("cwd") or t.get("cwd") or "") + f"/{cs['sessionId']}.jsonl"
+            try: r["convoAt"] = os.path.getmtime(tr)
+            except OSError: tr = None
+        else: tr = None
+        helpers = _helpers(tr, now, subagent_within) if tr else []
+        r["helpers"] = len(helpers)
+        # queues: where this person holds or waits
+        held, waits = [], []
+        for q in qs:
+            for h in q["holders"]:
+                if h.get("who") == n: held.append((q, h))
+            for w in q["waiting"]:
+                if w.get("who") == n: waits.append((q, w))
+        skip = set()
+        for _, w in waits: skip.add(w["pid"]); skip.update(L.descendants(w["pid"], procs))
+        # processes doing work under the terminal (not the browser/MCP helpers, not jobs waiting in a queue)
+        work = [k for k in L.descendants(pid, procs) if k in procs and k not in skip and not L.INFRA.search(procs[k][3])] if pid else []
+        leaves = [k for k in work if not any(procs[j][0] == k for j in work)] or work
+        jobs = [k for k in work if procs[k][0] not in work] or work   # each job's own command (the shell's child)
+        r["procs"] = len(work)
+        if waits:
+            q, w = min(waits, key=lambda x: x[1]["pos"])
+            r["queue"] = {"id": q["id"], "title": q["title"], "pos": w["pos"], "of": len(q["waiting"]), "holding": False, "secs": w["secs"], "label": w["label"]}
+        if held:
+            q, h = held[0]
+            r["queue"] = {"id": q["id"], "title": q["title"], "pos": 0, "of": len(q["waiting"]), "holding": True, "secs": h["secs"], "label": h["label"], "over": h.get("over", False)}
+        mins = lambda s: f"{int(s // 60)} min" if s >= 60 else "just now"
+        if hs == "blocked": r["work"] = "blocked"; continue
+        if hs == "working" or r["claude"] == "busy": r["work"] = "thinking"; continue
+        if held:
+            q, h = held[0]; r.update(work="running", detail=f"Using {q['title']} ({h['label']}, {mins(h['secs'])})", since=now - h["secs"]); continue
+        if work:
+            busy_ = sorted(jobs, key=lambda k: (-sum(procs[j][2] for j in [k] + L.descendants(k, procs) if j in procs), -procs[k][1]))
+            if all(re.match(r"(/bin/)?sleep\b", procs[k][3]) for k in leaves): d = "Waiting on a timer"
+            else: d = f"Running {_short(procs[busy_[0]][3])}"
+            longest = max(procs[k][1] for k in jobs)
+            r.update(work="running", detail=f"{d} ({mins(longest)})" + (f" and {len(jobs) - 1} more" if len(jobs) > 1 else ""), since=now - longest); continue
+        if helpers:
+            r.update(work="helpers", detail=f"{len(helpers)} helper{'s' if len(helpers) > 1 else ''} working", since=min(w for _, w in helpers)); continue
+        if waits:
+            q, w = min(waits, key=lambda x: x[1]["pos"])
+            r.update(work="queued", detail=f"In line for {q['title']}: #{w['pos']} of {len(q['waiting'])}, {mins(w['secs'])}", since=now - w["secs"]); continue
+        r["work"] = "idle"
+        r["since"] = max(r["since"] or 0, r.get("convoAt") or 0, max((w for _, w in helpers), default=0))
+    return out
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if "-h" in a or "--help" in a: print(__doc__); sys.exit(0)
+    fl = a[a.index("--floor") + 1] if "--floor" in a else None
+    names = [x for i, x in enumerate(a) if not x.startswith("-") and (i == 0 or a[i - 1] != "--floor")]
+    res = activity(names or None, fl)
+    if "--queues" in a: print(json.dumps({"people": res, "queues": QUEUES}, ensure_ascii=False)); sys.exit(0)
+    if "--json" in a: print(json.dumps(res, ensure_ascii=False)); sys.exit(0)
+    for n, r in res.items(): print(f"{n:12} {r['work']:9} {r['detail']}")

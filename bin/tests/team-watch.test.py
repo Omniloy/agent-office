@@ -6,6 +6,7 @@
   - a card taken in the last graceAfter seconds is not counted
   - the first nudge goes to the person, the second to their lead, then nothing (maxPings per card a day), also
     across a busy spell in between (the ledger is per person and card, not per stall)
+  - a job running under them (Claude says "shell"), Claude saying busy, or a job waiting in a team-queue: working
   - __OWNER__ gets a note only after the lead was told and ownerAfter passed with no sign of work
 Nothing live is touched: HOME, hc and team-ask are fakes in a temporary folder."""
 import json, os, subprocess, sys, tempfile, time, unittest, datetime, shutil, re
@@ -18,7 +19,7 @@ H = os.environ["HOME"]; a = sys.argv[1:]
 open(f"{H}/hc.log", "a").write(json.dumps(a) + "\n")
 st = json.load(open(f"{H}/terms.json"))
 if a[:1] == ["ls"]: print(json.dumps({"terminals": [{"name": n, "state": "live", **v} for n, v in st.items()]}))
-elif a[:1] == ["get"]: print(json.dumps({"status_ms": st.get(a[1], {}).get("status_ms", 0), **st.get(a[1], {})}))
+elif a[:1] == ["get"]: print(json.dumps({"status_ms": st.get(a[1], {}).get("status_ms", 0), "state": "live" if a[1] in st else "gone", **st.get(a[1], {})}))
 elif a[:1] == ["read"]: print("screen")
 elif a[:1] == ["send"]: print(json.dumps({"ok": True}))
 '''
@@ -47,11 +48,38 @@ class Watch(unittest.TestCase):
         os.makedirs(self.proj); self.sid = "11111111-2222-3333-4444-555555555555"; self.tr = f"{self.proj}/{self.sid}.jsonl"
         open(self.tr, "w").write('{"type":"user","agentSetting":"dan-dev"}\n'); self.age(self.tr, 3600)
 
-    def tearDown(self): shutil.rmtree(self.T, ignore_errors=True)
+        self.session("dan", "idle")
+
+    def tearDown(self):
+        import signal
+        for p in self.procs.values():
+            try: os.killpg(p.pid, signal.SIGKILL)
+            except Exception: p.kill()
+            p.wait()
+        shutil.rmtree(self.T, ignore_errors=True)
+    def proc(self, name, cmd=("sleep", "600")):
+        """The process Herdr reports for `name` (a real one: team-activity looks at what runs under it)."""
+        if name in self.procs: self.procs[name].kill()
+        self.procs[name] = subprocess.Popen(list(cmd), env={**os.environ, "HOME": self.H}, start_new_session=True); return self.procs[name].pid
+    def session(self, name, status):
+        """Claude Code's record of the session in that terminal: <config>/sessions/<pid>.json."""
+        os.makedirs(f"{self.cc}/sessions", exist_ok=True)
+        json.dump({"pid": self.pids[name], "sessionId": self.sid if name == "dan" else "0" * 36, "cwd": f"{self.H}/.omniloy-team", "status": status},
+                  open(f"{self.cc}/sessions/{self.pids[name]}.json", "w"))
 
     def cfg(self, extra):
         json.dump({"repeatAfter": 0, "hours": None, "quiet": False, **extra}, open(f"{self.H}/.omniloy-team/watch-config.json", "w"))
-    def terms(self, t): json.dump(t, open(f"{self.H}/terms.json", "w"))
+    def terms(self, t):
+        if not hasattr(self, "procs"): self.procs, self.pids = {}, {}
+        for n, v in t.items():
+            if n not in self.pids: self.pids[n] = self.proc(n)
+            v["pid"] = self.pids[n]
+        json.dump(t, open(f"{self.H}/terms.json", "w"))
+    def run_under(self, name, shell):
+        """`name`'s terminal now runs `shell` (its jobs are what runs under it)."""
+        self.pids[name] = self.proc(name, ("/bin/sh", "-c", shell + "; :"))
+        t = json.load(open(f"{self.H}/terms.json")); t[name]["pid"] = self.pids[name]; json.dump(t, open(f"{self.H}/terms.json", "w"))
+        self.session(name, "shell"); time.sleep(0.4)
     def card(self, key, owner, age):
         since = (datetime.datetime.now() - datetime.timedelta(seconds=age)).isoformat(timespec="seconds")
         json.dump({key: {"owner": owner, "team": "Dev Team", "since": since, "title": "t", "waiting": None}}, open(f"{self.H}/.omniloy-team/cards.json", "w"))
@@ -95,7 +123,7 @@ class Watch(unittest.TestCase):
         json.dump({"agentType": "mx-worker", "requestShape": "background"}, open(f"{sub}/agent-abc123.meta.json", "w"))
         open(f"{sub}/agent-abc123.jsonl", "w").write("{}\n"); self.age(f"{sub}/agent-abc123.jsonl", 600)   # wrote 10 min ago: a long tool call
         self.once(); self.assertEqual(self.sends(), [])
-        self.assertIn("subagent", self.state()["agents"]["dan"]["busy"])
+        self.assertIn("helper", self.state()["agents"]["dan"]["busy"])
         # it finished: the completion notice is in the conversation (written long ago here); idle counts from its last write
         open(self.tr, "a").write('{"type":"user","content":"<task-notification><task-id>abc123</task-id><status>completed</status>"}\n'); self.age(self.tr, 3600)
         self.once(); self.assertEqual(self.sends(), ["dan"])
@@ -124,6 +152,25 @@ class Watch(unittest.TestCase):
         self.once(); self.once()
         notes = open(f"{self.H}/ask.log").read().splitlines()
         self.assertEqual(len(notes), 1, "one note, once"); self.assertIn("Dan has done nothing", notes[0])
+
+    def test_claude_busy_is_working(self):
+        self.session("dan", "busy")
+        self.once(); self.assertEqual(self.sends(), [])
+        self.assertEqual(self.state()["agents"]["dan"]["work"], "thinking")
+
+    def test_a_job_running_under_them_is_working(self):
+        self.run_under("dan", "sleep 30")   # a timer, a build: their turn is over, their job is not
+        self.once(); self.assertEqual(self.sends(), [])
+        self.assertEqual(self.state()["agents"]["dan"]["work"], "running")
+
+    def test_waiting_in_a_queue_is_working(self):
+        Q = [sys.executable, f"{ROOT}/bin/team-queue"]; env = {**os.environ, "HOME": self.H}
+        subprocess.run(Q + ["create", "gpu", "--title", "GPU", "--why", "one GPU"], env=env, check=True, capture_output=True)
+        holder = subprocess.Popen(Q + ["run", "gpu", "--", "sleep", "30"], env=env, start_new_session=True); self.procs["holder"] = holder; time.sleep(1)
+        self.run_under("dan", f"{sys.executable} {ROOT}/bin/team-queue run gpu --label dan-job -- true"); time.sleep(1)
+        self.once(); self.assertEqual(self.sends(), [])
+        a = self.state()["agents"]["dan"]
+        self.assertEqual(a["work"], "queued"); self.assertIn("In line for GPU", a["busy"])
 
     def test_working_status_wins(self):
         self.terms({"lea": {"status": "idle", "turn": 3}, "dan": {"status": "working", "turn": 6}})

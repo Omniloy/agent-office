@@ -9,6 +9,8 @@
   deliver(name, text) type a message into someone's terminal now, or keep it in the outbox until they can take it
   flush()             try the outbox again (the watchdog does this every few seconds)
   overdue()           queued messages that have waited KEEP_DAYS, each reported once (the watchdog tells the owner)
+  processes(), descendants(), owner_of(), terminal_pids(), claude_session()
+                      what runs under whose terminal, and Claude Code's own session record (team-activity, team-queue)
 """
 import os, sys, json, fcntl, time, subprocess, datetime, re
 sys.dont_write_bytecode = True
@@ -113,6 +115,62 @@ def last_session(cmd, cwd, slug, before=None):
     return best
 def session_file(cmd, cwd, sid):
     return f"{cfgdir(cmd)}/projects/" + re.sub(r"[^A-Za-z0-9]", "-", cwd) + f"/{sid}.jsonl"
+
+# ---------------------------------------------------------------- processes (team-activity, team-queue)
+# Infrastructure every session runs beside its work: never counted as "running something".
+INFRA = re.compile(r"(^|/)(caffeinate|chrome-native-host|claude)( |$)|mcp|modelcontextprotocol|npm exec|npx |uv tool|uvx |playwright-mcp|"
+                   r"shell-snapshots/snapshot|/bin/(ba|z)?sh -c source")
+def processes():
+    """{pid: (ppid, seconds running, %cpu, command)} for every process, from one `ps`."""
+    out = {}
+    try: lines = subprocess.run(["ps", "-axo", "pid=,ppid=,etime=,pcpu=,command="], capture_output=True, text=True, timeout=20).stdout.splitlines()
+    except Exception: return out
+    for l in lines:
+        p = l.split(None, 4)
+        if len(p) < 5: continue
+        try: out[int(p[0])] = (int(p[1]), _etime(p[2]), float(p[3]), p[4].strip())
+        except ValueError: pass
+    return out
+def _etime(s):
+    d, _, hms = s.rpartition("-"); parts = [int(x) for x in hms.split(":")]
+    while len(parts) < 3: parts.insert(0, 0)
+    return (int(d) if d else 0) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
+def descendants(pid, procs):
+    kids = {}
+    for k, v in procs.items(): kids.setdefault(v[0], []).append(k)
+    out, st = [], [pid]
+    while st:
+        for k in kids.get(st.pop(), []): out.append(k); st.append(k)
+    return out
+def owner_of(pid, roots, procs, depth=40):
+    """The person (herdrName) whose terminal process `pid` runs under: roots is {terminal pid: name}."""
+    for _ in range(depth):
+        if pid in roots: return roots[pid]
+        if pid not in procs or procs[pid][0] in (0, 1): return None
+        pid = procs[pid][0]
+    return None
+def terminal_pids(names=None):
+    """{pid: herdrName} of the live terminals (hc get per name; all named live terminals when names is None)."""
+    if names is None:
+        try: names = [t["name"] for t in json.loads(subprocess.run([HC, "ls", "--json"], capture_output=True, text=True, timeout=20).stdout)["terminals"] if t.get("name") and t.get("state") == "live"]
+        except Exception: names = []
+    out = {}
+    for n in names:
+        try:
+            g = json.loads(subprocess.run([HC, "get", n, "--json"], capture_output=True, text=True, timeout=20).stdout)
+            if g.get("state") == "live" and g.get("pid"): out[int(g["pid"])] = n
+        except Exception: pass
+    return out
+def claude_session(pid, cmd=None):
+    """Claude Code's own record of the session running as `pid` (<config dir>/sessions/<pid>.json): sessionId, cwd, and
+    status: busy (in a turn), shell (turn over, background shells still running), idle. None if there is none."""
+    import glob
+    dirs = [cfgdir(cmd)] if cmd else []
+    dirs += [d for d in glob.glob(f"{HOME}/.claude*") if os.path.isdir(d) and d not in dirs]
+    for d in dirs:
+        try: return {**json.load(open(f"{d}/sessions/{pid}.json")), "configDir": d}
+        except Exception: continue
+    return None
 
 # ---------------------------------------------------------------- delivery
 # `hc send` without --force refuses a program that is blocked on a menu (typing would answer the menu), and fails when
