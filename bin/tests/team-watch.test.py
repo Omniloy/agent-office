@@ -172,6 +172,14 @@ class Watch(unittest.TestCase):
         a = self.state()["agents"]["dan"]
         self.assertEqual(a["work"], "queued"); self.assertIn("In line for GPU", a["busy"])
 
+    def test_in_line_wins_over_other_jobs(self):
+        Q = [sys.executable, f"{ROOT}/bin/team-queue"]; env = {**os.environ, "HOME": self.H}
+        subprocess.run(Q + ["create", "gpu", "--title", "GPU", "--why", "one GPU"], env=env, check=True, capture_output=True)
+        holder = subprocess.Popen(Q + ["run", "gpu", "--", "sleep", "30"], env=env, start_new_session=True); self.procs["holder"] = holder; time.sleep(1)
+        self.run_under("dan", f"sleep 30 & {sys.executable} {ROOT}/bin/team-queue run gpu --label dan-job -- true"); time.sleep(1)
+        self.once(); a = self.state()["agents"]["dan"]
+        self.assertEqual(a["work"], "queued", "they stand in the line, which is what the queue really is"); self.assertIn("other job", a["busy"])
+
     def test_working_status_wins(self):
         self.terms({"lea": {"status": "idle", "turn": 3}, "dan": {"status": "working", "turn": 6}})
         self.once(); self.assertEqual(self.sends(), [])

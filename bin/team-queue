@@ -259,8 +259,9 @@ def main(a):
                 q.update(layout=opt("--layout", "metal-slot"), dir=os.path.expanduser(opt("--dir", "")), runner=os.path.expanduser(opt("--runner", "")))
                 if q["layout"] not in LAYOUTS or not os.path.isdir(q["dir"]): return _err(64, f"team-queue: adopt needs --layout ({', '.join(LAYOUTS)}) and an existing --dir")
             r["queues"][i] = q; save_reg(r)
-        os.makedirs(qdir(i), exist_ok=True); log(i, f"{c}d by {q['createdBy'] or 'someone'}: {why}")
-        print(f"queue {i} ({title}) {c}d: {q['slots']} at a time, for {', '.join(ppl)}. Use it: team-queue run {i} -- COMMAND"); return 0
+        done = "created" if c == "create" else "adopted"
+        os.makedirs(qdir(i), exist_ok=True); log(i, f"{done} by {q['createdBy'] or 'someone'}: {why}")
+        print(f"queue {i} ({title}) {done}: {q['slots']} at a time, for {', '.join(ppl)}. Use it: team-queue run {i} -- COMMAND"); return 0
     if c in ("assign", "unassign", "set", "remove"):
         if not rest: return _err(64, f"usage: team-queue {c} ID ...")
         i = rest[0]
