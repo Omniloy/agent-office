@@ -73,13 +73,13 @@ class Base(unittest.TestCase):
         return r.returncode, r.stdout, r.stderr
 
 class Questions(unittest.TestCase):
-    ORDER = ["purpose", "name", "vibe", "kind", "people", "layout", "mstack", "cards", "color"]
+    ORDER = ["purpose", "name", "vibe", "kind", "people", "layout", "mstack", "cards", "color", "props"]
     def setUp(self): self.Q = rj(QFILE); self.B = module("nf_q", TOOL)
     def test_shape_and_order(self):
         qs = self.Q["questions"]; self.assertEqual([q["id"] for q in qs], self.ORDER)
         for q in qs:
             for k in ("id", "field", "type", "ask", "help"): self.assertTrue(isinstance(q.get(k), str) and q[k], (q["id"], k))
-            self.assertIn(q["type"], ("text", "longtext", "choice", "people", "bool", "cards", "color"), q["id"])
+            self.assertIn(q["type"], ("text", "longtext", "choice", "people", "bool", "cards", "color", "props"), q["id"])
             self.assertEqual(q["field"], q["id"]); self.assertIsInstance(q.get("required"), bool, q["id"])
             if q["type"] in ("choice", "cards"):
                 for o in q["options"]: self.assertTrue(o.get("value") and o.get("label"), (q["id"], o))
@@ -109,7 +109,7 @@ class Questions(unittest.TestCase):
         self.assertIn("/api/floors/questions", js)
         for q in self.Q["questions"]: self.assertNotIn(q["ask"], js, "the page reads the questions, it does not copy them")
         self.assertIn("wizard_info(REPO)", rt(INSTALL))
-        for f in ("public/js/newfloor.js", "public/js/floors.js", "hub.mjs"):   # shared files: identical in both apps
+        for f in ("public/js/newfloor.js", "public/js/floors.js", "public/js/props.js", "hub.mjs"):   # shared files: identical in both apps
             self.assertEqual(rt(f"{APP}/{f}"), rt(f"{ROOT}/offices/biz-office/{f}"), f)
         for a in ("team-office", "biz-office"): self.assertIn('src="/js/newfloor.js"', rt(f"{ROOT}/offices/{a}/public/index.html"))
 
@@ -117,7 +117,7 @@ class Suggest(Base):
     def test_questions_carry_runtimes_jira_and_credit(self):
         rc, out, err = self.tool("--questions"); self.assertEqual(rc, 0, err); d = json.loads(out)
         self.assertEqual(d["runtimes"], ["claude", "codex"]); self.assertEqual(d["jiraSite"], "https://example.atlassian.net"); self.assertTrue(d["installed"])
-        self.assertIn("Lauren Tan", d["creditText"]); self.assertEqual(len(d["questions"]), 9)
+        self.assertIn("Lauren Tan", d["creditText"]); self.assertEqual(len(d["questions"]), 10)
     def llm(self, purpose="Run speech model experiments and report measured results", *extra):
         rc, out, err = self.tool("--suggest-llm", purpose, "--vibe", "a quiet lab", *extra); self.assertEqual(rc, 0, err); return json.loads(out)
     def test_a_good_answer_is_used_and_plans(self):
@@ -243,7 +243,7 @@ class Installer(Base):
         return r.returncode, r.stdout + r.stderr
     BASE = ["Run model benchmarks and experiments", "", "a calm lab", "",                 # purpose, name and kind as suggested, vibe
             "e1", "Alma Reyes", "", "", "e2", "Nico Varela", "", "codex", "e3", "Vera Lindqvist", "", "", "e4", "Yuki Tanabe", "", "", "",   # the team
-            "", "", "1", "LAB", "2"]                                                       # layout, mstack, cards (1: local board), prefix, colour (2)
+            "", "", "1", "LAB", "2", ""]                                                   # layout, mstack, cards (1: local board), prefix, colour (2), props
     def answers(self, *end): return self.BASE + list(end)
     def test_no_builds_nothing_and_yes_builds_it(self):
         rc, out = self.run_wizard(self.answers("no", ""))
@@ -256,6 +256,9 @@ class Installer(Base):
         self.assertEqual([(p["herdrName"], p["runtime"]) for p in t["personas"]], [("alma", "claude"), ("nico", "codex"), ("vera", "claude"), ("yuki", "claude")])
         self.assertEqual((t["kind"], t["layout"], t["vibe"], t["localBoard"]["prefix"], t["mstack"]), ("research", "pods", "a calm lab", "LAB", True))
         self.assertEqual(rj(f"{self.H}/.omniloy-team/floors.json")[-1]["color"], "#7c3aed")
+        self.assertIn("props, from the built-in library:", out)   # the props step: the library's set (no claude here), kept
+        self.assertEqual(rj(f"{self.H}/.omniloy-team/floors.json")[-1]["look"]["props"], "look/props.json")
+        self.assertGreaterEqual(len(rj(f"{self.H}/.omniloy-model/look/props.json")["props"]), 4)
         self.assertTrue(glob.glob(f"{self.H}/.omniloy-team/new-floor/spec-model-*.json")); self.assertNotIn("run: office-restart", out)   # not started: the second yes was no
     def test_a_refused_preview_can_be_fixed(self):
         a = self.answers(); a[a.index("LAB")] = "DEV"   # the Dev floor's prefix: REFUSED
