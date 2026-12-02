@@ -59,8 +59,14 @@ style.textContent = `
 #dr-detail [hidden] { display: none !important; }
 #dr-detail textarea { flex: 1; min-height: 220px; resize: vertical; line-height: 1.5; font-size: 13.5px; }
 #dr-detail input:focus, #dr-detail textarea:focus { outline: 2px solid rgba(45,212,191,.6); outline-offset: 0; }
-#dr-preview { flex: 1; min-height: 160px; overflow: auto; background: #fff; color: #1f2328; border-radius: 10px; padding: 14px 16px; font: 13.5px/1.5 Arial, Helvetica, sans-serif; }
+/* The email is what the owner reviews: it keeps its natural height and is never squeezed by the questions below it.
+   The questions take the room left over and scroll inside it; a long email makes the whole column scroll, with the
+   question box pinned at the bottom. */
+#dr-preview { flex: none; min-height: 120px; overflow: auto; background: #fff; color: #1f2328; border-radius: 10px; padding: 14px 16px; font: 13.5px/1.5 Arial, Helvetica, sans-serif; overflow-wrap: anywhere; }
 #dr-preview p { margin: 0 0 12px; } #dr-preview a { color: #1155cc; }
+#dr-preview.html { padding: 0; overflow: hidden; } #dr-preview iframe { display: block; width: 100%; height: 160px; border: 0; }
+#dr-detail .talk { flex: 1 1 auto; min-height: 120px; overflow: auto; } /* takes the room left, scrolls inside; below 120px the column scrolls instead */
+#dr-detail .acts.dr-askbar { position: sticky; bottom: -18px; z-index: 1; margin-bottom: -18px; padding: 8px 0 18px; background: rgb(16, 24, 28); } /* -18px: the pane's bottom padding, so nothing shows under it */
 #drafts a.lnk { color: #e8f0ee; text-decoration: none; font-size: 12.5px; padding: 6px 12px; border-radius: 9px; border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.07); }
 #dr-detail .acts input { flex: 1; width: auto; min-width: 0; }
 #dr-detail .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } #dr-detail .acts .sp { flex: 1; }
@@ -157,6 +163,52 @@ function preview(text) {
   }
   return body.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean)
     .map((p) => `<p>${esc(p).replace(/(https?:\/\/[^\s<]+[^\s<.,;:)])/g, '<a href="$1" target="_blank" rel="noopener">$1</a>').replace(/\n/g, '<br>')}</p>`).join('') + sigHtml;
+}
+// The Gmail draft's own body with its formatting (bold, lists, rules, links), cleaned by the server (cleanMailHtml in
+// drafts-api.mjs). It is shown in an iframe with no scripts (sandbox without allow-scripts, and a CSP that loads
+// nothing) so mail markup can never reach this page; links open in a new tab. Until it arrives, or when there is none,
+// the preview is built from the text as before.
+const bodies = new Map(); // draft id -> { state, html, rich, key, h }
+const bodyKey = (x) => `${x.draftId}|${x.updated || ''}|${x.synced !== false}`;
+const MAILCSS = 'html,body{margin:0;background:#fff;color:#1f2328}body{padding:14px 16px;font:13.5px/1.5 Arial,Helvetica,sans-serif;overflow-wrap:anywhere}'
+  + 'p{margin:0 0 12px}a{color:#1155cc}img{max-width:100%;height:auto}hr{border:0;border-top:1px solid #d0d7de;margin:14px 0}'
+  + 'ul,ol{margin:0 0 12px;padding-left:26px}li{margin:2px 0}h1,h2,h3,h4{margin:14px 0 8px;line-height:1.3}table{border-collapse:collapse;max-width:100%}pre{white-space:pre-wrap}'
+  + 'blockquote{margin:0 0 12px;padding-left:12px;border-left:3px solid #d0d7de;color:#57606a}';
+function mailDoc(html) {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`
+    + `<base target="_blank"><style>${MAILCSS}</style></head><body>${html}</body></html>`;
+}
+function previewHtml(x) {
+  const b = bodies.get(x.id);
+  if (b && b.state === 'ok' && b.html && b.key === bodyKey(x)) {
+    return `<div id="dr-preview" class="html" ${editing ? 'hidden' : ''}><iframe title="The email as it will be sent" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" style="height:${b.h || 160}px" srcdoc="${esc(mailDoc(b.html))}"></iframe></div>`;
+  }
+  return `<div id="dr-preview" ${editing ? 'hidden' : ''}>${preview(x.body)}</div>`;
+}
+// The iframe takes the height of the email, so the column scrolls as one and the email is never a small window.
+// allow-same-origin (still without scripts) is what lets this page read that height.
+function fitPreview(x) {
+  const f = $('#dr-preview iframe'); if (!f) return;
+  const fit = () => { try { const h = Math.ceil(f.contentDocument.documentElement.scrollHeight); if (h > 0) { f.style.height = `${h}px`; const b = bodies.get(x.id); if (b) b.h = h; } } catch { /* not loaded yet */ } };
+  const end = () => { const t = $('#dr-detail .talk'); if (t) t.scrollTop = t.scrollHeight; }; // the questions got shorter: keep the newest in view
+  f.addEventListener('load', () => { fit(); end(); }); fit();
+  if (window.ResizeObserver) new ResizeObserver(fit).observe(f); // a narrower column wraps the text: measure again
+}
+// Editing is plain text, and saving rewrites the Gmail draft from that text as plain paragraphs (team-gmail update),
+// so a formatted draft would lose its bold, lists and rules. Say so before the owner saves, never silently.
+const richWarn = (x) => { const b = bodies.get(x.id); return editing && b && b.rich && b.key === bodyKey(x)
+  ? `<div class="warn" id="dr-richwarn">This draft has formatting (bold, lists, lines) that the text box does not keep. Saving (or sending) an edit made here rewrites the Gmail draft as plain paragraphs and that formatting is lost. To keep it, close this edit and change the draft in Gmail (Open in Gmail).</div>` : ''; };
+async function loadBody(x, again) {
+  if (x.channel !== 'gmail' || !x.draftId || x.synced === false) return;
+  const key = bodyKey(x), had = bodies.get(x.id);
+  if (had && had.key === key && !again) return;
+  bodies.set(x.id, { state: 'loading', key, h: had && had.h });
+  try { const d = await api(`/api/drafts/body?id=${x.id}${again ? '&fresh=1' : ''}`); bodies.set(x.id, { state: 'ok', html: d.html || '', rich: !!d.rich, key, h: had && had.h }); }
+  catch (e) { bodies.set(x.id, { state: 'err', error: e.message, key }); }
+  const y = drafts.find((d) => d.id === cur), el = $('#dr-preview');
+  if (!y || y.id !== x.id || bodyKey(y) !== key || !el) return;
+  el.outerHTML = previewHtml(y); fitPreview(y);
+  const w = $('#dr-richwarn'); if (!w && editing) { const t = $('#dr-body'); if (t) t.insertAdjacentHTML('beforebegin', richWarn(y)); }
 }
 // The mail this draft answers, read live from Gmail when the draft is picked: one card per message, oldest first, the
 // last one open. Legal notices fold away; a file already sent earlier in the thread (a logo quoted again) shows once.
@@ -341,7 +393,7 @@ function renderEvent(x, box) {
     <div class="hint">${edit ? 'Save your changes first; then you can create it.' : rsvp ? `Nothing is answered until you press a button. ${esc(author)} proposes: ${esc((RESP[x.response] || '').toLowerCase())}.` : n ? `Nothing is created or sent until you press the button. Then Google emails the invitation to ${n === 1 ? 'the guest' : `the ${n} guests`} from your account.` : 'Nothing is created until you press the button. Nobody is invited, so no email goes out.'}</div>
     <h4>Ask ${esc(author)} about this</h4>
     ${(x.talk || []).length ? `<div class="talk">${x.talk.map((t) => `<div class="${t.who === '__OWNER_ID__' ? 'me' : ''}"><b>${t.who === '__OWNER_ID__' ? 'You' : esc(firstName(t.who))}</b>${esc(t.text)}</div>`).join('')}</div>` : ''}
-    <div class="acts"><input id="dr-q" placeholder="Is this the right time? Who is missing from the guests?" aria-label="Question about this draft"><button id="dr-ask">Ask</button></div>`;
+    <div class="acts dr-askbar"><input id="dr-q" placeholder="Is this the right time? Who is missing from the guests?" aria-label="Question about this draft"><button id="dr-ask">Ask</button></div>`;
   dirty = false; flash = ''; made = null;
   loadLive(x); if (x.thread) loadThread(x);
 }
@@ -362,7 +414,7 @@ function renderDetail() {
       ${x.why ? `<span>Why</span><div class="why">${esc(x.why)}</div>` : ''}
       ${x.channel === 'gmail' && !editing ? `<span>Subject</span><div>${esc(x.subject)}</div>` : ''}</div>
     ${x.channel === 'gmail' ? `<input id="dr-subject" value="${esc(x.subject)}" placeholder="Subject" aria-label="Subject" ${editing ? '' : 'hidden'}>` : ''}
-    <div id="dr-preview" ${editing ? 'hidden' : ''}>${preview(x.body)}</div>
+    ${previewHtml(x)}${richWarn(x)}
     <textarea id="dr-body" aria-label="Message text" spellcheck="true" ${editing ? '' : 'hidden'}>${esc(x.body)}</textarea>
     ${x.channel === 'gmail' && x.draftId ? `<div id="dr-files">${draftFilesHtml(x)}</div>` : ''}
     ${stale ? `<div class="warn">${x.syncError ? `Gmail was not updated: ${esc(x.syncError)}` : `${app} still has the earlier text. Copy text gives you your version now.`}</div>` : ''}
@@ -378,7 +430,7 @@ function renderDetail() {
     </div>
     <h4>Ask ${esc(author)} about this draft</h4>
     ${(x.talk || []).length ? `<div class="talk">${x.talk.map((t) => `<div class="${t.who === '__OWNER_ID__' ? 'me' : ''}"><b>${t.who === '__OWNER_ID__' ? 'You' : esc(firstName(t.who))}</b>${esc(t.text)}</div>`).join('')}</div>` : ''}
-    <div class="acts"><input id="dr-q" placeholder="Why this tone? Can you make it shorter? Who else is on the thread?" aria-label="Question about this draft"><button id="dr-ask">Ask</button></div>`;
+    <div class="acts dr-askbar"><input id="dr-q" placeholder="Why this tone? Can you make it shorter? Who else is on the thread?" aria-label="Question about this draft"><button id="dr-ask">Ask</button></div>`;
   const t = threads.get(x.id), n = t && t.messages ? t.messages.length : 0;
   box.className = split ? `split v-${view}` : '';
   box.innerHTML = split
@@ -387,7 +439,8 @@ function renderDetail() {
     : reply;
   dirty = false; flash = ''; made = null;
   if (split) { loadThread(x); const last = box.querySelector('#dr-thread .mc:last-child'); if (last) last.scrollIntoView({ block: 'start' }); }
-  loadFiles(x);
+  loadFiles(x); fitPreview(x); loadBody(x);
+  const talk = box.querySelector('.talk'); if (talk) talk.scrollTop = talk.scrollHeight; // the newest answer in view
 }
 function render() { renderList(); renderDetail(); }
 

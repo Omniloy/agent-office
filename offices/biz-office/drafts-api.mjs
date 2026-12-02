@@ -37,6 +37,72 @@ async function draftById(id) {
   const r = await run(TEAM_DRAFT, ['json']); let d = {}; try { d = JSON.parse(r.stdout); } catch { /* none */ }
   return (d.drafts || []).find((x) => String(x.id) === String(id)) || null;
 }
+// The Gmail draft's own HTML body, cleaned for the preview. Agents write drafts with bold headings, lists, rules and
+// links; the text in drafts.json is flat, so the preview reads the real body from Gmail. Mail HTML is untrusted: it is
+// rebuilt from scratch out of an allowlist (anything not recognised is dropped or shown as text, never passed through),
+// and the page then shows it in a sandboxed iframe with no scripts as a second wall. Small on purpose: no parser package.
+const KEEP = new Set(['p', 'br', 'div', 'span', 'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'sub', 'sup', 'small', 'big', 'font', 'center',
+  'blockquote', 'pre', 'code', 'tt', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'a', 'img', 'abbr', 'cite', 'q', 'wbr',
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'caption', 'colgroup', 'col']);
+const VOID = new Set(['br', 'hr', 'img', 'wbr', 'col']);
+const RAWTEXT = new Set(['script', 'style', 'title', 'textarea', 'xmp', 'noscript', 'noembed', 'noframes', 'iframe', 'plaintext']); // dropped with what they hold, up to their end tag
+const SUBTREE = new Set(['head', 'template', 'svg', 'math', 'object', 'applet', 'select', 'video', 'audio', 'canvas', 'map', 'frameset']); // dropped with every child
+const ATTRS = new Set(['title', 'dir', 'lang', 'align', 'valign', 'width', 'height', 'colspan', 'rowspan', 'border', 'cellpadding', 'cellspacing', 'bgcolor', 'color', 'face', 'size', 'start', 'type', 'alt', 'style']);
+const CSS = new Set(['color', 'background-color', 'background', 'font', 'font-weight', 'font-style', 'font-size', 'font-family', 'text-decoration', 'text-align', 'text-indent', 'line-height',
+  'margin', 'margin-top', 'margin-bottom', 'margin-left', 'margin-right', 'padding', 'padding-top', 'padding-bottom', 'padding-left', 'padding-right',
+  'border', 'border-top', 'border-bottom', 'border-left', 'border-right', 'border-color', 'border-collapse', 'list-style-type', 'vertical-align', 'white-space', 'width', 'max-width']);
+const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', colon: ':', tab: '\t', newline: '\n' };
+const unentity = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);?/gi, (m, e) => {
+  if (e[0] !== '#') return NAMED[e.toLowerCase()] ?? m;
+  const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+  return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : '';
+});
+const attrEsc = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Text between tags: kept as written (its entities included), but a stray < or > or a bare & cannot start markup.
+const textEsc = (s) => s.replace(/&(?!(?:#x[0-9a-f]+|#\d+|[a-z][a-z0-9]*);)/gi, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function safeUrl(v, img) {
+  const u = unentity(v).replace(/[\u0000- \u007f-\u009f]/g, '');
+  if (img) return /^data:image\/(png|gif|jpe?g|webp);base64,[a-z0-9+/=]+$/i.test(u) ? u : null; // a pasted picture; remote ones (trackers) never load
+  return /^(https?:|mailto:|tel:)/i.test(u) ? u : null;
+}
+function safeStyle(v) {
+  return unentity(v).split(';').map((d) => {
+    const i = d.indexOf(':'); if (i < 0) return '';
+    const k = d.slice(0, i).trim().toLowerCase(), val = d.slice(i + 1).trim();
+    return CSS.has(k) && val && !/url\s*\(|expression|javascript|behavior|-moz-binding|[\\<>@{}]/i.test(val) ? `${k}: ${val}` : '';
+  }).filter(Boolean).join('; ');
+}
+export function cleanMailHtml(src) {
+  let s = String(src || '').slice(0, 1_000_000)
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/<!\[CDATA\[[\s\S]*?(?:\]\]>|$)/g, '').replace(/<[!?][^>]*>/g, '');
+  const out = [], TAG = /<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+  let at = 0, m, skip = null; // skip: { name, depth } while inside an element dropped with its children
+  while ((m = TAG.exec(s))) {
+    const [all, close, raw, rest] = m, name = raw.toLowerCase();
+    if (skip) { if (name === skip.name) skip.depth += close ? -1 : /\/\s*$/.test(rest) ? 0 : 1; if (skip.depth <= 0) skip = null; at = TAG.lastIndex; continue; }
+    out.push(textEsc(s.slice(at, m.index))); at = TAG.lastIndex;
+    if (!close && RAWTEXT.has(name)) { const end = s.toLowerCase().indexOf(`</${name}`, at); at = end < 0 ? s.length : s.indexOf('>', end) + 1 || s.length; TAG.lastIndex = at; continue; }
+    const attrs = {}; for (const a of rest.matchAll(/([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) { const k = a[1].toLowerCase(); if (!(k in attrs)) attrs[k] = a[2] ?? a[3] ?? a[4] ?? ''; }
+    const quote = /\bgmail_quote/.test(attrs.class || ''); // the earlier mail Gmail quotes under a reply: the thread column already shows it
+    if (!close && (SUBTREE.has(name) || quote)) { if (!/\/\s*$/.test(rest) && !VOID.has(name)) skip = { name, depth: 1 }; continue; }
+    if (!KEEP.has(name)) continue; // an unknown or unsafe tag (html, body, form, input, link, meta, base...): its text stays, the tag goes
+    if (close) { if (!VOID.has(name)) out.push(`</${name}>`); continue; }
+    let keep = '';
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'style') { const st = safeStyle(v); if (st) keep += ` style="${attrEsc(st)}"`; }
+      else if (ATTRS.has(k)) keep += ` ${k}="${attrEsc(unentity(v))}"`;
+    }
+    if (name === 'a') { const u = attrs.href !== undefined && safeUrl(attrs.href); if (u) keep += ` href="${attrEsc(u)}" target="_blank" rel="noopener noreferrer"`; }
+    if (name === 'img') { const u = attrs.src !== undefined && safeUrl(attrs.src, true); if (!u) { if (attrs.alt) out.push(textEsc(`[${unentity(attrs.alt)}]`)); continue; } keep += ` src="${attrEsc(u)}"`; }
+    out.push(`<${name}${keep}>`);
+  }
+  if (!skip) out.push(textEsc(s.slice(at)));
+  const html = out.join('').trim();
+  // "rich": formatting a plain-text edit would lose. The signature's one bold name does not count.
+  const rich = /<(ul|ol|hr|h[1-6]|table|blockquote|pre|img|strong|em|i|u|s|strike|font)\b/i.test(html) || (html.match(/<b\b/gi) || []).length > 1;
+  return { html, rich };
+}
+
 // Which files are safe to show inside the page; everything else is downloaded, never rendered on this origin.
 const SHOWN = /^(image\/(png|jpe?g|gif|webp|bmp|heic|heif)|application\/pdf|text\/plain|video\/(mp4|webm|quicktime)|audio\/\w+)$/i;
 
@@ -66,6 +132,19 @@ export async function draftsRoute(req, res, p) {
       if (!r.ok) { json(res, 502, { error: clip(oneLine(r.stderr || r.stdout), 240) }); return true; }
       let d = { files: [] }; try { d = JSON.parse(r.stdout); } catch { /* nothing readable */ }
       remember('fl' + id, d); json(res, 200, d); return true;
+    }
+    if (p === '/api/drafts/body') { // the Gmail draft's formatted body, cleaned (cleanMailHtml); empty html means "show the text"
+      const id = String(Number(q('id')) || ''); if (!id) { json(res, 400, { error: 'id is required' }); return true; }
+      const x = await draftById(id);
+      // Only a Gmail draft that matches the list: when the owner's edit has not reached Gmail yet, Gmail still holds the
+      // older wording and the text here is what will go out, so the page keeps showing the text.
+      if (!x || x.channel !== 'gmail' || !x.draftId || x.synced === false) { json(res, 200, { html: '', rich: false }); return true; }
+      const k = `bd${id}:${x.draftId}:${x.updated || ''}`, hit = !url.searchParams.has('fresh') && fresh(k, 60000); if (hit) { json(res, 200, hit); return true; }
+      const r = await run(TEAM_GMAIL, ['get', x.draftId], { timeout: 60000 });
+      if (!r.ok) { json(res, 502, { error: clip(oneLine(r.stderr || r.stdout), 240) }); return true; }
+      let g = {}; try { g = JSON.parse(r.stdout); } catch { /* nothing readable */ }
+      const d = g.exists && g.html ? cleanMailHtml(g.html) : { html: '', rich: false };
+      remember(k, d); json(res, 200, d); return true;
     }
     if (p === '/api/drafts/file') { // one attachment's bytes: pictures and PDFs open in the page, the rest downloads
       const msg = q('msg'), part = q('part'), name = q('name').replace(/[\r\n"\\]/g, '').slice(0, 200) || 'attachment', mime = q('mime');
