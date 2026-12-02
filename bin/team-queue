@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""team-queue: shared, scarce things (one GPU, one game install, a device, a paid API seat) taken in turn.
+
+A queue is only for a resource that really cannot be used by two jobs at once. Everything else runs freely: wrapping
+ordinary work in a queue makes people wait for nothing. Each queue says why it exists (--why), who may use it, and
+how long one turn should take; the office shows it as a machine with a line in front of it, and the people in the
+line stand there (their desk shows "in queue") until their turn comes.
+
+  team-queue ls [--json]                         every queue: who holds it, who waits, in order
+  team-queue show ID [--json]
+  team-queue run ID [--label L] [--light] [--wait-max S] -- COMMAND...
+                                                 wait your turn, run COMMAND holding the queue, give it back on any exit.
+                                                 The exit code is COMMAND's (75: gave up waiting; 77: not allowed)
+  team-queue create ID --title T --why W [--slots N] [--floor DIR] [--people a,b | --people '*'] [--max-hold MIN]
+                       [--allow-compile] [--forbid REGEX]... [--by NAME]
+  team-queue adopt ID --layout metal-slot --dir STATE_DIR --runner SCRIPT --title T --why W [--floor DIR] [--people ...]
+                                                 show and use a queue some other script already runs (it keeps its rules)
+  team-queue assign ID NAME... | unassign ID NAME...
+  team-queue set ID title=... why=... slots=N maxHold=MIN people=a,b
+  team-queue remove ID [--force]                 refused while someone holds it or waits, unless --force
+  team-queue doctor [--json]                     clears dead entries; lists turns over max-hold, queues nobody used for
+                                                 7 days (remove them) and people assigned who never use it
+
+Who may run: the people listed (--people), or everyone on its floor with '*'. A command started outside any person's
+terminal (the owner, a routine) may always run. A command that builds (cargo build, npm install, make...) is refused:
+build first, outside the queue, then queue only the part that needs the resource. A compiler started while holding the
+queue is flagged in its log and told on stderr (unless --allow-compile).
+Registry: ~/.omniloy-team/queues.json. State and logs: ~/.omniloy-team/queues/<ID>/. Skill: team-queues."""
+import json, os, re, sys, time, signal, subprocess, threading, datetime, fcntl
+sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import teamlib as L
+
+REG = f"{L.SHARED}/queues.json"; ROOT = f"{L.SHARED}/queues"
+BUILD = r"\b(cargo\s+(build|check|test\s+[^|;&]*--no-run)|npm\s+(install|ci)\b|pnpm\s+install|yarn\s+install|make\b|xcodebuild\s+build|go\s+build|gradle\w*\s+build)"
+COMPILERS = re.compile(r"(^|/)(rustc|clang|clang\+\+|cc1|cc1plus|swiftc|javac|tsc|go)( |$)")
+UNUSED_DAYS = 7
+
+def reg():
+    r = L.load(REG, {"queues": {}}); r.setdefault("queues", {}); return r
+def save_reg(r): os.makedirs(L.SHARED, exist_ok=True); L.save(REG, r)
+def qdir(i): return f"{ROOT}/{i}"
+def alive(pid):
+    try: os.kill(int(pid), 0); return True
+    except PermissionError: return True
+    except Exception: return False
+def log(i, msg):
+    os.makedirs(qdir(i), exist_ok=True)
+    with open(f"{qdir(i)}/log", "a") as f: f.write(f"{datetime.datetime.now():%F %T} {msg}\n")
+def flag(i, msg):
+    log(i, "FLAG " + msg)
+    with open(f"{qdir(i)}/flags.log", "a") as f: f.write(f"{datetime.datetime.now():%F %T} {msg}\n")
+def stats(i): return L.read_quiet(f"{qdir(i)}/stats.json", {}) or {}
+def bump(i, who):
+    s = stats(i); s["lastUsed"] = int(time.time()); s.setdefault("uses", {}); s["uses"][who or "outside"] = s["uses"].get(who or "outside", 0) + 1
+    os.makedirs(qdir(i), exist_ok=True); L.save(f"{qdir(i)}/stats.json", s)
+
+# ---------------------------------------------------------------- reading a queue
+def _read_native(i, q):
+    d = qdir(i); hold, wait = [], []
+    for sub, out in (("hold", hold), ("wait", wait)):
+        for f in sorted(os.listdir(f"{d}/{sub}")) if os.path.isdir(f"{d}/{sub}") else []:
+            try: e = json.load(open(f"{d}/{sub}/{f}"))
+            except Exception: continue
+            if not alive(e.get("pid", 0)): continue
+            out.append({"pid": e["pid"], "label": e.get("label", ""), "since": e.get("since", 0), "class": e.get("class", ""), "who": e.get("who")})
+    return hold, wait
+def _metal_line(txt):
+    p = txt.split()
+    try: return {"label": p[0], "pid": int(p[1]), "since": datetime.datetime.strptime(f"{p[2]} {p[3]}", "%Y-%m-%d %H:%M:%S").timestamp(), "class": p[-1]}
+    except Exception: return None
+def _read_metal(i, q):
+    """with-metal-slot.sh's state dir: holder (+ lock/), light/<pid>, wait/<class><ns>-<pid>, one line each:
+    'label pid date time ... class'."""
+    S = q["dir"]; hold, wait = [], []
+    def rd(f):
+        try: return _metal_line(open(f).read())
+        except Exception: return None
+    if os.path.isdir(f"{S}/lock"):
+        h = rd(f"{S}/holder")
+        if h and alive(h["pid"]): hold.append(h)
+    for f in sorted(os.listdir(f"{S}/light")) if os.path.isdir(f"{S}/light") else []:
+        h = rd(f"{S}/light/{f}")
+        if h and alive(h["pid"]): hold.append(h)
+    for f in sorted(os.listdir(f"{S}/wait")) if os.path.isdir(f"{S}/wait") else []:
+        h = rd(f"{S}/wait/{f}")
+        if h and alive(h["pid"]): wait.append(h)
+    return hold, wait
+LAYOUTS = {"native": _read_native, "metal-slot": _read_metal}
+
+def status(i, q, roots=None, procs=None):
+    """One queue, now: holders and waiters in order, each with the person whose terminal it runs under."""
+    try: hold, wait = LAYOUTS.get(q.get("layout", "native"), _read_native)(i, q)
+    except Exception as e: hold, wait = [], []; q = {**q, "error": str(e)}
+    now = time.time(); mh = (q.get("maxHold") or 0) * 60
+    if procs is None: procs = L.processes()
+    if roots is None: roots = L.terminal_pids()
+    for k, e in enumerate(hold + wait):
+        if not e.get("who"): e["who"] = L.owner_of(e["pid"], roots, procs)
+        e["secs"] = int(now - (e.get("since") or now))
+    for e in hold: e["over"] = bool(mh and e["secs"] > mh)
+    for k, e in enumerate(wait): e["pos"] = k + 1
+    st = stats(i)
+    return {"id": i, "title": q.get("title", i), "why": q.get("why", ""), "layout": q.get("layout", "native"), "slots": q.get("slots", 1),
+            "floor": q.get("floor"), "people": q.get("people", ["*"]), "maxHold": q.get("maxHold"), "holders": hold, "waiting": wait,
+            "lastUsed": st.get("lastUsed"), "created": q.get("created"), "error": q.get("error")}
+def all_status(roots=None, procs=None):
+    r = reg()["queues"]
+    if not r: return []
+    procs = procs if procs is not None else L.processes(); roots = roots if roots is not None else L.terminal_pids()
+    return [status(i, q, roots, procs) for i, q in sorted(r.items())]
+
+def allowed(q, who):
+    if not who: return True                    # outside any person's terminal: the owner or a routine
+    ppl = q.get("people") or ["*"]
+    if who in ppl: return True
+    if "*" in ppl:
+        if not q.get("floor"): return True
+        return any(n == who for n in _floor_people(q["floor"]))
+    return False
+def _floor_people(d):
+    d = os.path.expanduser(d); t = L.read_quiet(f"{d}/team.json", {}) or {}
+    return [p.get("herdrName") for p in list(t.get("personas", [])) + (L.read_quiet(f"{d}/temps.json", []) or [])]
+
+# ---------------------------------------------------------------- run
+def run(i, q, cmd, label, light, wait_max):
+    procs = L.processes(); roots = L.terminal_pids(); me = os.getpid()
+    who = os.environ.get("TEAM_PERSON") or L.owner_of(me, roots, procs)
+    if not allowed(q, who):
+        sys.exit(_err(77, f"team-queue: {who} is not on queue {i} ({q.get('title', i)}). It is for: {', '.join(q.get('people') or ['*'])}. "
+                          f"If you really need it, ask your floor's lead: team-queue assign {i} {who}"))
+    line = " ".join(cmd)
+    if re.search(q.get("forbid") or BUILD, line) and not q.get("allowCompile"):
+        sys.exit(_err(77, f"team-queue: that command builds ({line[:80]}). Build first, outside the queue, then queue only the run: "
+                          f"team-queue run {i} -- <the built binary or test run>"))
+    label = label or os.path.basename(cmd[0])
+    if q.get("layout") == "metal-slot":   # its own script keeps its own rules (light/heavy, game lock, measuring)
+        r = q.get("runner")
+        if not r or not os.path.exists(r): sys.exit(_err(70, f"team-queue: queue {i} has no runner script ({r})"))
+        bump(i, who)
+        os.execv("/bin/zsh", ["/bin/zsh", r] + (["--light"] if light else []) + [label] + cmd)
+    d = qdir(i); os.makedirs(f"{d}/wait", exist_ok=True); os.makedirs(f"{d}/hold", exist_ok=True)
+    # re-entrant: a command started under a holder of this queue runs at once (no waiting for yourself)
+    holders = {int(f.split(".")[0]) for f in os.listdir(f"{d}/hold") if f.split(".")[0].isdigit()}
+    p = me
+    for _ in range(40):
+        if p in holders: return subprocess.call(cmd)
+        if p not in procs or procs[p][0] in (0, 1): break
+        p = procs[p][0]
+    entry = {"pid": me, "label": label, "who": who, "since": time.time(), "cmd": line[:300], "class": "light" if light else ""}
+    T = f"{d}/wait/{time.time_ns()}-{me}.json"; H = f"{d}/hold/{me}.json"
+    L.save(T, entry); state = {"held": False, "child": None}
+    def cleanup(*_):
+        c = state["child"]
+        if c and c.poll() is None:
+            try: os.killpg(c.pid, signal.SIGTERM)
+            except Exception: pass
+        for f in (T, H):
+            try: os.remove(f)
+            except FileNotFoundError: pass
+        if state["held"]: log(i, f"{label} ({who or 'outside'}, {me}) released"); state["held"] = False
+    def on_sig(sig, _):
+        cleanup(); os._exit(128 + sig)
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP): signal.signal(s, on_sig)
+    log(i, f"{label} ({who or 'outside'}, {me}) waits"); told = False; t0 = time.time()
+    try:
+        while True:
+            with open(f"{d}/.mx", "w") as mx:
+                fcntl.flock(mx, fcntl.LOCK_EX)
+                for sub in ("wait", "hold"):
+                    for f in os.listdir(f"{d}/{sub}"):
+                        pid = f.split(".")[0].split("-")[-1]
+                        if pid.isdigit() and not alive(pid):
+                            try: os.remove(f"{d}/{sub}/{f}"); log(i, f"cleared a dead entry ({sub}/{f})")
+                            except FileNotFoundError: pass
+                line_ = sorted(os.listdir(f"{d}/wait")); n_hold = len(os.listdir(f"{d}/hold"))
+                if line_ and line_[0] == os.path.basename(T) and n_hold < int(q.get("slots", 1)):
+                    entry["since"] = time.time(); L.save(H, entry); os.remove(T); state["held"] = True
+            if state["held"]: break
+            if not told:
+                hs = [json.load(open(f"{d}/hold/{f}")) for f in os.listdir(f"{d}/hold")]
+                held_by = ", ".join(f"{h.get('label')} ({h.get('who') or '?'})" for h in hs) or "nobody"
+                print(f"team-queue: waiting for {q.get('title', i)}; it is held by {held_by}"
+                      f", {len(line_) - 1} ahead of you", file=sys.stderr, flush=True); told = True
+            if wait_max and time.time() - t0 > wait_max:
+                log(i, f"{label} gave up waiting"); cleanup(); return 75
+            time.sleep(1)
+        log(i, f"{label} ({who or 'outside'}, {me}) holds it (waited {int(time.time() - t0)} s)"); bump(i, who)
+        c = state["child"] = subprocess.Popen(cmd, start_new_session=True)
+        if not q.get("allowCompile"):
+            def watch():
+                warned = False
+                while c.poll() is None and not warned:
+                    time.sleep(15); P = L.processes()
+                    if any(COMPILERS.search(P[k][3]) for k in L.descendants(c.pid, P) if k in P):
+                        warned = True; flag(i, f"{label} ({who}) is compiling while holding the queue: build first, outside it")
+                        print(f"team-queue: {label} is compiling while holding {q.get('title', i)}: build first (outside the queue), then queue only the run", file=sys.stderr, flush=True)
+            threading.Thread(target=watch, daemon=True).start()
+        rc = c.wait(); log(i, f"{label} ended rc={rc}"); return rc
+    finally: cleanup()
+def _err(code, msg): print(msg, file=sys.stderr); return code
+
+# ---------------------------------------------------------------- managing
+def doctor():
+    out = {"cleared": 0, "over": [], "unused": [], "neverUse": []}; now = time.time()
+    for i, q in reg()["queues"].items():
+        if q.get("layout", "native") == "native":
+            for sub in ("wait", "hold"):
+                p = f"{qdir(i)}/{sub}"
+                for f in os.listdir(p) if os.path.isdir(p) else []:
+                    pid = f.split(".")[0].split("-")[-1]
+                    if pid.isdigit() and not alive(pid): os.remove(f"{p}/{f}"); out["cleared"] += 1
+        s = status(i, q); st = stats(i)
+        out["over"] += [{"queue": i, "who": h["who"], "label": h["label"], "min": h["secs"] // 60} for h in s["holders"] if h.get("over")]
+        last = st.get("lastUsed") or q.get("created") or now
+        if now - last > UNUSED_DAYS * 86400 and not s["holders"] and not s["waiting"]: out["unused"].append({"queue": i, "days": int((now - last) // 86400)})
+        uses = st.get("uses", {})
+        if now - (q.get("created") or now) > 2 * UNUSED_DAYS * 86400:
+            out["neverUse"] += [{"queue": i, "who": n} for n in q.get("people", []) if n != "*" and not uses.get(n)]
+    return out
+
+def main(a):
+    if not a or a[0] in ("-h", "--help", "help"): print(__doc__); return 0
+    c, rest = a[0], a[1:]
+    def opt(k, d=None):
+        return rest[rest.index(k) + 1] if k in rest and rest.index(k) + 1 < len(rest) else d
+    def opts(k): return [rest[j + 1] for j, x in enumerate(rest) if x == k and j + 1 < len(rest)]
+    if c in ("ls", "status"):
+        S = all_status()
+        if "--json" in rest: print(json.dumps(S, ensure_ascii=False)); return 0
+        if not S: print("No queues. Create one only for something two jobs cannot use at once (skill: team-queues)."); return 0
+        for s in S: print(_fmt(s))
+        return 0
+    if c == "show":
+        r = reg()["queues"]; i = rest[0] if rest else ""
+        if i not in r: return _err(2, f"team-queue: no queue {i!r} (team-queue ls)")
+        s = status(i, r[i]); print(json.dumps(s, ensure_ascii=False, indent=1) if "--json" in rest else _fmt(s)); return 0
+    if c == "run":
+        if "--" not in rest: return _err(64, "usage: team-queue run ID [--label L] [--light] [--wait-max S] -- COMMAND...")
+        k = rest.index("--"); head, cmd = rest[:k], rest[k + 1:]
+        if not head or not cmd: return _err(64, "usage: team-queue run ID [--label L] [--light] [--wait-max S] -- COMMAND...")
+        r = reg()["queues"]; i = head[0]
+        if i not in r: return _err(2, f"team-queue: no queue {i!r} (team-queue ls)")
+        hl = lambda key: head[head.index(key) + 1] if key in head and head.index(key) + 1 < len(head) else None
+        return run(i, r[i], cmd, hl("--label"), "--light" in head, int(hl("--wait-max") or 0))
+    if c in ("create", "adopt"):
+        i = rest[0] if rest and not rest[0].startswith("-") else ""
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", i): return _err(64, "team-queue: the id is lowercase letters, digits and dashes (e.g. gpu, game-install)")
+        title, why = opt("--title"), opt("--why")
+        if not title or not why: return _err(64, "team-queue: --title and --why are required. --why says what cannot be shared; without one, do not make a queue.")
+        with L.Locked(REG):
+            r = reg()
+            if i in r["queues"]: return _err(1, f"team-queue: {i} already exists (team-queue set {i} ...)")
+            ppl = [x for x in (opt("--people", "*") or "*").split(",") if x]
+            q = {"title": title, "why": why, "slots": int(opt("--slots", "1")), "people": ppl, "floor": opt("--floor"),
+                 "maxHold": int(opt("--max-hold", "0")) or None, "allowCompile": "--allow-compile" in rest,
+                 "created": int(time.time()), "createdBy": opt("--by", os.environ.get("TEAM_PERSON", "")), "layout": "native"}
+            if opts("--forbid"): q["forbid"] = "|".join(f"(?:{x})" for x in opts("--forbid"))
+            if c == "adopt":
+                q.update(layout=opt("--layout", "metal-slot"), dir=os.path.expanduser(opt("--dir", "")), runner=os.path.expanduser(opt("--runner", "")))
+                if q["layout"] not in LAYOUTS or not os.path.isdir(q["dir"]): return _err(64, f"team-queue: adopt needs --layout ({', '.join(LAYOUTS)}) and an existing --dir")
+            r["queues"][i] = q; save_reg(r)
+        os.makedirs(qdir(i), exist_ok=True); log(i, f"{c}d by {q['createdBy'] or 'someone'}: {why}")
+        print(f"queue {i} ({title}) {c}d: {q['slots']} at a time, for {', '.join(ppl)}. Use it: team-queue run {i} -- COMMAND"); return 0
+    if c in ("assign", "unassign", "set", "remove"):
+        if not rest: return _err(64, f"usage: team-queue {c} ID ...")
+        i = rest[0]
+        with L.Locked(REG):
+            r = reg(); q = r["queues"].get(i)
+            if not q: return _err(2, f"team-queue: no queue {i!r}")
+            if c == "remove":
+                s = status(i, q)
+                if (s["holders"] or s["waiting"]) and "--force" not in rest: return _err(1, f"team-queue: {i} is in use ({len(s['holders'])} holding, {len(s['waiting'])} waiting); wait, or --force")
+                del r["queues"][i]; save_reg(r); log(i, "removed"); print(f"queue {i} removed" + (" (the script it adopted is untouched)" if q.get("layout") != "native" else "")); return 0
+            if c in ("assign", "unassign"):
+                ppl = [x for x in q.get("people", []) if x != "*"] if c == "assign" else list(q.get("people", []))
+                for n in rest[1:]:
+                    if c == "assign" and n not in ppl: ppl.append(n)
+                    if c == "unassign" and n in ppl: ppl.remove(n)
+                q["people"] = ppl or (["*"] if c == "assign" else []); msg = f"{i}: for {', '.join(q['people']) or 'nobody'}"
+            else:
+                for kv in rest[1:]:
+                    k, _, v = kv.partition("=")
+                    if k in ("slots", "maxHold"): q[k] = int(v) if v else None
+                    elif k == "people": q[k] = [x for x in v.split(",") if x]
+                    elif k in ("title", "why", "floor", "runner"): q[k] = v
+                    elif k == "allowCompile": q[k] = v.lower() in ("1", "true", "yes")
+                    else: return _err(64, f"team-queue: cannot set {k} (title, why, slots, maxHold, people, floor, runner, allowCompile)")
+                msg = f"{i}: " + ", ".join(rest[1:])
+            save_reg(r); log(i, msg); print(msg); return 0
+    if c == "doctor":
+        d = doctor()
+        if "--json" in rest: print(json.dumps(d)); return 0
+        print(f"cleared {d['cleared']} dead entr{'y' if d['cleared'] == 1 else 'ies'}")
+        for x in d["over"]: print(f"OVER MAX HOLD  {x['queue']}: {x['who']} ({x['label']}) has held it {x['min']} min")
+        for x in d["unused"]: print(f"UNUSED         {x['queue']}: nobody used it for {x['days']} days: team-queue remove {x['queue']}")
+        for x in d["neverUse"]: print(f"NEVER USES     {x['queue']}: {x['who']} is on it and never used it: team-queue unassign {x['queue']} {x['who']}")
+        return 0
+    return _err(64, f"team-queue: unknown command {c} (team-queue --help)")
+
+def _fmt(s):
+    m = lambda secs: f"{secs // 60} min" if secs >= 60 else f"{secs} s"
+    h = "; ".join(f"{x['who'] or '?'} ({x['label']}, {m(x['secs'])}{', OVER' if x.get('over') else ''})" for x in s["holders"]) or "free"
+    w = "; ".join(f"{x['pos']}. {x['who'] or '?'} ({x['label']}, {m(x['secs'])})" for x in s["waiting"])
+    return f"{s['id']}  {s['title']} [{s['slots']} at a time, for {', '.join(s['people'])}]\n  holding: {h}\n  waiting: {w or 'nobody'}"
+
+if __name__ == "__main__": sys.exit(main(sys.argv[1:]))

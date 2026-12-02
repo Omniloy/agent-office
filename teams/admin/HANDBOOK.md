@@ -20,7 +20,7 @@ That table is the built-in list. **The floors of this computer are the floor reg
 required; `appDir` when the app is not in `~/.omniloy-office/<app>`; `look` `{floor, wall, line}` when the colours
 derived from `color` are not wanted; `look.props` is `"look/props.json"` when the floor has props of its own). Every place that lists floors reads it: `hub.mjs` (`OFFICES`, and the page's
 `window.__FLOOR_LIST__` that `floors.js`, `phone.js` and `attention.js` draw from), `peers.mjs`, `server.mjs`,
-`office-restart`, `office-up`, `office-floor`, `team-person`, `team-card`, `team-temp`, `team-watch`, `team-ask`,
+`office-restart`, `office-up`, `office-floor`, `team-person`, `team-card`, `team-temp`, `team-watch`, `team-activity`, `team-queue`, `team-ask`,
 `team-artifact`, `team-draft`, the Herdr panels and `setup/install.py` (which writes it on install and checks every
 floor in it). Without the file the built-in floors are used (Miscelaneous only where its team folder exists).
 
@@ -262,3 +262,15 @@ you make here live only on this Mac until someone copies them back to the repo.
 - **Calendar drafts.** The business team never creates an event with guests or answers an invitation itself. It registers a
   calendar draft (`team-draft add --channel calendar`, kinds: event, rsvp) and __OWNER__ creates or answers with one click in the
   Drafts popup (`drafts.js`), which calls `team-cal` through `team-draft send`. `team-cal busy` gives the clashes shown there.
+
+## What people are doing, and shared queues
+
+The office and the watchdog read the same thing: `team-activity` (`--help`). Each person is **thinking** (in a turn),
+**running** (their turn is over but a build, test, timer or a queue turn of theirs runs), **helpers** (background
+subagents still working), **queued** (a job waits in line for a shared queue), **idle**, **blocked** or **offline**. It
+reads Claude Code's own record of each terminal's session (`<config>/sessions/<pid>.json`), so clones of one persona
+(gonzalo2, gonzalo3...) are never confused. Only **idle** people are nudged.
+
+Shared queues are for things two jobs cannot use at once (a GPU, a game install, a device). Everything about them is
+in the `team-queues` skill: when to make one (and when not), `team-queue create|adopt|assign|run|ls|doctor|remove`.
+Each queue shows on its floor as a machine with the line in front of it; a theme may place it with `spots.queue`.

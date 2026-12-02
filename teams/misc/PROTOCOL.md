@@ -285,8 +285,18 @@ Use `team-ask` (`team-ask --help`):
 ## Watchdog
 
 A local watchdog checks every minute who has stopped while it is their move (cards held that are not waiting, or a
-teammate's open request). It tells Inés, and she chases. Before you stop, for every card in `team-card mine <you>`:
-hand it over, mark it waiting, or finish it. The same pause switch also pauses this floor's routines.
+teammate's open request). It nudges you first, then tells Inés. Running something (a build, a test, a queue turn),
+helpers still working, or waiting in line in a shared queue is not stopped: only really idle people are nudged.
+Before you stop, for every card in `team-card mine <you>`: hand it over, mark it waiting, or finish it. The same pause
+switch also pauses this floor's routines.
+
+## Shared queues
+
+Something only one job can use at a time (the Metal slot, the game install) is a queue: `team-queue ls` shows who
+holds it and who waits, in order, and the office shows the line. Run such a job with
+`team-queue run <queue> --label <KEY-what> -- <command>`, **after** building it outside the queue. Never queue the
+same job twice, and do other work while you wait. Only Inés (or the owner) creates, assigns or removes a queue, and
+only for a resource two jobs truly cannot share: the `team-queues` skill says how.
 
 ## Temps
 

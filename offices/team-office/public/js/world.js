@@ -16,8 +16,9 @@ import { buildProps } from './props.js';
 
 const BACK_Z = -9, LEFT_X = -13, DESK_Z = -5.4, SEAT_Z = -6.55, AISLE_Z = -3.3, WALL_H = 7.2, ROW_D = 4.4;
 const STAND_Y = 0.53, SEAT_Y = 0.72;
-const STATUS_COLOR = { working: 0x34d399, idle: 0xa3aec4, blocked: 0xfbbf24, offline: 0x3a4256 };
-const STATUS_TEXT = { working: 'working', idle: 'idle', blocked: 'needs you', offline: 'offline' };
+const STATUS_COLOR = { working: 0x34d399, queued: 0x60a5fa, idle: 0xa3aec4, blocked: 0xfbbf24, offline: 0x3a4256 };
+const STATUS_TEXT = { working: 'working', running: 'running', helpers: 'helpers out', queued: 'in queue', idle: 'idle', blocked: 'needs you', offline: 'offline' };
+const RESTING = new Set(['running', 'helpers']); // their turn is over and something of theirs works: they sit back and watch
 const LOOKS = {
   'lucia-product': { skin: 0xe8b894, hair: 0x3b2416, style: 'long' },
   'daniel-dev': { skin: 0x8d5a3b, hair: 0x17110e, style: 'short' },
@@ -714,7 +715,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
 
   function drawScreen(st) {
     const a = st.agent, g = st.scr.ctx, W = 960, H = 560;
-    const hash = `${a.status}|${Math.floor((Date.now() - a.statusSince) / 60000)}|${a.screen.join('\n')}`;
+    const hash = `${a.status}|${a.work || ''}|${Math.floor((Date.now() - a.statusSince) / 60000)}|${a.screen.join('\n')}`;
     if (hash === st.screenHash) return;
     st.screenHash = hash;
     g.fillStyle = a.online ? '#090c15' : '#05060a'; g.fillRect(0, 0, W, H);
@@ -724,7 +725,8 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     g.fillText(`${a.name}  ·  ${title(a.role)}`, 20, 27);
     g.textAlign = 'right'; g.font = '600 22px system-ui';
     const sw = texts.status || {}; // a theme may translate the status words (texts.status { working, idle, blocked, offline, now })
-    g.fillText(a.online ? `${sw[a.status] || STATUS_TEXT[a.status]} · ${ago(a.statusSince).replace(/^now$/, sw.now || 'now')}` : sw.offline || 'offline', W - 20, 27);
+    const sk = a.status === 'working' && RESTING.has(a.work) ? a.work : a.status;
+    g.fillText(a.online ? `${sw[sk] || STATUS_TEXT[sk] || sw[a.status] || STATUS_TEXT[a.status]} · ${ago(a.statusSince).replace(/^now$/, sw.now || 'now')}` : sw.offline || 'offline', W - 20, 27);
     g.textAlign = 'left';
     if (!a.online) {
       g.fillStyle = '#3a4256'; g.font = '30px system-ui'; g.textAlign = 'center';
@@ -807,9 +809,10 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     const a = from < st.row ? st.row - 1 : st.row;
     return [...cross(x, from, a), walk(V(st.x + plan.side, zA(a))), walk(sideOf(st)), walk(seatOf(st)), { type: 'arrive', at: 'desk' }];
   }
-  const placeAisle = (at) => (at === 'board' ? 0 : lastAisle());
+  const placeAisle = (at, st) => (at === 'board' ? 0 : at === 'queue' && st ? nearAisle(queueSpot(st).z) : lastAisle());
   const WHITE = { x: 8.54, z: 6.58, tx: 0.75, tz: 0.66 }; // in front of the whiteboard, and the direction it runs in
   function placeSpot(st, at) {
+    if (at === 'queue') return queueSpot(st);
     const slot = st.idx % 4;
     if (at === 'board') return new THREE.Vector3(LEFT_X + 1.5, 0, -0.6 - slot * 1.0);
     return new THREE.Vector3(WHITE.x + (slot - 1.5) * 0.8 * WHITE.tx, 0, WHITE.z + (slot - 1.5) * 0.8 * WHITE.tz);
@@ -820,7 +823,78 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
       : new THREE.Vector3(9.3, 0, 0.2 + (st.seed % 2));
     return freeSpot(v);
   }
-  const placeYaw = (at) => (at === 'board' ? -Math.PI / 2 : Math.atan2(0.66, -0.75));
+  const placeYaw = (at, st) => {
+    if (at === 'queue' && st) { const m = st.qspot && machines.get(st.qspot.id), p = st.ch.root.position; if (m) return Math.atan2(m.x - p.x, m.z - p.z); }
+    return at === 'board' ? -Math.PI / 2 : Math.atan2(0.66, -0.75);
+  };
+
+  // ---- shared queues (team-queue): a machine for each one, whoever holds it standing at it, and the line in front of
+  // it in order. People in the line have status "queued"; the holder is "working/running". Where the machines stand:
+  // theme.spots.queue(i, rows) -> { x, z, start: [x, z], line: [dx, dz] } (the machine, the holder's spot, one step of
+  // the line), or the defaults below (the middle of the front wall, then the left wall).
+  const machines = new Map(); // id -> { g, tag, x, z, sx, sz, lx, lz, block, key }
+  const tqs = theme.spots && theme.spots.queue;
+  const MACHINE_AT = [
+    { x: -4.4, z: 8.0, start: [-3.35, 8.0], line: [1.0, 0] },
+    { x: -12.35, z: 6.6, start: [-11.25, 6.6], line: [0.9, 0] },
+    { x: -12.35, z: -7.6, start: [-11.25, -7.6], line: [0.9, 0] },
+  ];
+  function machineAt(i) {
+    let p = null;
+    if (typeof tqs === 'function') { try { p = tqs(i, plan.rows || 1); } catch (e) { console.warn('theme spots.queue', e); } }
+    p = p && Number.isFinite(p.x) && Number.isFinite(p.z) ? p : MACHINE_AT[i % MACHINE_AT.length];
+    const sh = i >= MACHINE_AT.length && !(p && tqs) ? Math.floor(i / MACHINE_AT.length) * 2.2 : 0;
+    return { x: p.x, z: p.z - sh, sx: (p.start || [p.x + 1, p.z])[0], sz: (p.start || [p.x + 1, p.z])[1] - sh, lx: (p.line || [0.85, 0])[0], lz: (p.line || [0.85, 0])[1] };
+  }
+  function queueSpot(st) {
+    const q = st.qspot, m = q && machines.get(q.id);
+    if (!m) return seatOf(st);
+    const k = Math.min(q.k, 9);
+    return freeSpot(new THREE.Vector3(m.sx + m.lx * k + (q.k > 9 ? (q.k - 9) * 0.25 : 0), 0, m.sz + m.lz * k + (k ? 0.15 : 0)));
+  }
+  function buildMachine(q, at) {
+    const g = new THREE.Group(), body = mat(0x2b3245, { roughness: 0.5 }), trim = mat(0x8b93a7, { roughness: 0.4, metalness: 0.3 });
+    g.add(box(0.9, 1.6, 0.8, 0, { m: body, y: 0.8, r: 0.08 }), box(0.94, 0.1, 0.84, 0, { m: trim, y: 1.62, r: 0.04 }));
+    const light = new THREE.Mesh(new THREE.SphereGeometry(0.13, 16, 12), new THREE.MeshBasicMaterial({ color: 0x34d399, toneMapped: false }));
+    light.position.set(0, 1.8, 0); g.add(light);
+    const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.42), new THREE.MeshBasicMaterial({ color: 0x0b1222, toneMapped: false }));
+    g.add(panel);
+    g.position.set(at.x, 0, at.z); g.rotation.y = Math.atan2(at.sx - at.x, at.sz - at.z); // it faces its line
+    panel.position.set(0, 1.15, 0.41);
+    scene.add(g);
+    const el = document.createElement('div'); el.className = 'tag qtag';
+    el.innerHTML = '<div class="chip"><i class="dot"></i><b></b><span></span></div>';
+    const tag = new CSS2DObject(el); tag.center.set(0.5, 1); tag.position.set(0, 2.6, 0); g.add(tag);
+    const block = k.block(at.x - 0.6, at.z - 0.6, at.x + 0.6, at.z + 0.6);
+    return { g, tag, el, light, panel, block, ...at };
+  }
+  function setQueues(list) {
+    const byName = new Map([...stations.values()].map((s) => [s.agent.herdrName, s]));
+    const mine = (list || []).filter((q) => [...q.holders, ...q.waiting].some((x) => byName.has(x.who)) || q.holders.length + q.waiting.length === 0);
+    const keep = new Set(mine.map((q) => q.id));
+    for (const [id, m] of machines) if (!keep.has(id)) { scene.remove(m.g); m.el.remove(); m.block.set(); machines.delete(id); }
+    mine.forEach((q, i) => {
+      let m = machines.get(q.id);
+      const at = machineAt(i);
+      if (!m) { m = buildMachine(q, at); machines.set(q.id, m); }
+      else if (m.x !== at.x || m.z !== at.z) { m.block.set(); scene.remove(m.g); m.el.remove(); m = buildMachine(q, at); machines.set(q.id, m); }
+      const over = q.holders.some((h) => h.over), busy = q.holders.length > 0;
+      m.light.material.color.set(over ? 0xf87171 : busy ? 0x60a5fa : 0x34d399);
+      m.panel.material.color.set(busy ? 0x13305e : 0x0b2218);
+      const users = q.holders.map((h) => (byName.get(h.who) ? byName.get(h.who).agent.name.split(' ')[0] : h.who || h.label)).filter(Boolean);
+      m.el.querySelector('b').textContent = `⧗ ${q.title}`;
+      m.el.querySelector('span').textContent = `${users.length ? `${[...new Set(users)].join(', ')} using it` : 'free'}${q.waiting.length ? ` · ${q.waiting.length} waiting` : ''}`;
+      m.el.dataset.status = over ? 'blocked' : busy ? 'queued' : 'working';
+      m.el.title = `${q.title}: ${q.why || ''}${q.maxHold ? ` (a turn should take under ${q.maxHold} min)` : ''}`;
+    });
+    // where each person stands: the holders at the machine, then everyone waiting, once each, in order
+    for (const st of stations.values()) st.qspot = null;
+    for (const q of mine) {
+      let k = 0; const seen = new Set();
+      for (const h of q.holders) { const st = byName.get(h.who); if (st && !st.qspot) { st.qspot = { id: q.id, k: 0 }; seen.add(h.who); } }
+      for (const w of q.waiting) { const st = byName.get(w.who); if (st && !seen.has(w.who) && !st.qspot) { seen.add(w.who); st.qspot = { id: q.id, k: ++k }; } }
+    }
+  }
 
   let layoutKey = '';
 
@@ -921,10 +995,13 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     const needs = st.status === 'blocked' || st.askReq > 0;
     // Where the work happens. A new kind has to hold for a few seconds, and nobody moves more than once every 20s.
     if (st.kind !== st.kindWant && t - st.kindSince > 6 && t - st.placeSince > 20) { st.kind = st.kindWant; st.placeSince = t; }
-    const wantAt = st.status === 'working' && !needs ? (PLACE[st.kind] || 'desk') : 'desk';
+    const inLine = !needs && st.qspot && machines.has(st.qspot.id) && (st.status === 'queued' || (st.status === 'working' && st.work === 'running' && st.qspot.k === 0));
+    const wantAt = inLine ? 'queue' : st.status === 'working' && !needs ? (PLACE[st.kind] || 'desk') : 'desk';
+    const qk = inLine ? `${st.qspot.id}:${st.qspot.k}` : '';
     if (!st.steps.length && !st.pending.length && wantAt !== st.at && !(st.holdUntil > t)) {
-      st.steps = wantAt === 'desk' ? homeSteps(st) : [...leave(st, placeAisle(wantAt)), walk(placeSpot(st, wantAt)), { type: 'arrive', at: wantAt }];
-    }
+      st.steps = wantAt === 'desk' ? homeSteps(st) : [...leave(st, placeAisle(wantAt, st)), walk(placeSpot(st, wantAt)), { type: 'arrive', at: wantAt }];
+      st.qk = qk;
+    } else if (wantAt === 'queue' && st.at === 'queue' && !st.steps.length && st.qk !== qk) { st.qk = qk; st.steps = [walk(queueSpot(st)), { type: 'arrive', at: 'queue' }]; } // the line moved up
     if (!st.steps.length && st.pending.length) { const p = st.pending.shift(); startConversation(st, p.to, p.text); }
     // idle people wander to the coffee bar now and then
     if (st.status === 'idle' && !needs && st.at === 'desk' && !st.steps.length && selected !== st.slug && !(st.holdUntil > t)) {
@@ -944,7 +1021,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     if (!step) {
       st.hurry = false;
       if (st.at === 'desk') { st.mode = 'seat'; root.position.lerp(seatOf(st), Math.min(1, dt * 12)); yawTarget = 0; }
-      else { st.mode = 'stand'; st.pose = st.at; yawTarget = placeYaw(st.at); }
+      else { st.mode = 'stand'; st.pose = st.at; yawTarget = placeYaw(st.at, st); }
     } else if (step.type === 'walk') {
       st.mode = 'walk';
       const d = step.to.clone().sub(root.position);
@@ -992,6 +1069,11 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
         onPhone = true;
         P.lean = -0.18; P.aRx = -2.5; P.aRz = 0.5; P.aLx = -0.5 + Math.sin(t * 2.1 + s) * 0.18; P.yaw = Math.sin(t * 0.4 + s) * 0.4;
         P.mouth = (t + s) % 7 < 4 ? Math.abs(Math.sin(t * 9)) * 0.8 : 0;
+      } else if (st.status === 'working' && RESTING.has(st.work)) {
+        // their job (or their helpers) works: sat back, arms folded, eyes on the screen; now and then a look at the watch
+        P.lean = -0.2; P.pitch = 0.04 + Math.sin(t * 0.4 + s) * 0.03; P.yaw = Math.sin(t * 0.25 + s) * 0.18;
+        P.aLx = P.aRx = -1.05; P.aLz = 0.85; P.aRz = -0.85;
+        if ((t + s * 4) % 21 < 1.8) { P.aLx = -1.75; P.aLz = 0.15; P.pitch = 0.38; P.yaw = 0.25; }
       } else if (st.status === 'working') {
         P.lean = 0.14; P.pitch = 0.16 + Math.sin(t * 1.3 + s) * 0.03; P.yaw = Math.sin(t * 0.45 + s) * 0.1;
         P.aLx = -1.12 + Math.sin(t * 17 + s) * 0.08; P.aRx = -1.12 + Math.sin(t * 21 + s * 2) * 0.08; P.aLz = -0.16; P.aRz = 0.16;
@@ -1017,6 +1099,13 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     } else if (st.pose === 'talk') {
       P.aRx = -1.05 + Math.sin(t * 5.2) * 0.35; P.aRz = -0.3 + Math.sin(t * 3.1) * 0.22; P.aLx = -0.35 + Math.sin(t * 2.3) * 0.12;
       P.pitch = Math.sin(t * 4) * 0.06; P.mouth = Math.abs(Math.sin(t * 11));
+    } else if (st.pose === 'queue') {
+      if (st.qspot && st.qspot.k === 0) { // at the machine, using it
+        P.aRx = -1.35 + Math.sin(t * 3.4 + s) * 0.12; P.aRz = 0.1; P.aLx = -0.4; P.pitch = 0.12; P.lean = 0.06;
+      } else { // waiting their turn: hands behind, weight from foot to foot, a look at the watch now and then
+        P.aLx = P.aRx = 0.35; P.aLz = 0.25; P.aRz = -0.25; P.yaw = Math.sin(t * 0.3 + s) * 0.35; P.hips = STAND_Y + Math.sin(t * 0.9 + s) * 0.01;
+        if ((t + s * 6) % 17 < 1.6) { P.aLx = -1.7; P.aLz = 0.2; P.pitch = 0.4; P.yaw = 0.2; }
+      }
     } else if (st.pose === 'coffee') {
       P.aRx = -1.35 + Math.sin(t * 0.9) * 0.25; P.yaw = Math.sin(t * 0.5) * 0.3;
     }
@@ -1088,10 +1177,15 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     const seated = st.mode === 'seat';
     st.glyphs.forEach((sp, i) => {
       const ph = (t * 0.32 + i / st.glyphs.length + st.seed) % 1;
-      const on = st.status === 'working' && !needs && seated && st.kind === 'code' && st.listenUntil < t;
+      const on = st.status === 'working' && !RESTING.has(st.work) && !needs && seated && st.kind === 'code' && st.listenUntil < t;
       sp.material.opacity = on ? Math.sin(ph * Math.PI) * 0.9 : 0;
       sp.position.set(st.x + Math.sin(ph * 5 + i * 2) * 0.35 + (i - 1) * 0.3, 1.45 + ph * 1.25, DESK_Z - 0.2 + st.z);
     });
+    if (st.status === 'working' && st.work === 'running' && !needs && !st.ring) {
+      st.ring = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.035, 8, 32, Math.PI * 1.45), new THREE.MeshBasicMaterial({ color: 0x22d3ee, toneMapped: false, transparent: true }));
+      st.ring.position.set(0, 2.35, 0); st.ch.root.add(st.ring);
+    }
+    if (st.ring) { st.ring.visible = st.online && st.status === 'working' && st.work === 'running' && !needs; st.ring.rotation.z = -t * 3.2; }
     const sleepy = st.status === 'idle' && !needs && seated && Date.now() - st.agent.statusSince > 15 * 60000;
     st.zs.forEach((sp, i) => {
       const ph = (t * 0.25 + i * 0.5) % 1;
@@ -1717,6 +1811,7 @@ html.phone .holo { font-size: 11px; max-width: 170px; padding: 4px 9px 5px; }
         st.art.visible = n > 0;
       }
     },
+    setQueues(list) { try { setQueues(list); } catch (e) { console.warn('queues', e); } },
     setAgents(agents, extra = {}) {
       // people who left (a temp that was released): take their desk and character out of the room
       const here = new Set(agents.map((a) => a.slug));
@@ -1758,7 +1853,8 @@ html.phone .holo { font-size: 11px; max-width: 170px; padding: 4px 9px 5px; }
         st.wall.scale.set(sScale, sScale, 1);
         st.doing.textContent = a.nowDoing || '';
         applyNeeds(st);
-        const k = workKind(a);
+        st.work = a.work || '';
+        const k = RESTING.has(st.work) ? 'code' : workKind(a); // a job runs: they stay at the desk and watch
         if (k !== st.kindWant) { st.kindWant = k; st.kindSince = performance.now() / 1000; }
         const tickets = a.tickets || [], nCards = Math.min(10, tickets.length), red = tickets.some((x) => /block/i.test(x.status || ''));
         st.stack.forEach((c, j) => { c.visible = j < nCards; c.material.color.set(red && j === nCards - 1 ? 0xf87171 : [0xffffff, 0xfff3c4, 0xfde68a][j % 3]); });

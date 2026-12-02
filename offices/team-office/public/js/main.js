@@ -7,7 +7,7 @@ const TOKEN = window.__TOKEN__;
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const LABEL = { working: 'Working', idle: 'Idle', blocked: 'Needs you', offline: 'Offline', talking: 'Talking' };
-const COLOR = { working: 'var(--working)', idle: 'var(--idle)', blocked: 'var(--needs)', offline: 'var(--offline)', talking: 'var(--talking)' };
+const COLOR = { working: 'var(--working)', queued: 'var(--queued)', idle: 'var(--idle)', blocked: 'var(--needs)', offline: 'var(--offline)', talking: 'var(--talking)' };
 const first = (a) => a.name.split(' ')[0];
 const initials = (a) => a.name.split(' ').map((w) => w[0]).slice(0, 2).join('');
 const plain = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
@@ -195,11 +195,13 @@ function runZap(name, text) {
 
 // ------------------------------------------------------------------ render
 function renderStats() {
-  const c = { working: 0, idle: 0, blocked: 0, offline: 0 };
+  const c = { working: 0, queued: 0, idle: 0, blocked: 0, offline: 0 };
   state.agents.forEach((a) => c[eff(a)]++);
   const cards = state.agents.reduce((n, a) => n + a.tickets.length, 0);
   const stat = (k, label) => `<div class="stat"><i class="dot ${k}"></i><b>${c[k]}</b><span>${label}</span></div>`;
-  $('#stats').innerHTML = stat('working', 'working') + stat('idle', 'idle')
+  const qs = (state.queues || []).filter((q) => q.holders.length || q.waiting.length);
+  const qTitle = qs.map((q) => `${q.title}: ${q.holders.map((h) => `${h.who || '?'} using it`).join(', ') || 'free'}; ${q.waiting.length} waiting`).join('\n');
+  $('#stats').innerHTML = stat('working', 'working') + (c.queued ? `<div class="stat" title="${esc(qTitle)}"><i class="dot queued"></i><b>${c.queued}</b><span>in queue</span></div>` : '') + stat('idle', 'idle')
     + (c.blocked ? `<button class="stat need" id="stat-need" title="Go to who is waiting for you${asks.more ? ` (the team lead is handling ${asks.more} more)` : ''}"><b>${c.blocked}</b><span>${c.blocked === 1 ? 'needs you' : 'need you'}</span></button>` : '') + (c.offline ? stat('offline', 'offline') : '')
     + ((state.approvals || []).length ? `<button class="stat need appr" id="stat-appr" title="Finished by the team, only your approval or merge is missing: ${esc(state.approvals.map((x) => x.key).join(', '))}"><b>${state.approvals.length}</b><span>${state.approvals.length === 1 ? 'awaits' : 'await'} your approval</span></button>` : '')
     + `<div class="stat"><b>${cards}</b><span>open ${cards === 1 ? 'card' : 'cards'}</span></div>`;
@@ -214,7 +216,10 @@ function rosterLine(a) {
   const s = shown(a);
   if (s === 'offline') return 'Not running in Herdr';
   if (s === 'talking') return '<em>Talking</em> with a teammate';
+  if (s === 'working' && a.work === 'running') return `<em>Running</em> · ${esc(a.nowDoing || 'a job')}`;
+  if (s === 'working' && a.work === 'helpers') return `<em>Helpers out</em> · ${esc(a.nowDoing || 'helpers working')}`;
   if (s === 'working') return `<em>Working</em> · ${esc(a.nowDoing || 'thinking')}`;
+  if (s === 'queued') return `<em>In queue</em> · ${esc(a.nowDoing || 'waiting for a shared machine')}`;
   if (s === 'blocked') return `<em>Needs you</em> · ${esc((asksOf(a, 'request')[0] || {}).title || a.nowDoing)}`;
   const w = a.memory && a.memory.waiting[0];
   return `<em>Idle</em> ${since(a.statusSince)}${w ? ` · waiting on ${esc(w.replace(/\*\*/g, ''))}` : ''}`;
@@ -241,7 +246,7 @@ function feedRow(f, fresh) {
   if (f.type === 'zap') head = `⚡ <b>${esc(who(f.from))}</b> caught: ${esc(f.text)}`;
   else if (f.type === 'jira') head = `<b>${esc(who(f.from))}</b> ${rich(f.text)}`;
   else {
-    const t = f.status === 'working' ? 'started working' : f.status === 'blocked' ? 'needs you' : f.status === 'offline' ? 'went offline'
+    const t = f.status === 'queued' ? 'is waiting in a queue' : f.prev === 'queued' && f.status === 'working' ? 'got their turn' : f.status === 'working' ? 'started working' : f.status === 'blocked' ? 'needs you' : f.status === 'offline' ? 'went offline'
       : f.prev === 'offline' ? 'came online' : f.prev === 'blocked' ? 'is unblocked' : 'finished, now idle';
     head = `<b>${esc(who(f.from))}</b> ${t}`;
   }
@@ -256,7 +261,7 @@ function renderFeed(freshIds) {
 function overview(a) {
   const s = shown(a), m = a.memory;
   const now = s === 'offline' ? 'Not running in Herdr right now.'
-    : s === 'working' ? esc(a.nowDoing || 'Thinking') : s === 'blocked' ? esc(a.nowDoing || 'Waiting for your answer')
+    : s === 'working' ? esc(a.nowDoing || 'Thinking') : s === 'queued' ? esc(a.nowDoing || 'Waiting in line for a shared machine') : s === 'blocked' ? esc(a.nowDoing || 'Waiting for your answer')
     : s === 'talking' ? 'Talking with a teammate' : 'Idle, waiting for something to do';
   const list = (items, empty) => (items && items.length ? `<ul class="plain">${items.map((i) => `<li>${md(i)}</li>`).join('')}</ul>` : `<div class="muted">${empty}</div>`);
   const tickets = a.tickets.length
@@ -375,6 +380,7 @@ tracePick.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-id]'); if (!b) return;
   traceChoice = b.dataset.id; try { localStorage.setItem('office.trace', traceChoice); } catch {}
   world.setAgents(state.agents, { jira: state.jira, trace: pickTrace(state.trace) });
+  world.setQueues(state.queues || []);
   showTracePick();
 });
 // ------------------------------------------------------------------ the wall board's cards
@@ -723,6 +729,7 @@ function onState(s) {
   }
   if (s.theme && isTheme(s.theme.effective) && s.theme.effective !== THEME_ID) themeChanged(s.theme.effective);
   world.setAgents(s.agents, { jira: s.jira, trace: pickTrace(s.trace) });
+  world.setQueues(s.queues || []);
   if (cardsData) paintBoard();
   { const w = s.watchdog || {}, b = $('#btn-watch'); if (b) {
     const down = w.on && !w.running, blind = w.on && w.running && w.error;

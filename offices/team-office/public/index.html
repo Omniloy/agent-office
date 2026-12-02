@@ -18,7 +18,7 @@
 :root {
   --bg: #0c0e16; --glass: rgba(18, 21, 31, .95); --panel: #12151f; --on-accent: #0b1020; --bar: 44px; --r-s: 6px; --shadow: 0 6px 22px rgba(0, 0, 0, .3); --glass-2: rgba(255, 255, 255, .05);
   --line: rgba(255, 255, 255, .09); --text: #eceff7; --muted: #98a2b8; --dim: #6b7489;
-  --working: #34d399; --idle: #a3aec4; --blocked: #fb7185; --offline: #55607a; --talking: #7dd3fc; --needs: #fbbf24;
+  --working: #34d399; --queued: #60a5fa; --idle: #a3aec4; --blocked: #fb7185; --offline: #55607a; --talking: #7dd3fc; --needs: #fbbf24;
   --accent: #7c9cff; --r: 10px;
   --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -45,6 +45,7 @@ button { cursor: pointer; }
 .stat b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--idle); flex: none; }
 [data-status=working] .dot, .dot.working { background: var(--working); }
+[data-status=queued] .dot, .dot.queued { background: var(--queued); }
 [data-status=blocked] .dot, .dot.blocked { background: var(--needs); }
 [data-status=offline] .dot, .dot.offline { background: var(--offline); }
 [data-status=talking] .dot, .dot.talking { background: var(--talking); }
