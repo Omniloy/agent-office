@@ -19,7 +19,8 @@
   office-new-floor SPEC.json [--plan] [--json]     preview: everything it would create and change (the default)
   office-new-floor SPEC.json --apply [--start]     build it; --start also starts the server, the phone door and the people
   office-new-floor - ...                           read the spec from stdin
-Options: --repo DIR (the agent-office repo; default: the one this tool runs from, else the one in
+Options: --repo DIR (the agent-office repo; default: $AGENT_OFFICE_REPO, else the one this tool runs from, else the
+path setup/install.py wrote next to the installed tools (~/.local/bin/.agent-office-repo), else the one in
 ~/.omniloy-office/install.json).
 
 The spec (JSON):
@@ -77,12 +78,30 @@ def guess_role(role, kind):
     return "development" if kind == "engineering" else ""
 
 # ------------------------------------------------------------------ where things are
+REPO_MARK = ".agent-office-repo"   # setup/install.py writes the repo's path here, next to the tools it copies
+def is_repo(d): return bool(d) and os.path.exists(f"{d}/setup/new-floor-questions.json")
+def repo_candidates(a):
+    """Where the agent-office repo may be, in order: --repo, $AGENT_OFFICE_REPO, the repo this tool runs from, the path
+    the installer wrote next to the installed tools, the one in ~/.omniloy-office/install.json."""
+    out = []
+    if "--repo" in a and a.index("--repo") + 1 < len(a): out.append(("--repo", a[a.index("--repo") + 1]))
+    if os.environ.get("AGENT_OFFICE_REPO"): out.append(("AGENT_OFFICE_REPO", os.environ["AGENT_OFFICE_REPO"]))
+    out.append(("this tool's folder", os.path.dirname(HERE)))
+    try: out.append((f"{HERE}/{REPO_MARK}", open(f"{HERE}/{REPO_MARK}").read().strip()))
+    except Exception: pass
+    try: out.append(("~/.omniloy-office/install.json", json.load(open(f"{HOME}/.omniloy-office/install.json"))["repo"]))
+    except Exception: pass
+    return [(w, os.path.abspath(os.path.expanduser(d))) for w, d in out if d]
 def repo_dir(a):
-    if "--repo" in a: return os.path.abspath(os.path.expanduser(a[a.index("--repo") + 1]))
-    up = os.path.dirname(HERE)
-    if os.path.exists(f"{up}/teams/misc/PROTOCOL.md"): return up
-    try: return json.load(open(f"{HOME}/.omniloy-office/install.json"))["repo"]
-    except Exception: return ""
+    """The agent-office repo (it has setup/new-floor-questions.json), or "" when none of the candidates is one.
+    An explicit --repo or $AGENT_OFFICE_REPO that is not the repo is not silently replaced by another one."""
+    for w, d in repo_candidates(a):
+        if is_repo(d) or w in ("--repo", "AGENT_OFFICE_REPO"): return d if is_repo(d) else ""
+    return ""
+def repo_error(a):
+    tried = "; ".join(f"{w}: {d}" for w, d in repo_candidates(a)) or "nothing"
+    return ("the agent-office repo was not found (no setup/new-floor-questions.json; tried " + tried + "). "
+            "Give --repo DIR or set AGENT_OFFICE_REPO to the repo's folder")
 def install_cfg():
     try: return json.load(open(f"{HOME}/.omniloy-office/install.json"))
     except Exception: return None
@@ -128,6 +147,19 @@ def wizard_info(repo):
     except Exception: credit = ""
     return {**q, "runtimes": cfg.get("runtimes") or ["claude", "codex"], "jiraSite": site, "installed": bool(cfg), "creditText": credit}
 
+# ------------------------------------------------------------------ colours
+def used_colors():
+    """The accent colours the floors of this computer already have (registry, optional floors included), by colour."""
+    out = {}
+    for f in REG.load(True): out.setdefault(str(f.get("color") or "").lower(), f["name"])
+    return out
+def free_color(prefer=None):
+    """A colour no floor uses: the preferred one when free, else the first free one of the palette (the palette's
+    next one when every colour of it is taken)."""
+    used = used_colors()
+    if prefer and prefer.lower() not in used: return prefer.lower()
+    return next((c for c in PALETTE if c not in used), PALETTE[len(used) % len(PALETTE)])
+
 # ------------------------------------------------------------------ suggest
 def suggest(purpose, kind=None, vibe=""):
     """A spec skeleton from simple rules. Names are placeholders (--suggest-llm asks Claude Code for real ones)."""
@@ -152,7 +184,7 @@ def suggest(purpose, kind=None, vibe=""):
     pre = pre if len(pre) >= 2 else (pre + "X")
     return {"name": name, "id": fid, "purpose": purpose, "vibe": vibe or "", "kind": kind, "people": people, "lead": "person1",
             "mstack": True, "cards": {"localBoard": {"prefix": pre}}, "layout": layout_for(len(people)), "focus": "",
-            "color": {"engineering": "#2563eb", "research": "#7c3aed", "business": "#ea580c", "custom": "#0d9488"}[kind],
+            "color": free_color({"engineering": "#2563eb", "research": "#7c3aed", "business": "#ea580c", "custom": "#0d9488"}[kind]),
             "_source": "rules",
             "_about": "A skeleton: replace the people's placeholder names, slugs and herdrNames, choose Jira "
                       '({"jira": {"site", "project"}}) or the local board, and confirm mstack. ' + MSTACK_NOTE}
@@ -546,7 +578,7 @@ def plan(spec, repo):
     """Validate the spec and work out everything the build would do. Never writes."""
     E, W = [], []
     cfg = install_cfg()
-    if not repo or not os.path.exists(f"{repo}/teams/misc/PROTOCOL.md"): E.append("the agent-office repo was not found (give --repo DIR)")
+    if not repo or not os.path.exists(f"{repo}/teams/misc/PROTOCOL.md"): E.append("the agent-office repo was not found (give --repo DIR or set AGENT_OFFICE_REPO)")
     if cfg is None: W.append("the office is not installed here (no ~/.omniloy-office/install.json): --apply needs the owner's name from it")
     if not isinstance(spec, dict): return {"ok": False, "errors": ["the spec must be a JSON object"], "warnings": W}
     name = str(spec.get("name") or "").strip()
@@ -561,8 +593,10 @@ def plan(spec, repo):
     mstack = spec.get("mstack", True)
     if not isinstance(mstack, bool): E.append("mstack: true or false"); mstack = True
     if "mstack" not in spec: W.append("mstack was not answered: on by default. " + MSTACK_NOTE)
-    color = str(spec.get("color") or PALETTE[len(REG.load(True)) % len(PALETTE)]).lower()
+    color = str(spec.get("color") or free_color()).lower()
     if not re.fullmatch(r"#[0-9a-f]{6}", color): E.append(f"color: {color!r} must be #rrggbb")
+    elif color in used_colors():   # allowed, but the two floors look alike in the building view
+        W.append(f"color: {color} is already {used_colors()[color]}'s colour: the two floors will look alike (a free one: {free_color()})")
     # people
     runtimes = (cfg or {}).get("runtimes") or ["claude", "codex"]
     existing = {p.get("herdrName"): os.path.basename(td) for td, t, temps in team_files() for p in (t.get("personas") or []) + temps if isinstance(p, dict)}
@@ -683,10 +717,14 @@ def tailscale_cli():
         p = c if os.path.isabs(c) else (subprocess.run(["/usr/bin/which", c], capture_output=True, text=True).stdout.strip())
         if p and os.path.exists(p): return p
     return ""
+def off_floors():
+    """The ports of the floors turned off (office-floor off): ~/.omniloy-team/floors-off.json."""
+    try: return {str(p) for p in json.load(open(f"{HOME}/.omniloy-team/floors-off.json"))}
+    except Exception: return set()
 def manual(floor, people):
     """The steps the builder does not take by itself (they start servers and paid sessions, or open a door)."""
     port = floor["port"]; out = [{"what": "start the floor's server", "cmd": f"office-restart {port}"}]
-    others = [f for f in REG.load() if f["port"] != port]
+    others = [f for f in REG.load() if f["port"] != port and str(f["port"]) not in off_floors()]   # an off floor stays off (its stand-in holds the port)
     if others: out.append({"what": "restart the other floors one at a time, so they list the new one", "cmd": " && ".join(f"office-restart {f['port']}" for f in others)})
     try: host = json.load(open(f"{HOME}/.omniloy-team/remote.json")).get("host")
     except Exception: host = None
@@ -924,7 +962,7 @@ def main(a):
     opt = lambda k: a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else None
     if "--questions" in a:
         q = wizard_info(repo_dir(a))
-        if q is None: print("setup/new-floor-questions.json was not found (give --repo DIR)", file=sys.stderr); return 1
+        if q is None: print(repo_error(a), file=sys.stderr); return 1
         print(json.dumps(q, indent=2, ensure_ascii=False)); return 0
     if "--set-props" in a:
         i = a.index("--set-props")
@@ -967,6 +1005,7 @@ def main(a):
     try: spec = json.load(sys.stdin) if src == "-" else json.load(open(src))
     except Exception as e: print(f"the spec is not valid JSON: {e}", file=sys.stderr); return 2
     repo = repo_dir(a)
+    if not repo: print("REFUSED: " + repo_error(a) if "--apply" in a else "NOTE: " + repo_error(a), file=sys.stderr)
     pl = plan(spec, repo)
     if "--apply" in a:
         if not pl["ok"]: print(show(pl)); return 1

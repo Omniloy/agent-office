@@ -121,6 +121,12 @@ class Run:
     def tools(self):
         n = self.tree(f"{REPO}/bin", BIN, skip=REPO_ONLY, mode=0o755, backup=True)
         self.say(f"tools: {n} file(s) written to {BIN}")
+        # where the repo is, next to the tools (office-new-floor reads it: the wizard's questions, the floor templates),
+        # so an installed tool finds the repo even without ~/.omniloy-office/install.json
+        if not self.dry:
+            os.makedirs(BIN, exist_ok=True)
+            with open(f"{BIN}/.agent-office-repo", "w") as fh: fh.write(REPO + "\n")
+        self.say(f"repo path recorded in {BIN}/.agent-office-repo")
         for link, target in (("hc", herdr_core()), ("herdr-app", herdr_app())):
             dst = f"{BIN}/{link}"
             if target and not os.path.lexists(dst) and os.path.abspath(target) != dst:
@@ -305,6 +311,9 @@ def check():
     line(os.path.exists(f"{APPS}/team-office/floor-off.mjs"), "stand-in for floors turned off (office-floor)")
     for t in ("team-ask", "team-card", "team-person", "team-peer", "omniloy-team", "office-restart", "office-up", "office-floor", "team-artifact", "team-memory", "team-names",
               "team-board", "team-evidence", "team-verify", "team-lanes", "smells", "office-floors", "office-new-floor"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
+    try: mark = open(f"{BIN}/.agent-office-repo").read().strip()
+    except Exception: mark = ""
+    opt(os.path.exists(f"{mark}/setup/new-floor-questions.json"), "repo path for office-new-floor", mark or f"{BIN}/.agent-office-repo missing: run setup/install.py again")
     for kind, d in TEAMS.items(): line(os.path.exists(f"{d}/team.json"), f"team folder {d}")
     reg = registry(); FLOORS = reg.load()
     r = subprocess.run([sys.executable, f"{REPO}/bin/office-floors", "check"], capture_output=True, text=True)
