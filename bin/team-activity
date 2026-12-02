@@ -8,10 +8,10 @@ Herdr only knows whether someone is in the middle of a reply. Underneath, people
 machine, or have helpers working. Each person gets one of:
 
   thinking   in a turn (Claude Code says busy, or Herdr says working)
-  running    their turn is over but something they started is running: a build, a test, a script, a timer, or a
-             queue turn they hold (team-queue)
+  running    their turn is over and they hold a queue turn (team-queue), or something they started is running: a
+             build, a test, a script, a timer
+  queued     a job of theirs is waiting in line for a shared queue (team-queue ls), whatever else runs meanwhile
   helpers    background subagents still working (launched, no completion notice yet, written in the last 30 min)
-  queued     a job of theirs is waiting in line for a shared queue (team-queue ls)
   idle       none of the above: really stopped
   blocked    waiting on a question in their terminal
   offline    not running
@@ -134,6 +134,10 @@ def activity(names=None, floor=None, subagent_within=SUBAGENT_WITHIN):
         if hs == "working" or r["claude"] == "busy": r["work"] = "thinking"; continue
         if held:
             q, h = held[0]; r.update(work="running", detail=f"Using {q['title']} ({h['label']}, {mins(h['secs'])})", since=now - h["secs"]); continue
+        if waits:   # in line: shown in the line (the office), even with other jobs of theirs running meanwhile
+            q, w = min(waits, key=lambda x: x[1]["pos"])
+            also = f"; {len(jobs)} other job{'s' if len(jobs) > 1 else ''} running" if work else ""
+            r.update(work="queued", detail=f"In line for {q['title']}: #{w['pos']} of {len(q['waiting'])}, {mins(w['secs'])}{also}", since=now - w["secs"]); continue
         if work:
             busy_ = sorted(jobs, key=lambda k: (-sum(procs[j][2] for j in [k] + L.descendants(k, procs) if j in procs), -procs[k][1]))
             if all(re.match(r"(/bin/)?sleep\b", procs[k][3]) for k in leaves): d = "Waiting on a timer"
@@ -142,9 +146,6 @@ def activity(names=None, floor=None, subagent_within=SUBAGENT_WITHIN):
             r.update(work="running", detail=f"{d} ({mins(longest)})" + (f" and {len(jobs) - 1} more" if len(jobs) > 1 else ""), since=now - longest); continue
         if helpers:
             r.update(work="helpers", detail=f"{len(helpers)} helper{'s' if len(helpers) > 1 else ''} working", since=min(w for _, w in helpers)); continue
-        if waits:
-            q, w = min(waits, key=lambda x: x[1]["pos"])
-            r.update(work="queued", detail=f"In line for {q['title']}: #{w['pos']} of {len(q['waiting'])}, {mins(w['secs'])}", since=now - w["secs"]); continue
         r["work"] = "idle"
         r["since"] = max(r["since"] or 0, r.get("convoAt") or 0, max((w for _, w in helpers), default=0))
     return out
