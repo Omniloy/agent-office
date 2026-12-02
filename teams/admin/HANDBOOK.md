@@ -79,33 +79,32 @@ label in the building view does the same (`POST /api/floors/power`). `office-flo
 floor's lead: tell the lead, or use `ask-remove`; do not delete people yourself unless __OWNER__ says so explicitly.
 Start a new person with the team's launcher: `omniloy-<team> start <herdrName>`.
 
-**Create a floor.** Every floor works with **mstack**, and a new floor **starts from the Miscelaneous floor's
-pattern** (`teams/misc/` in Omniloy/agent-office: the most correct one, even where Miscelaneous itself is not
-installed). There is no wizard yet; do these steps and test each:
-1. Pick a free port (next is 4319) and a team folder `~/.omniloy-<name>`; write `team.json` from
-   `teams/misc/team.json` (its `localBoard` with `evidenceGate: true` and a prefix of its own, unless the floor's
-   cards live in Jira, then `jira` plus `verification.evidenceGate: true` as on Dev; the `verification` block, with
-   `kitOwner` set to the floor's Verification person, if it writes code), `PROTOCOL.md` from `teams/misc/PROTOCOL.md`
-   (keep "How we work: mstack" and say who plays the lead, Development, Verification and Infrastructure, and which
-   parts apply: a floor that writes no code keeps the principles and the evidence rule, as Business does), `memory/`.
-2. Give it mstack: the 44 `mx-` skills and the two helpers as project skills of the folder. Best: add the floor to
-   the repo (`teams/<name>/` and an entry in `OPTIONAL` in `setup/install.py`) and run the installer, which fills in the
-   floor's own folder in every path. By hand: `cp -R ~/.omniloy-team/.claude ~/.omniloy-<name>/`, then replace
-   `.omniloy-team` with `.omniloy-<name>`, `team-run-` with `<name>-run-` and `"team": "team"` with `"team": "<name>"`
-   in the copied files (`grep -rl` + `sed -i ''`). `python3 setup/install.py --check` counts the skills per floor.
-   Floors that write code also get `evidence/`, `verify/registry.json`, `work/lanes/`, `garden/ledger.tsv`,
-   `handovers/`, `reports/`.
-3. Write each person's instructions in `~/.claude/agents/<slug>.md` (`team-person add` does this), from the
-   Miscelaneous role files: "How you work" (mx-mode), "Your skills: which, when, how", levers, sweep, rules.
-4. Add a launcher wrapper `~/.local/bin/omniloy-<name>` (copy `omniloy-biz`). A second dev floor runs the same
-   `team-office` app with `TEAM_DIR=<team folder> PORT=<port>`.
-5. Register the floor: one entry in the floor registry, `office-floors add '{"name": "<Name>", "port": <port>,
-   "dir": ".omniloy-<name>", "app": "team-office", "kind": "engineering", "color": "#7c3aed"}'` (it writes
-   `~/.omniloy-team/floors.json` from the floors already running when there is none, and refuses a port, id or folder
-   already listed). Every app, tool and panel reads that list; nothing else is edited.
-6. Start the server (`office-restart <port>` starts it when it is not running), open the phone door
-   (`Tailscale serve --bg --https=<port> http://127.0.0.1:<port>`), restart the other floors so they know the new one.
-7. Start the people (`omniloy-<name> start`), and tell __OWNER__ the address.
+**Create a floor.** Use `office-new-floor` (`office-new-floor --help`). It builds a floor from a spec, every piece from
+the Miscelaneous floor's pattern (`teams/misc/` in the repo, the reference for mstack), and it never overwrites.
+1. **Ask __OWNER__, in this order** (one question at a time on the phone): the floor's name and what it is for (purpose);
+   its vibe (how it should look and feel: kept for the 3D props later); the kind (engineering, business, research,
+   custom); the people (name, role, runtime: Claude Code or Codex); **mstack**: on by default, but ask, saying in
+   one line that mstack is our version of pstack by Lauren Tan, verification-first skills and an evidence gate,
+   credited with her sources in `docs/mstack.md`; **the cards**: his Jira (site and project; the site must be the one
+   this computer's Jira uses) or a local board (a prefix of 2 to 6 capitals); a colour; a port only if he wants one.
+   `office-new-floor --suggest "<purpose>"` gives a starting spec (kind, roles, placeholder names) to propose.
+2. **Show him the preview and wait for his yes**: `office-new-floor spec.json` (or `--json`) prints what it would
+   create and change and the steps left, and REFUSED lines when something clashes (an existing folder, person, slug,
+   port, board prefix or launcher, a person of the repo's floors, a runtime that is not installed). Nothing is built
+   from a preview, and nothing is built without his confirmation.
+3. **Build**: `office-new-floor spec.json --apply`. It writes `~/.omniloy-<id>/` (team.json with the board settings,
+   and a `verification` block with `kitOwner` when the floor writes code; PROTOCOL.md adapted to the purpose and the
+   people; memory; work folders), `~/.claude/agents/<slug>.md` for each person (from the Miscelaneous role file of the
+   same mstack role, or a short one for other roles), mstack's skills as the floor's project skills (the installer's
+   own logic) unless he said no, the floor's entry in the floor registry, and the launcher `omniloy-<id>`.
+4. **What it leaves to you, as commands it prints**: start the floor's server (`office-restart <port>`), restart the
+   other floors one at a time so they list it, open the phone door (`tailscale serve --bg --https=<port>
+   http://127.0.0.1:<port>`, when `remote.json` exists), start the people (`omniloy-<id> start`: paid sessions, his go).
+   `--apply --start` runs those too; use it only when he said so. Then tell him the address.
+A floor that should come back on every computer installed from the repo also goes into the repo (`teams/<id>/` and
+an entry in `OPTIONAL` in `setup/install.py`), as Miscelaneous did. To list an existing floor by hand: one entry,
+`office-floors add '{"name": "<Name>", "port": <port>, "dir": ".omniloy-<id>", "app": "team-office", "kind":
+"engineering", "color": "#7c3aed"}'`; every app, tool and panel reads that list.
 
 The optional Miscelaneous floor (4322) is one of the built-in floors (a floor folder that does not exist is left out
 of the menus and of `office-restart`). Its cards live on a local board (`team-board`, prefix `MSC`, with `localBoard.evidenceGate` on:

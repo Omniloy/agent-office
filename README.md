@@ -29,6 +29,9 @@ answers to the questions they ask you.
   parts that fit its work. Credit below.
 - **Zeus**, your own assistant above the building: he does anything you ask from the chat, like Claude Code at your
   own terminal, and he is the one who changes the office system itself: new floors, new people, how things look and work.
+- **New floors in one step**: tell Zeus what the floor is for; he proposes the people, asks whether it runs mstack and
+  whether its cards live in your Jira or on a local board, shows you a preview, and builds it with `office-new-floor`
+  only after you confirm. Every floor is one entry in the floor registry (`~/.omniloy-team/floors.json`).
 - **Chat with every agent**, with markdown, tables, links to PRs and tickets, image attachments and dictation.
 - **Requests**: agents ask you questions with options; you answer from the office, the phone or the Herdr panel.
 - **A board** fed by Jira (optional) and local cards, pull requests waiting for you, and a traceability matrix.
@@ -89,7 +92,7 @@ Everything travels inside ssh tunnels between 127.0.0.1 ports; no new port is op
 |---|---|---|
 | `offices/team-office`, `offices/biz-office` | `~/.omniloy-office/` | The office web apps (Node, no build step) |
 | `services/artifacts` | `~/.omniloy-office/artifacts` | Local pages server (port 4340) |
-| `bin/` | `~/.local/bin/` | `team-ask`, `team-card`, `team-person`, `team-peer`, `omniloy-team`, `office-restart`, `office-up` (recover after a reboot), `office-floor` (turn a floor off and on), `office-floors` (the floor registry, `~/.omniloy-team/floors.json`: the one list of floors every app and tool reads), `team-memory` and friends |
+| `bin/` | `~/.local/bin/` | `team-ask`, `team-card`, `team-person`, `team-peer`, `omniloy-team`, `office-restart`, `office-up` (recover after a reboot), `office-floor` (turn a floor off and on), `office-new-floor` (build a new floor from a spec, with a preview first), `office-floors` (the floor registry, `~/.omniloy-team/floors.json`: the one list of floors every app and tool reads), `team-memory` and friends |
 | `teams/dev`, `teams/biz`, `teams/admin` | `~/.omniloy-team`, `~/.omniloy-biz`, `~/.omniloy-admin` | Team definition, protocol, memory |
 | `mstack/` | each floor's `.claude/skills/` and `.claude/agents/` | mstack: the 44 `mx-` skills and two helpers, project skills of every team folder |
 | `teams/misc` (optional) | `~/.omniloy-misc` | The Miscelaneous floor, the reference pattern: team, protocol, routines |

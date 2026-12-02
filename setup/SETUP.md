@@ -246,7 +246,8 @@ them running yourself: the floors (`PORT=4317 node server.mjs` in the app folder
 that computer is the one whose Herdr lists the other machine, `node peer-link.mjs` too, for example as a systemd
 user unit with `ExecStart=<node> %h/.omniloy-office/team-office/peer-link.mjs`, `Restart=always` and
 `~/.local/bin` on its `PATH`. The floors are the ones in the floor registry, `~/.omniloy-team/floors.json`
-(`office-floors ls`; the installer writes it, `office-floors --help` documents it).
+(`office-floors ls`; the installer writes it, `office-floors --help` documents it). More floors are built with
+`office-new-floor` (`office-new-floor --help`): a spec in, a preview first, then `--apply`.
 
 ## mstack on every floor
 
