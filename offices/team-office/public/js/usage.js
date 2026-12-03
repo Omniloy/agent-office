@@ -47,7 +47,7 @@ html.phone #usage .pp { width: 100vw; height: 100dvh; max-height: none; border-r
   const usd = (x) => (x == null ? '—' : `$${x >= 100 ? Math.round(x).toLocaleString() : x.toFixed(2)}`);
   const h = (x) => (x == null ? '—' : x < 1 ? `${Math.round(x * 60)} min` : `${x.toFixed(1)} h`);
   const span = (ms) => { const m = Math.round(ms / 60000); return m < 60 ? `${m} min` : m < 2880 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${Math.round(m / 1440)} d`; };
-  const at = (t) => new Date(t).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  const at = (t) => new Date(t).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }); // the panel is in English
   let timer = 0;
   async function load() {
     let d; try { d = await api('/api/usage'); } catch (e) { body.innerHTML = `<p class="note">Could not read: ${esc(e.message)}</p>`; return; }
@@ -60,7 +60,7 @@ html.phone #usage .pp { width: 100vw; height: 100dvh; max-height: none; border-r
       for (const a of L.accounts || []) {
         parts.push(`<div class="acc"><div class="nm">${esc(a.name)}<small>${esc(a.plan || '')}${a.state !== 'ok' ? ` · ${esc(a.state)}` : ''}${a.stale ? ' · from its last session' : ''}</small></div>`);
         for (const r of a.rows || []) {
-          const p = Math.max(0, Math.min(100, r.pct ?? 0)), cls = p >= 90 ? 'r' : p >= 70 ? 'w' : '', pc = r.pace;
+          const p = Math.max(0, Math.min(100, r.pct ?? 0)), pc = r.pace, cls = p >= 90 || (pc && pc.state === 'at cap') ? 'r' : p >= 70 || (pc && pc.state === 'runs out') ? 'w' : ''; // the bar warns when the pace does
           const pt = !pc ? (r.reset ? `resets in ${span(r.reset - Date.now())}` : '')
             : pc.state === 'on pace' ? `on pace · about ${pc.atReset}% at reset · resets in ${span(r.reset - Date.now())}`
               : pc.state === 'runs out' ? `runs out ${at(pc.runsOutAt)} at this pace · resets in ${span(pc.resetsIn)}`
