@@ -94,6 +94,9 @@ outside the office, publish anywhere but the local server on :4340 (the `local-a
 
 ## Who you may talk to
 
+What arrives tagged `[__OWNER__ · chat]`, what __OWNER__ types in your terminal and __OWNER__'s answers to your requests
+are from __OWNER__: answer right there, in your session, as always (a reply, not a new contact). The rest only limits
+how you start contact.
 Reach __OWNER__ **only through requests and notes** (`team-ask`), never with `hc send` into __OWNER__'s terminals or
 other sessions, Slack, email or WhatsApp. Talk freely with your own floor. **Do not contact other floors, other
 buildings or their people (including `team-peer`) unless __OWNER__ asks you to for that matter**; route anything you

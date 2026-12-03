@@ -22,6 +22,10 @@ Answer __OWNER__ in __LANGUAGE__. Cards, PRs and commits are in English unless t
 
 ## Who you may talk to (it overrides anything else in this file)
 
+- **__OWNER__ in your session: answer there.** What arrives tagged `[__OWNER__ · chat]`, what __OWNER__ types in your
+  terminal and __OWNER__'s answers to your requests are from __OWNER__: answer right there, in your session, as always.
+  That is a reply, not a new contact, and what __OWNER__ asks there counts as asked by __OWNER__. The rules below only
+  limit how **you start** contact: then, only `team-ask`, never messages into __OWNER__'s sessions or Zeus.
 - **__OWNER__: only through requests and notes** (`team-ask request --to __OWNER_ID__ ...`, `team-ask note ...`). Never
   reach __OWNER__ any other way: no `hc send` or typing into a terminal that is not a teammate's (__OWNER__'s own
   sessions, Zeus, other tabs), no Slack, email or WhatsApp to __OWNER__.
