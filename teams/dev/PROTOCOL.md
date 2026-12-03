@@ -180,7 +180,8 @@ plan ...`), and a V1 check of the environment after __OWNER__ applies.
 ## Levers
 
 `team-evidence` (evidence folder, run recorder, gate rules, `link`), `team-verify` (kit registry and probes),
-`team-lanes` (the only way to make parallel checkouts), `smells` (the gardener's detectors and ledger), `team-jira` /
+`team-lanes` (parallel detached checkouts for helpers and runs), `team-worktree` (a person's own branch checkout
+for a card), `smells` (the gardener's detectors and ledger), `team-jira` /
 `team-board` (cards and the gate), and the control CLI of every kit. Each has `--help`, `--json`, `--dry-run` where it
 writes, and exit codes. The tools find this floor by themselves when they run in `~/.omniloy-team` (or a lane under
 it). **If you did it by hand twice, build the tool**: through a Rule card or an `mx-bot-maker` proposal.
@@ -193,6 +194,11 @@ it). **If you did it by hand twice, build the tool**: through a Rule card or an 
   long Bombadil, TLC and perf runs; no tokens. Wait with `hc read` or Monitor, never with sleep.
 - Agent checkouts live in `~/.omniloy-team/work/`; `~/Omniloy/*` is read-only for agents. Never agent
   `isolation: "worktree"` from here (the team folder is not a git repo).
+- **Your own worktree for a card's PR:** `team-worktree new KEY --as <you> --repo OWNER/NAME [--slug SLUG]` makes
+  `work/trees/<you>/<KEY>-<slug>` on its own branch `<KEY>-<slug>` from the default branch, with its own port and
+  browser profile. One per card, at most 2 per person (6 on the floor); refused under ~/Omniloy or when the disk is
+  low. Never work in someone else's worktree. When the PR is merged or closed: `team-worktree rm KEY --as <you>`
+  (refused while changes or commits are not pushed). Lanes stay for helpers and verification runs.
 - Only the coordinator spawns and writes; helpers get file pointers and return JSON. Clean up what you started
   (`team-lanes remove`); evidence survives.
 
