@@ -12,9 +12,12 @@ yes) after the PR is merged. Everything else (tools in `bin/`, the office apps, 
 | Dev: no "Who you may talk to" rule (LAB-22, owner's decision) | nothing to do on this computer: no installed PROTOCOL has it | `teams/dev/PROTOCOL.md` | none (the repo no longer brings it) |
 | Optional: worktree limits (LAB-23) | `~/.omniloy-team/team.json` → `"worktrees": {"maxPerPerson": 2, "cap": 6, "diskAlarmGiB": 20}` | defaults in `bin/team-worktree` | only to change the defaults |
 
+Not a file to copy, but needed once: the Usage panel's quota numbers come from Herdr's Limits tab (`herdr-app do tab.new
+--name Limits --mod agent-limits`). Until that tab has been open once (and while it is closed for long), the panel says so.
+
 Installed by the installer itself (no manual step): `team-skills` (and its SessionStart hook, `team-skills install`),
 `team-worktree`, `team-jira`/`team-board search --links`, the wall step and verified mark (`steps.mjs`), the chat tag,
-the Skills panel catalogue. New floors made with `office-new-floor` get the repo's text.
+the Skills panel catalogue, `team-usage` and the Usage panel. New floors made with `office-new-floor` get the repo's text.
 
 Note for the owner: this Mac had 13.1 GiB free on 2026-12-03, under the 20 GiB disk alarm that `team-lanes` and
 `team-worktree` both check; they refuse to create checkouts until there is more space (or the alarm is lowered).
