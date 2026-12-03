@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { createHub, OFFICES, withFloors } from './hub.mjs';
 import { menuInstance, parseMenu, terminalId, maskSecrets } from './menu.mjs';
 import { catalogueCache, readFocus, validateFocus, saveFocus } from './skills.mjs';
+import { stepOf, verifyOf } from './steps.mjs';
 
 const HOME = os.homedir();
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -308,15 +309,16 @@ async function refreshJira(team) {
   if (!held.length) { jira = { updatedMs: Date.now(), error: null, byLabel: Object.fromEntries(labels.map((l) => [l, []])) }; return; }
   const jql = (ks) => `key in (${ks.slice(0, 90).join(', ')}) ORDER BY updated DESC`;
   const inJira = held.map(([k]) => k).filter((k) => !localKey(team, k)), inLocal = held.map(([k]) => k).filter((k) => localKey(team, k));
-  const r = inJira.length ? await run(TEAM_JIRA, ['search', jql(inJira), '100'], { timeout: 25000 }) : { ok: true, stdout: '' };
-  const rl = inLocal.length ? await run(TEAM_BOARD, ['search', jql(inLocal), '100'], { timeout: 8000, env: { ...process.env, TEAM_DIR } }) : { ok: true, stdout: '' };
+  const r = inJira.length ? await run(TEAM_JIRA, ['search', jql(inJira), '100', '--links'], { timeout: 25000 }) : { ok: true, stdout: '' };
+  const rl = inLocal.length ? await run(TEAM_BOARD, ['search', jql(inLocal), '100', '--links'], { timeout: 8000, env: { ...process.env, TEAM_DIR } }) : { ok: true, stdout: '' };
   if (!rl.ok) { jira = { ...jira, error: clip(oneLine(rl.stderr) || 'local board search failed', 200), updatedMs: Date.now() }; return; }
   if (!r.ok) { jira = { ...jira, error: clip(oneLine(r.stderr) || 'Jira search failed', 200), updatedMs: Date.now() }; return; }
   const byLabel = Object.fromEntries(labels.map((l) => [l, []]));
   for (const line of `${r.stdout}\n${rl.stdout}`.split('\n')) {
-    const [key, status, type, labs, ...rest] = line.split('\t');
+    const [key, status, type, labs, summary, linksJson] = line.split('\t');
     if (!key || !/^[A-Z][A-Z0-9]+-\d+$/.test(key)) continue;
-    const t = { key, status, type, summary: rest.join(' '), url: cardUrl(team, key) };
+    let links = []; try { links = JSON.parse(linksJson || '[]'); } catch { /* an older tool without --links: no ✓ */ }
+    const t = { key, status, type, summary: summary || '', url: cardUrl(team, key), step: stepOf(status), verify: verifyOf(links, (k) => cardUrl(team, k)) };
     const c = cards[key]; if (c && c.waiting) t.status = `${t.status} · waiting`;
     if (c && byLabel[c.owner]) byLabel[c.owner].push(t);
   }
@@ -611,6 +613,7 @@ async function cardList(team) {
   const caught = new Set(Object.entries(watch.agents || {}).flatMap(([, a]) => (a.stall && a.stall.cards) || []));
   const open = Object.entries(cards).filter(([, c]) => mine.has(c.owner)).map(([key, c]) => ({
     key, title: (known.get(key) || {}).summary || c.title || '', status: ((known.get(key) || {}).status || '').replace(/ · waiting$/, ''),
+    step: (known.get(key) || {}).step || null, verify: (known.get(key) || {}).verify || null,
     owner: c.owner, since: c.since, waiting: c.waiting ? c.waiting.on : '', waitingSince: c.waiting ? c.waiting.since : '', approval: !!(c.waiting && c.waiting.kind === 'approval'), caught: caught.has(key),
   })).sort((a, b) => String(b.since).localeCompare(String(a.since)));
   return { open, doneToday: done.today, doneWeek: done.week, doneAt: done.at };

@@ -211,6 +211,20 @@ concurrency are always ask), one comment per card, the ledger (`~/.omniloy-team/
 a rule.** Cards only: no GitHub comments, never merges, reverts or pushes. This floor has no routines: nothing runs on
 a schedule unless __OWNER__ adds it.
 
+## Report: PR descriptions and handovers
+
+Every pull request description, and every handover note of someone who stays on the team, uses these five headings,
+in this order. Short is fine; an empty heading is not (write "None" when it is true). Temps keep `team-temp`'s own
+handover template.
+
+```
+## Intent        what the card asked for, in one or two lines, with its key
+## What changed  the change itself: files or areas, behaviour before → after
+## Verified      what was run to show it works (tests, the Verification ticket and its evidence, commands, links)
+## Risk          what could break and where to look first; how to roll it back
+## Not done      what is left out on purpose, open questions, follow-up cards
+```
+
 ## Traceability matrix
 
 Lucía owns each project's Software Traceability Matrix (`team-trace`). Daniel,
