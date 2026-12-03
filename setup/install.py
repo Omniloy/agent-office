@@ -66,8 +66,7 @@ import teamlib   # the floors list, as the tools read it
 def sha(b): return hashlib.sha256(b).hexdigest()
 # The protocol sections that follow the repo (applied only with the owner's yes, see carry_sections)
 SECTIONS = [("## Names outside the office", "the rule that nothing outside the office names the team"),
-            ("## Commands for ", "the section on commands for the owner's terminal"),
-            ("## Who you may talk to", "the rule on who the agents may talk to (chat replies stay in the session)")]
+            ("## Commands for ", "the section on commands for the owner's terminal")]
 # A new memory file: the two sections the protocol and team-memory ask for, never a dated log
 MEMORY = ("# {name}: memory\n\n## Open now\n(one line per thing in progress: its state and who you are waiting on; remove it when it closes)\n\n"
           "## How things work here\n(reusable lessons only, at most about 25 short bullets; edit lines in place instead of appending)\n")
