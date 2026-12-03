@@ -794,8 +794,7 @@ def protocol(pl, repo):
     n = len(people); A = lambda s: adapt(s, pl)
     out = [f"# {f['name']} team protocol\n",
            f"{['One persistent agent runs', 'Two persistent agents run', 'Three persistent agents run', 'Four persistent agents run'][n - 1] if n <= 4 else f'{n} persistent agents run'} "
-           f"as sessions in Herdr. Each one plays a person with a role. **What this floor is for:** {f['purpose'] or 'set by __OWNER__'}. "
-           "Cross-floor matters go to __OWNER__ as a request.\n",
+           f"as sessions in Herdr. Each one plays a person with a role. **What this floor is for:** {f['purpose'] or 'set by __OWNER__'}.\n",
            *([f"**How this floor works:** {f['focus']}\n"] if f.get("focus") else []),
            "| Persona | Role | Herdr name |\n|---|---|---|\n" + "\n".join(f"| {p['name']} | {p['role']}{' (lead)' if p is lead else ''} | `{p['herdrName']}` |" for p in people)]
     out.append("\nAll of you act through __OWNER__'s accounts, and **on the board you are __OWNER__**. Nothing on a card may show that an\n"
