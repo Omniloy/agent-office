@@ -69,8 +69,9 @@ def note(team_dir, cfg=None):
         lines.append(f"- `{sid}`" + (f": {why}" if why else ""))
     if not lines: return ""
     more = f" ({len(focus) - MAX} more in PROTOCOL.md)" if len(focus) > MAX else ""
-    text = ("Featured skills on this floor, chosen by __OWNER__" + more + ". When a task fits one of them, load it with the "
-            "Skill tool before you start, instead of working without it:\n" + "\n".join(lines))
+    text = ("Featured skills on this floor, chosen by __OWNER__" + more + ". When a task fits one of them, load it before you "
+            "start (the Skill tool; mstack skills, which the Skill tool refuses, by reading their SKILL.md), instead of "
+            "working without it:\n" + "\n".join(lines))
     return text[:MAX_CHARS]
 
 def floor_of(hook):

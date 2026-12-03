@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""team-context: a floor's context settings (LAB-26). Everything is off until the floor's team.json says otherwise.
+
+In <team dir>/team.json:
+  "context": {
+    "claudeaiConnectors": false,       claude.ai connectors (Gmail, Drive, Slack...) off for this floor's people: set at
+                                       launch by omniloy-team / office-up (ENABLE_CLAUDEAI_MCP_SERVERS=false)
+    "hideSkills": ["email-triaje"],    skills this floor never uses, hidden from its people's skill listing
+    "bashOutputMaxChars": 8000         how much of a Bash output stays inline (Claude Code default 30000; 4000-128000)
+  }
+  and per person, in personas[]: "context": {"autoCompactWindow": 200000, "compactState": true}  (see team-state)
+
+  team-context apply [TEAM_DIR]    write hideSkills and bashOutputMaxChars into <team dir>/.claude/settings.json (the
+                                   floor's project settings; skillOverrides "off"); what it wrote before and is no longer
+                                   asked for is taken out again. A backup of the file is kept. Sessions started from
+                                   now on see it.
+  team-context show [TEAM_DIR]     what is asked, what is written, and the skill listing it leaves (names, characters)
+  team-context listing [TEAM_DIR]  the skill listing a person of this floor gets: how many skills and characters, per
+                                   source (user, floor, plugins), before and after hideSkills
+
+The listing count is an estimate of the text Claude Code puts in the listing (name + description per skill); the real
+cost is measured with a first call (LAB-26 card). TEAM_DIR default: $TEAM_DIR, else ~/.omniloy-team."""
+import sys, os, json, glob, re, shutil, datetime
+HOME = os.path.expanduser("~")
+CFG = os.environ.get("CLAUDE_CONFIG_DIR") or f"{HOME}/.claude"
+
+def front(file):
+    try: t = open(file, encoding="utf-8", errors="replace").read(32768)
+    except Exception: return {}
+    m = re.match(r"﻿?---[ \t]*\n(.*?)\n(?:---|\.\.\.)[ \t]*(\n|$)", t, re.S)
+    out, lines = {}, (m.group(1).split("\n") if m else [])
+    for i, l in enumerate(lines):
+        k = re.match(r"([A-Za-z_][\w-]*):[ \t]*(.*)$", l)
+        if not k: continue
+        v = k.group(2).strip()
+        if re.fullmatch(r"[|>][-+0-9]*", v) or v == "":
+            more = []
+            for x in lines[i + 1:]:
+                if x.strip() and not x[:1].isspace(): break
+                more.append(x.strip())
+            v = " ".join(x for x in more if x)
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'": v = v[1:-1]
+        out[k.group(1)] = v
+    return out
+
+def skills(td):
+    """every skill a person of this floor can list: {id: (source, chars of name + description)}"""
+    out = {}
+    def add(d, src, prefix=""):
+        for f in sorted(glob.glob(f"{d}/*/SKILL.md")):
+            sid = prefix + os.path.basename(os.path.dirname(f))
+            if sid in out: continue
+            fm = front(f); out[sid] = (src, len(str(fm.get("name", sid))) + len(" ".join(str(fm.get("description", "")).split())))
+    add(f"{td}/.claude/skills", "floor"); add(f"{CFG}/skills", "user")
+    try:
+        inst = json.load(open(f"{CFG}/plugins/installed_plugins.json")).get("plugins") or {}
+        en = (json.load(open(f"{CFG}/settings.json")).get("enabledPlugins") or None) if os.path.exists(f"{CFG}/settings.json") else None
+        for key, lst in inst.items():
+            if en is not None and en.get(key) is not True: continue
+            if lst and lst[0].get("installPath"): add(f"{lst[0]['installPath']}/skills", "plugin", key.split("@")[0] + ":")
+    except Exception: pass
+    return out
+
+def team(td):
+    try: return json.load(open(f"{td}/team.json"))
+    except Exception: sys.exit(f"no team.json in {td}")
+
+def listing(td, hidden):
+    s = skills(td); rows = {}
+    for sid, (src, n) in s.items():
+        r = rows.setdefault(src, [0, 0, 0, 0]); r[0] += 1; r[1] += n
+        if sid not in hidden: r[2] += 1; r[3] += n
+    unknown = sorted(h for h in hidden if h not in s)
+    return rows, unknown
+
+def apply(td):
+    c = team(td).get("context") or {}
+    hide = sorted(set(c.get("hideSkills") or [])); cap = c.get("bashOutputMaxChars")
+    sp = f"{td}/.claude/settings.json"; mark = f"{td}/.claude/team-context.json"
+    try: s = json.load(open(sp))
+    except FileNotFoundError: s = {}
+    try: before = json.load(open(mark))
+    except Exception: before = {"hidden": [], "bashOutputMaxChars": None}
+    ov = s.get("skillOverrides") or {}
+    for sid in before.get("hidden") or []:                    # what this tool hid before and is no longer asked for
+        if sid not in hide and ov.get(sid) == "off": ov.pop(sid)
+    for sid in hide: ov[sid] = "off"
+    if ov: s["skillOverrides"] = ov
+    else: s.pop("skillOverrides", None)
+    if cap: s["bashOutputMaxChars"] = max(4000, min(128000, int(cap)))
+    elif before.get("bashOutputMaxChars") and s.get("bashOutputMaxChars") == before["bashOutputMaxChars"]: s.pop("bashOutputMaxChars", None)
+    os.makedirs(os.path.dirname(sp), exist_ok=True)
+    if os.path.exists(sp): shutil.copy2(sp, sp + ".bak-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    tmp = sp + ".tmp"; json.dump(s, open(tmp, "w"), indent=2); os.replace(tmp, sp)
+    json.dump({"hidden": hide, "bashOutputMaxChars": s.get("bashOutputMaxChars") if cap else None}, open(mark, "w"), indent=1)
+    rows, unknown = listing(td, set(hide))
+    print(f"{sp}: {len(hide)} skill(s) hidden, bashOutputMaxChars {s.get('bashOutputMaxChars', 'default (30000)')}")
+    if unknown: print("  not found on this computer (kept, harmless): " + ", ".join(unknown))
+
+def show(td, full=True):
+    c = team(td).get("context") or {}
+    hide = set(c.get("hideSkills") or [])
+    if full:
+        print(f"asked (team.json context): {json.dumps(c, ensure_ascii=False) if c else 'nothing (everything as Claude Code does by default)'}")
+        try: s = json.load(open(f"{td}/.claude/settings.json"))
+        except Exception: s = {}
+        print(f"written ({td}/.claude/settings.json): skillOverrides off {sum(1 for v in (s.get('skillOverrides') or {}).values() if v == 'off')}, bashOutputMaxChars {s.get('bashOutputMaxChars', 'default')}")
+    rows, unknown = listing(td, hide)
+    T = [sum(r[i] for r in rows.values()) for i in range(4)]
+    for src, r in sorted(rows.items()): print(f"  {src:7} {r[0]:4} skills {r[1]:7} chars  ->  {r[2]:4} skills {r[3]:7} chars")
+    print(f"  {'total':7} {T[0]:4} skills {T[1]:7} chars  ->  {T[2]:4} skills {T[3]:7} chars  (~{T[1]/3.5:.0f} -> ~{T[3]/3.5:.0f} tokens at 3.5 chars/token)")
+    if unknown: print("  hidden but not found: " + ", ".join(unknown))
+
+a = sys.argv[1:]
+if not a or a[0] in ("-h", "--help"): print(__doc__); sys.exit(0 if a else 1)
+td = os.path.realpath(a[1] if len(a) > 1 else os.environ.get("TEAM_DIR") or f"{HOME}/.omniloy-team")
+if a[0] == "apply": apply(td)
+elif a[0] == "show": show(td)
+elif a[0] == "listing": show(td, full=False)
+else: print(__doc__); sys.exit(1)
