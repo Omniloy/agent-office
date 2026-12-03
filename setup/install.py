@@ -518,6 +518,13 @@ class Run:
         r = subprocess.run(["/usr/bin/python3", f"{BIN}/team-names", "install"], capture_output=True, text=True)
         if r.returncode: self.warn.append(f"the check on team names could not be turned on: {r.stderr.strip()[:200]}; run `team-names install` yourself")
         else: self.say("the check on team names is on: " + "; ".join(r.stdout.strip().splitlines()))
+    def featured(self):
+        """Each persona starts (and resumes, and comes back from a compaction) with the floor's featured skills."""
+        if "claude" not in (self.cfg.get("runtimes") or ["claude"]): return
+        if self.dry: self.say("team-skills install: sessions would start with the floor's featured skills"); return
+        r = subprocess.run(["/usr/bin/python3", f"{BIN}/team-skills", "install"], capture_output=True, text=True)
+        if r.returncode: self.warn.append(f"the featured-skills note could not be turned on: {r.stderr.strip()[:200]}; run `team-skills install` yourself")
+        else: self.say("the featured-skills note is on: " + "; ".join(r.stdout.strip().splitlines()))
     def record(self):
         if self.dry: return
         os.makedirs(APPS, exist_ok=True)
@@ -543,7 +550,7 @@ def check():
     line(bool(cl or cx), "an agent CLI", ", ".join(x for x in (cl and "claude", cx and "codex") if x) or "install Claude Code or Codex")
     for name in ("team-office", "biz-office", "artifacts"): line(os.path.exists(f"{APPS}/{name}/server.mjs") and os.path.isdir(f"{APPS}/{name}/node_modules"), f"app {name}")
     line(os.path.exists(f"{APPS}/team-office/floor-off.mjs"), "stand-in for floors turned off (office-floor)")
-    for t in ("team-ask", "team-card", "team-person", "team-peer", "team-deliver", "team-watch", "omniloy-team", "office-restart", "office-up", "office-floor", "team-artifact", "team-memory", "team-names",
+    for t in ("team-ask", "team-card", "team-person", "team-peer", "team-deliver", "team-watch", "omniloy-team", "office-restart", "office-up", "office-floor", "team-artifact", "team-memory", "team-names", "team-skills",
               "team-board", "team-evidence", "team-verify", "team-lanes", "smells", "office-floors", "office-new-floor"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
     line(os.path.exists(f"{BIN}/teamlib.py"), "tool library teamlib.py (the team-* tools import it)")
     try: mark = open(f"{BIN}/.agent-office-repo").read().strip()
@@ -575,6 +582,9 @@ def check():
     try: on = subprocess.run(["/usr/bin/python3", f"{BIN}/team-names", "status"], capture_output=True, text=True).stdout
     except Exception: on = ""
     line(bool(on.strip()) and "OFF" not in on, "check on team names (nothing outside the office names the team)", "" if on.strip() and "OFF" not in on else "team-names install")
+    try: on = subprocess.run(["/usr/bin/python3", f"{BIN}/team-skills", "status"], capture_output=True, text=True).stdout
+    except Exception: on = ""
+    opt(bool(on.strip()) and "OFF" not in on, "featured skills at session start (the Skills panel's choice)", "" if on.strip() and "OFF" not in on else "team-skills install")
     def up(port, path="/health"):
         try: return urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=4).status == 200
         except Exception: return False
@@ -791,7 +801,7 @@ def main():
     first = not os.path.exists(f"{APPS}/install.json")   # a first install ends with the offer of a new floor
     def steps(r):
         if a.only_services: r.services()   # the background services only ever change in their own step, with the owner's yes
-        else: r.apps(); r.tools(); r.teams(); r.floors_file(); r.people(); r.skills(); r.herdr(); r.names()
+        else: r.apps(); r.tools(); r.teams(); r.floors_file(); r.people(); r.skills(); r.herdr(); r.names(); r.featured()
     # 1. look: every destination is compared first, nothing is written
     if a.login_resume and not a.only_services: ap.error("--login-resume goes with --only-services")
     look = Run(cfg, True, force=a.force, sections=a.protocol_sections, keep=a.keep, quiet=True, resume=a.login_resume, skills_home=a.skills_home)

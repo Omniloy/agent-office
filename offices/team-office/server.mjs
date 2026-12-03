@@ -807,7 +807,8 @@ for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));
 
 // ---------------------------------------------------------------- http
 // Every skill the agents can load (name and description only), read again at most every 5 minutes or on 'refresh'.
-const skillCatalogue = catalogueCache({ skillsDir: path.join(HOME, '.claude', 'skills'), codexDirs: [path.join(HOME, '.codex', 'skills'), path.join(HOME, '.agents', 'skills')] });
+const skillCatalogue = catalogueCache({ skillsDir: path.join(HOME, '.claude', 'skills'), floorSkillsDir: path.join(TEAM_DIR, '.claude', 'skills'), codexDirs: [path.join(HOME, '.codex', 'skills'), path.join(HOME, '.agents', 'skills')],
+  pluginsFile: path.join(HOME, '.claude', 'plugins', 'installed_plugins.json'), settingsFile: path.join(HOME, '.claude', 'settings.json') });
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
 const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
 
