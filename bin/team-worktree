@@ -16,7 +16,8 @@ Limits (team.json "worktrees", all optional): maxPerPerson (2) worktrees per per
 free disk is under diskAlarmGiB (verification.diskAlarmGiB, 20). One worktree per person and card.
 Port = 43000 + crc32(path) mod 2000 (lanes use 41000-42999). Profile = work/trees/.profiles/<PERSON>-<KEY>.
 Exit codes: 0 ok, 1 usage or refused, 2 git or clone failed. The team is TEAM_DIR, else the team folder it runs in.
-Origin: the team folder lookup, the store with its lock, the disk check, the ~/Omniloy refusal and the port formula
+Origin: the team folder lookup, the store with its lock, the disk check, the ~/Omniloy refusal (here also for the
+clone's source and origin, so a push never lands in the owner's checkout) and the port formula
 are copied from bin/team-lanes; the branch-per-card `worktree add -b` from bin/team-temp (its kickoff, step 3)."""
 import sys, os, json, re, subprocess, argparse, zlib, fcntl, datetime
 
@@ -83,6 +84,13 @@ def c_new(a, d):
     g = free_gib(WD)
     if g < ALARM: die(f"refused: {g:.1f} GiB free, under the {ALARM:g} GiB alarm; ask the infrastructure person to prune (team-evidence prune) first")
     name = a.repo.split("/")[-1]; clone = os.path.join(TD, "work", name)
+    # the clone's origin must not be the owner's checkout either: a push would land there
+    def local(u): u = re.sub(r"^file://", "", u or ""); return os.path.expanduser(u) if u.startswith(("/", "~", ".")) else None
+    src = local(a.source)
+    if src and under(src, PROTECTED): die(f"refused: --source {a.source} is under {PROTECTED} (the owner's checkouts); clone from the remote (OWNER/NAME) instead")
+    if os.path.isdir(f"{clone}/.git"):
+        _, url, _ = git("remote", "get-url", "origin", cwd=clone)
+        if local(url) and under(local(url), PROTECTED): die(f"refused: {clone} has origin {url}, under {PROTECTED}; re-clone it from the remote")
     path = os.path.join(WD, who, f"{key}-{slug}"); branch = f"{key}-{slug}"
     if os.path.exists(path): die(f"refused: {path} already exists")
     prof = f"{WD}/.profiles/{who}-{key}"
