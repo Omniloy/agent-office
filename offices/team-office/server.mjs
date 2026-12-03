@@ -15,6 +15,7 @@ import { createHub, OFFICES, withFloors } from './hub.mjs';
 import { menuInstance, parseMenu, terminalId, maskSecrets } from './menu.mjs';
 import { catalogueCache, readFocus, validateFocus, saveFocus } from './skills.mjs';
 import { stepOf, verifyOf } from './steps.mjs';
+import { readLimits, usageRunner } from './usage.mjs';
 
 const HOME = os.homedir();
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -300,6 +301,7 @@ async function loadMemory(slug) {
 }
 
 let jira = { updatedMs: 0, error: null, byLabel: {} };
+const usageNow = usageRunner(bin('team-usage'), process.env); // bin/team-usage, in the background, at most every 10 min
 async function refreshJira(team) {
   // who holds each card is in ~/.omniloy-team/cards.json (team-card); Jira only gives status and title
   let cards = {}; try { cards = await readJson(path.join(HOME, '.omniloy-team', 'cards.json')); } catch {}
@@ -1164,6 +1166,13 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, at: prs.at, error: prs.error });
     }
     if (req.method === 'GET' && p === '/api/cards') return json(res, 200, await cardList(await loadTeam()));
+    if (req.method === 'GET' && p === '/api/usage') { // the Usage panel: numbers only (usage.mjs)
+      const u = usageNow(), team = await loadTeam(), mine = new Set(team.personas.map((x) => x.herdrName));
+      const open = Object.entries(jira.byLabel || {}).filter(([who]) => mine.has(who)).flatMap(([, l]) => l);
+      return json(res, 200, { usage: u.data, usageAt: u.at, computing: u.computing, error: u.error, limits: await readLimits(path.join(SHARED, 'limits.json')),
+        verified: { open: open.length, passed: open.filter((t) => t.verify && t.verify.state === 'passed').length, failed: open.filter((t) => t.verify && t.verify.state === 'failed').length },
+        floor: path.basename(TEAM_DIR).replace(/^\.omniloy-/, '') });
+    }
     if (req.method === 'GET' && (p === '/api/card' || p === '/api/card-tokens')) {
       const key = String(url.searchParams.get('key') || '');
       if (!/^[A-Z][A-Z0-9]+-\d+$/.test(key)) return json(res, 400, { error: 'bad card key' });

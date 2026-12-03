@@ -1,5 +1,6 @@
 // Agent limits: per account (Claude work, Claude personal, Codex) session/weekly
-// usage, time to reset, and spend. Accounts come from ~/.omniloy-team/team.json.
+// usage, time to reset, and spend. Accounts come from ~/.omniloy-team/team.json. After each fetch the percentages
+// and reset times (no token, no money) are saved to ~/.omniloy-team/limits.json for the office's Usage panel.
 // Open: herdr-app do tab.new --name Limits --mod agent-limits
 //   or: herdr-app do pane.split --direction right --mod agent-limits
 
@@ -151,6 +152,24 @@ async function loadCodex(acc) {
   return { state: "ok", plan: rl?.plan_type ?? "", rows, spend, asOf: Number(mtime) * 1000, stale: true };
 }
 
+// ---------- Snapshot for the office ----------
+// The office's Usage panel shows the same numbers without asking anyone again: after each fetch, the percentages and
+// reset times (never a token, never money) go to ~/.omniloy-team/limits.json. Written whole, then renamed.
+function snapshot(accounts, data, now = Date.now()) {
+  return {
+    asOf: now,
+    accounts: accounts.map((a) => {
+      const d = data[a.id] || {};
+      return { id: a.id, name: a.name, kind: a.kind, state: d.state || "unknown", plan: d.plan || "", asOf: d.asOf || null, stale: !!d.stale,
+        rows: (d.rows || []).filter((r) => !r.sub).map((r) => ({ label: r.label, pct: r.pct ?? null, reset: r.reset ?? null })) };
+    }),
+  };
+}
+async function saveSnapshot(accounts, data) {
+  const f = `${home()}/.omniloy-team/limits.json`;
+  await exec("sh", ["-c", 'umask 077; printf %s "$2" > "$1.tmp" && mv "$1.tmp" "$1"', "sh", f, JSON.stringify(snapshot(accounts, data))]);
+}
+
 // ---------- View ----------
 export default class Limits extends View {
   init(_props, cx) {
@@ -184,6 +203,7 @@ export default class Limits extends View {
       );
       this.loading = false;
       this.fetched = Date.now();
+      await saveSnapshot(this.accounts, this.data).catch(() => {});
       cx.notify();
     });
   }

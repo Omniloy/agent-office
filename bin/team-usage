@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""team-usage: what the office spends and how it waits, in numbers only, for the office's Usage panel.
+  team-usage [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]     default window: the last 7 days (today included)
+Reads, never writes: the floors' team.json, ~/.omniloy-team/cards-log.jsonl, requests.json + requests-archive-*.jsonl,
+and the Claude Code transcripts of the floors' people (~/.claude/projects). Message text is never printed: prompts are
+only classified by their template prefix, as in the lab baseline.
+  cost      API-price equivalent per floor and person, today and for the window (list prices below; the office runs on
+            a subscription: this is NOT a bill). A session in a floor folder with no persona shows as "(no --agent)".
+  requests  requests to __OWNER__: count, answered, open now, answer time p50/p90 (hours)
+  approvals card approval waits (cards-log: an approval event -> the next event on that card), per floor, p50/p90: a
+            different thing from requests, kept apart on purpose
+  returns   cards a checker (Verification/Review) passed back to a maker who had already handed them on
+  caps      usage caps hit: API error records with error "rate_limit" in the people's transcripts, per floor and person
+  hc        hc send commands the people ran, and how many went to someone of another floor
+Origin: the helpers, load_floors, flow, requests, the prompt classes, PRICES and api_cost are copied from the lab's
+office-improvements/baseline/baseline.py (LAB-6, commit 3d0d02e); requests() takes the owner id from the install instead of a
+fixed name; the transcript scan is baseline's, reduced to cost (with a today bucket), caps and hc targets."""
+import argparse, collections, datetime as dt, glob, json, os, re, statistics as st
+
+HOME = os.path.expanduser("~")
+BUILDING = os.path.join(HOME, ".omniloy-team")
+PROJECTS = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude"), "projects")
+FLOOR_DIR_PREFIX = re.sub(r"[^A-Za-z0-9]", "-", HOME) + "--omniloy-"   # how Claude Code names a project dir under ~/.omniloy-<floor>
+OWNER = "__OWNER_ID__"
+RETIRED = {"biz"}
+LABEL = "API-price equivalent, not a bill"
+
+
+# ---------- copied from baseline.py ----------
+def ts(s):
+    if s is None or s == "":
+        return None
+    if isinstance(s, (int, float)):
+        return s / 1000 if s > 1e11 else float(s)
+    s = str(s).replace("Z", "+00:00")
+    try:
+        d = dt.datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.astimezone()  # local time, as the office writes it
+    return d.timestamp()
+
+
+def q(xs, p):
+    xs = sorted(x for x in xs if x is not None)
+    if not xs:
+        return None
+    k = (len(xs) - 1) * p
+    lo, hi = int(k), min(int(k) + 1, len(xs) - 1)
+    return xs[lo] + (xs[hi] - xs[lo]) * (k - lo)
+
+
+def med(xs):
+    return q(xs, 0.5)
+
+
+def hrs(x):
+    return None if x is None else round(x / 3600, 2)
+
+
+def mins(x):
+    return None if x is None else round(x / 60, 1)
+
+
+def jl(path):
+    out = []
+    try:
+        with open(path, errors="replace") as f:
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except Exception:
+                    pass
+    except FileNotFoundError:
+        pass
+    return out
+
+def base_name(n):
+    return re.sub(r"\d+$", "", str(n or ""))
+
+
+# ---------- floors ----------
+def load_floors():
+    floors, who, prefix, roles = {}, {}, {}, {}
+    for path in sorted(glob.glob(os.path.join(HOME, ".omniloy-*", "team.json"))):
+        fid = re.search(r"\.omniloy-([a-z0-9]+)/", path).group(1)
+        try:
+            t = json.load(open(path))
+        except Exception:
+            continue
+        floors[fid] = {"name": t.get("name", fid), "retired": fid in RETIRED, "personas": []}
+        for p in t.get("personas", []):
+            floors[fid]["personas"].append(p.get("herdrName"))
+            roles[p.get("herdrName")] = p.get("role")
+            slug2herdr[p.get("slug")] = p.get("herdrName")
+            for k in (p.get("herdrName"), p.get("slug")):
+                if k:
+                    who[k] = fid
+        for pr in t.get("projects", []):
+            if pr.get("jiraProject"):
+                prefix[pr["jiraProject"]] = fid
+        if t.get("lead") and fid == "lab":
+            prefix.setdefault("LAB", "lab")
+    return floors, who, prefix, roles
+
+
+slug2herdr = {}
+
+
+def floor_of_person(name, who):
+    return who.get(name) or who.get(base_name(name))
+
+
+def floor_of_space(space, floors):
+    for fid, f in floors.items():
+        if f["name"] == space:
+            return fid
+    return None
+
+# ---------- 1. flow (cards) ----------
+STATE_OF = {"take": "active", "pass": "handover", "resume": "active", "wait": "waiting", "approval": "approval", "done": "done"}
+MAKER_ROLES = {"Development", "Prototyping", "Research", "Infrastructure"}
+CHECKER_ROLES = {"Verification", "Review"}
+
+
+def flow(cards_log, who, roles, prefix, assigned, since, until, now):
+    """assigned: {(herdr_base, key): [t,...]} times a 'KEY is yours now' prompt reached that persona."""
+    by_card = collections.defaultdict(list)
+    for e in cards_log:
+        t = ts(e.get("ts"))
+        if t is not None:
+            by_card[e["key"]].append(dict(e, t=t))
+    res = collections.defaultdict(lambda: collections.defaultdict(list))
+    timeline = collections.defaultdict(list)  # floor -> [(t0, t1, state)]
+    for key, evs in by_card.items():
+        evs.sort(key=lambda e: e["t"])
+        fl = prefix.get(re.sub(r"-\d+$", "", key)) or floor_of_person(evs[0].get("by"), who) or "?"
+        r = res[fl]
+        in_win = since <= evs[0]["t"] <= until
+        if in_win:
+            r["started"].append(key)
+        dones = [e["t"] for e in evs if e["ev"] == "done"]
+        if dones and since <= max(dones) <= until:
+            r["done"].append(key)
+            r["lead_time_h"].append((max(dones) - evs[0]["t"]) / 3600)
+        per_state = collections.Counter()
+        for a, b in zip(evs, evs[1:] + [None]):
+            stt = STATE_OF.get(a["ev"])
+            if stt == "done":
+                continue
+            t1 = b["t"] if b else now
+            per_state["in_progress" if stt in ("active", "handover") else stt] += t1 - a["t"]
+            timeline[fl].append((a["t"], t1, stt))
+            if stt == "approval" and since <= a["t"] <= until:
+                r["approval_wait_h"].append((t1 - a["t"]) / 3600)
+        if in_win:
+            for st_ in ("in_progress", "waiting", "approval"):
+                r[f"time_{st_}_h"].append(per_state[st_] / 3600)
+        # hand-over: pass -> 'KEY is yours now' reaches the receiver's transcript
+        for e in evs:
+            if e["ev"] != "pass" or not e.get("to") or not (since <= e["t"] <= until):
+                continue
+            to = base_name(e["to"])
+            r["passes"].append(key)
+            if base_name(e.get("by")) == to:
+                r["self_passes"].append(key); continue
+            nxt = next((x for x in evs if x["t"] > e["t"] and base_name(x.get("by")) == to), None)
+            if nxt:
+                r["holding_after_pass_h"].append((nxt["t"] - e["t"]) / 3600)
+            hits = [t for t in assigned.get((to, key), []) if t >= e["t"] - 5]
+            if hits:
+                r["handover_latency_min"].append((min(hits) - e["t"]) / 60)
+            else:
+                r["handover_not_seen"].append(key)
+                r["not_seen_to"].append(to)
+        # rework: a checker (Verification/Review) passes the card back to a maker who already handed it on
+        handed_on = set()
+        for e in evs:
+            if e["ev"] != "pass" or not e.get("to"):
+                continue
+            frm, to = base_name(e.get("by")), base_name(e["to"])
+            if roles.get(frm) in CHECKER_ROLES and roles.get(to) in MAKER_ROLES and to in handed_on and since <= e["t"] <= until:
+                r["rework_returns"].append(key)
+            if roles.get(frm) in MAKER_ROLES:
+                handed_on.add(frm)
+        if in_win:
+            r["waits"].append(sum(e["ev"] == "wait" for e in evs))
+    return res, timeline
+
+def requests(since, until, now):
+    items = {}
+    for path in sorted(glob.glob(os.path.join(BUILDING, "requests-archive-*.jsonl"))):
+        for r in jl(path):
+            items[r.get("id")] = r
+    try:
+        cur = json.load(open(os.path.join(BUILDING, "requests.json")))
+        for r in (cur.get("items") or []):
+            items[r.get("id")] = r
+    except Exception:
+        pass
+    R = [r for r in items.values() if ts(r.get("created")) and since <= ts(r.get("created")) <= until]
+    out = {"total": len(R), "kinds": dict(collections.Counter(r.get("kind") for r in R)),
+           "to": dict(collections.Counter(r.get("to") for r in R).most_common(8))}
+    noe = [r for r in R if r.get("to") == OWNER and r.get("kind") == "request"]
+    ans = [r for r in noe if r.get("answeredAt") and r.get("status") == "answered"]
+    lat = [(ts(r["answeredAt"]) - ts(r["created"])) for r in ans if ts(r["answeredAt"])]
+    open_ = [r for r in noe if r.get("status") == "open"]
+    norm = lambda s: re.sub(r"[\W_]+", " ", str(s or "").lower()).strip()
+    trivial = {"nada", "no", "ok", "vale", "ninguna", "nothing", "none", "", "skip"}
+    rep = 0
+    seen = collections.defaultdict(list)
+    for r in sorted(noe, key=lambda r: ts(r["created"])):
+        k = (r.get("from"), norm(r.get("title")))
+        if any(ts(r["created"]) - t < 48 * 3600 for t in seen[k]):
+            rep += 1
+        seen[k].append(ts(r["created"]))
+    out["owner"] = {
+        "requests": len(noe), "answered": len(ans), "open_now": len(open_),
+        "open_age_median_h": hrs(med([now - ts(r["created"]) for r in open_])),
+        "answer_median_h": hrs(med(lat)), "answer_p90_h": hrs(q(lat, 0.9)),
+        "answered_trivially": sum(norm(r.get("answer")) in trivial for r in ans),
+        "repeated_same_from_title_48h": rep,
+        "by_floor_from": dict(collections.Counter(r.get("from") for r in noe).most_common(10)),
+    }
+    lead = [r for r in R if r.get("to") not in (OWNER, None)]
+    out["to_leads"] = {"count": len(lead), "requests": sum(r.get("kind") == "request" for r in lead),
+                       "notes": sum(r.get("kind") == "note" for r in lead)}
+    return out
+
+PROMPT_KINDS = [
+    ("kickoff", re.compile(r"^Start your shift")),
+    ("restart", re.compile(r"^The Mac restarted")),
+    ("temp_kickoff", re.compile(r"^You are a TEMP")),
+    ("compaction_continue", re.compile(r"^This session is being continued")),
+    ("watchdog_floor_idle", re.compile(r"^Watchdog: everyone|^Watchdog: whole floor")),
+    ("watchdog_holder_stopped", re.compile(r"^Watchdog: ")),
+    ("card_assigned", re.compile(r"^\S+-\d+ is yours now")),
+    ("hc_message", re.compile(r"^<hc from=")),
+    ("task_notification", re.compile(r"^<task-notification>")),
+]
+
+
+def prompt_kind(text):
+    t = text.strip()
+    for k, rx in PROMPT_KINDS:
+        if rx.search(t):
+            return k
+    return "human_or_other"
+
+
+def user_text(d):
+    m = (d.get("message") or {}).get("content")
+    if isinstance(m, list):
+        if any(isinstance(x, dict) and x.get("type") == "tool_result" for x in m):
+            return None
+        m = " ".join(x.get("text", "") for x in m if isinstance(x, dict) and x.get("type") == "text")
+    return m if isinstance(m, str) else None
+
+
+def tool_results(d):
+    m = (d.get("message") or {}).get("content")
+    if not isinstance(m, list):
+        return []
+    out = []
+    for x in m:
+        if isinstance(x, dict) and x.get("type") == "tool_result":
+            c = x.get("content")
+            if isinstance(c, list):
+                c = " ".join(y.get("text", "") for y in c if isinstance(y, dict))
+            out.append((x.get("tool_use_id"), str(c or "")))
+    return out
+
+
+# API list prices, $ per 1M tokens (claude-api skill model table, cached 2026-11-03). Cache write = input x1.25 (5m) / x2 (1h),
+# the documented prompt-caching multipliers. Cache read: Opus 5.5 $0.20, Sonnet 5.5 $0.10 as listed; others 0.1 x input.
+PRICES = {"claude-opus-5-5": (4.0, 20.0, 0.20), "claude-opus-5": (5.0, 25.0, None), "claude-opus-4-8": (5.0, 25.0, None),
+          "claude-sonnet-5-5": (2.0, 10.0, 0.10), "claude-sonnet-5": (2.0, 10.0, None), "claude-haiku-5-5": (0.10, 0.50, None),
+          "claude-fable-5-2": (8.0, 40.0, 0.20)}
+
+
+def api_cost(model, u):
+    m = next((k for k in sorted(PRICES, key=len, reverse=True) if str(model or "").startswith(k)), None)
+    if not m:
+        return None
+    pin, pout, pread = PRICES[m]
+    pread = pin * 0.1 if pread is None else pread
+    cc = u.get("cache_creation") or {}
+    w5, w1 = int(cc.get("ephemeral_5m_input_tokens") or 0), int(cc.get("ephemeral_1h_input_tokens") or 0)
+    if not (w5 or w1):
+        w5 = int(u.get("cache_creation_input_tokens") or 0)
+    return (int(u.get("input_tokens") or 0) * pin + int(u.get("output_tokens") or 0) * pout
+            + int(u.get("cache_read_input_tokens") or 0) * pread + w5 * pin * 1.25 + w1 * pin * 2) / 1e6
+
+
+ASSIGN_RX = re.compile(r"\b([A-Z]+-\d+) is yours now")
+TOK = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
+
+# ---------- transcripts: baseline's scan, reduced to cost (window and today), caps and hc targets ----------
+HC_RX = re.compile(r"(?:^|[;&|]\s*)hc send\b([^;&|\n]*)")
+def hc_target(rest):
+    """the first argument of `hc send` that is not an option (the terminal or person it goes to)"""
+    toks = re.findall(r"""'[^']*'|"[^"]*"|\S+""", rest)
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t == "--": return toks[i + 1].strip("'\"") if i + 1 < len(toks) else None
+        if t.startswith("--"): i += 2 if t in ("--if", "--timeout") else 1; continue
+        return t.strip("'\"")
+    return None
+
+def scan(since, until, today, who):
+    cost = collections.defaultdict(lambda: {"window": 0.0, "today": 0.0, "calls": 0, "unpriced": 0})   # (floor, persona)
+    caps = collections.Counter()      # (floor, persona)
+    hc = collections.Counter()        # (from floor, to floor or "?")
+    floor_dirs = sorted(glob.glob(os.path.join(PROJECTS, FLOOR_DIR_PREFIX + "*")))
+    cands = [(d[len(os.path.join(PROJECTS, FLOOR_DIR_PREFIX)):], p) for d in floor_dirs for p in glob.glob(os.path.join(d, "*.jsonl"))]
+    slugs = sorted(k for k in slug2herdr if k)
+    if slugs:   # persona sessions started from another cwd: found by their agentSetting (only files touched in the window)
+        pat = re.compile(r'"agentSetting":"(' + "|".join(map(re.escape, slugs)) + ')"')
+        seen = {p for _, p in cands}
+        for p in glob.glob(os.path.join(PROJECTS, "*", "*.jsonl")):
+            if p in seen or os.path.getmtime(p) < since: continue
+            try:
+                with open(p, errors="replace") as f:
+                    if any(pat.search(line) for line in f): cands.append((None, p))
+            except OSError: pass
+    for fid0, path in cands:
+        if os.path.getmtime(path) < since: continue
+        d, sid = os.path.dirname(path), os.path.basename(path)[:-6]
+        files = [(path, False)] + [(p, True) for p in glob.glob(os.path.join(d, sid, "subagents", "*.jsonl"))]
+        persona, rows, errs, sends = None, [], [], []
+        for fpath, is_sub in files:
+            seen_msg = set()
+            for e in jl(fpath):
+                t = ts(e.get("timestamp"))
+                if t is not None and not (since <= t <= until): continue
+                ty = e.get("type")
+                if ty == "agent-setting" and e.get("agentSetting") and not is_sub: persona = e["agentSetting"]
+                elif ty == "assistant":
+                    msg = e.get("message") or {}
+                    if e.get("isApiErrorMessage") and e.get("error") == "rate_limit" and not is_sub and t: errs.append(t)
+                    for c in msg.get("content") or []:
+                        if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Bash":
+                            for m in HC_RX.finditer(str((c.get("input") or {}).get("command", ""))): sends.append(hc_target(m.group(1)))
+                    mid = msg.get("id") or e.get("requestId")
+                    if mid in seen_msg or not msg.get("usage"): continue
+                    seen_msg.add(mid)
+                    rows.append((t, api_cost(msg.get("model"), msg["usage"])))
+        if not rows and not errs and not sends: continue
+        # a session in a floor folder without a persona (someone ran claude there by hand) counts as "(no --agent)", as in
+        # baseline; the owner's other sessions are never scanned (only floor folders and persona sessions are)
+        fid = fid0 or who.get(persona) or "?"
+        k = (fid, slug2herdr.get(persona, persona) if persona else "(no --agent)")
+        for t, c in rows:
+            cost[k]["calls"] += 1
+            if c is None: cost[k]["unpriced"] += 1; continue
+            cost[k]["window"] += c
+            if t is not None and t >= today: cost[k]["today"] += c
+        caps[k] += len({int(t // 60) for t in errs})      # one cap per minute: retries of the same hit count once
+        for tgt in sends:
+            to = floor_of_person(tgt, who) if tgt else None
+            hc[(fid, to or "?")] += 1
+    return cost, caps, hc
+
+def main():
+    ap = argparse.ArgumentParser(prog="team-usage")
+    now = dt.datetime.now()
+    ap.add_argument("--since", default=(now - dt.timedelta(days=6)).strftime("%Y-%m-%d"))
+    ap.add_argument("--until", default="2099-01-01")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    since = ts(a.since if "T" in a.since else a.since + "T00:00:00")
+    until = ts(a.until if "T" in a.until else a.until + "T23:59:59")
+    today = ts(now.strftime("%Y-%m-%dT00:00:00"))
+    if since is None or until is None: ap.error("--since/--until must be YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS]")
+    floors, who, prefix, roles = load_floors()
+    cards_log = jl(os.path.join(BUILDING, "cards-log.jsonl"))
+    fres, _ = flow(cards_log, who, roles, prefix, {}, since, until, now.timestamp())
+    reqs = requests(since, until, now.timestamp())
+    cost, caps, hc = scan(since, until, today, who)
+    r2 = lambda x: None if x is None else round(x, 2)
+    out = {"generated": now.isoformat(timespec="seconds"), "since": a.since, "until": a.until, "label": LABEL, "floors": {}}
+    for fid, f in floors.items():
+        if f["retired"]: continue
+        per = {p: v for (fl, p), v in cost.items() if fl == fid}
+        ap_ = fres.get(fid, {}).get("approval_wait_h", [])
+        out["floors"][fid] = {
+            "name": f["name"],
+            "usd_window": r2(sum(v["window"] for v in per.values())), "usd_today": r2(sum(v["today"] for v in per.values())),
+            "unpriced_calls": sum(v["unpriced"] for v in per.values()),
+            "people": {p: {"usd_window": r2(v["window"]), "usd_today": r2(v["today"]), "caps": caps.get((fid, p), 0)} for p, v in sorted(per.items(), key=lambda kv: -kv[1]["window"])},
+            "approvals": {"count": len(ap_), "wait_p50_h": r2(med(ap_)), "wait_p90_h": r2(q(ap_, 0.9))},
+            "returns": len(set(fres.get(fid, {}).get("rework_returns", []))),
+            "caps": sum(v for (fl, _), v in caps.items() if fl == fid),
+            "hc_sends": sum(v for (fl, _), v in hc.items() if fl == fid),
+            "hc_to_other_floors": sum(v for (fl, to), v in hc.items() if fl == fid and to not in (fid, "?")),
+        }
+    o = reqs.get("owner") or {}
+    out["requests"] = {"count": o.get("requests", 0), "answered": o.get("answered", 0), "open_now": o.get("open_now", 0),
+                       "answer_p50_h": o.get("answer_median_h"), "answer_p90_h": o.get("answer_p90_h")}
+    out["hc_cross_floor"] = {f"{fl}>{to}": v for (fl, to), v in sorted(hc.items()) if to not in (fl, "?")}
+    out["usd_window"] = r2(sum(f["usd_window"] or 0 for f in out["floors"].values()))
+    out["usd_today"] = r2(sum(f["usd_today"] or 0 for f in out["floors"].values()))
+    if a.json: print(json.dumps(out, ensure_ascii=False)); return
+    print(f"{LABEL}. Window {a.since} → {a.until}: ${out['usd_window']} (today ${out['usd_today']})")
+    for fid, f in out["floors"].items():
+        print(f"  {f['name']}: ${f['usd_window']} (today ${f['usd_today']}); approvals {f['approvals']['count']} p50 {f['approvals']['wait_p50_h']} h; returns {f['returns']}; caps {f['caps']}; hc {f['hc_sends']} ({f['hc_to_other_floors']} to other floors)")
+    rq = out["requests"]; print(f"  requests to the owner: {rq['count']} ({rq['answered']} answered, {rq['open_now']} open), answer p50 {rq['answer_p50_h']} h, p90 {rq['answer_p90_h']} h")
+
+if __name__ == "__main__": main()
