@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""team-handover: a fixed member's handover note, kept current when they pass a card or end a session (LAB-27 B3).
+The same five sections as a temp's handover (team-temp), plus the state as JSON, filled from the office's own lists.
+It lives in <team dir>/handover/<herdrName>.md: one current file per person, apart from handovers/ (the temps').
+
+  team-handover write NAME     create the file from the template, or refresh only its state block (your text is kept)
+  team-handover check NAME     exit 1, with the reason, unless every section is filled, no template text is left, the
+                               note says something, and the state block is valid and matches team-card now
+  team-handover show NAME      print it
+
+State block (```json in the file, written by `write`, never by hand):
+  {"person", "written", "openCards": [{"key", "title", "waiting"}], "pending": [{"request", "to", "title"}]}
+  openCards = the cards team-card has under that person; pending = their requests and notes still open (team-ask).
+The team is TEAM_DIR, else ~/.omniloy-team. Origin: the five headings, the placeholders and the check are copied from
+bin/team-temp (HEADS, TEMPLATE, hcheck) and reworded for someone who stays; the state block is new."""
+import sys, os, json, re, datetime
+HOME = os.path.expanduser("~")
+TD = os.path.realpath(os.environ.get("TEAM_DIR") or f"{HOME}/.omniloy-team")
+SHARED = f"{HOME}/.omniloy-team"
+HEADS = ["## What I did", "## State", "## Things I created or changed", "## What is left", "## Things worth knowing"]
+PLACE = ("<short account", "<card status", "<EVERYTHING", "<next steps", "<what you learned")
+TEMPLATE = """# Handover: {name} ({who})
+
+## What I did
+<short account of the work since the last handover>
+
+## State
+<card status, branch, PR link and its review/CI state, what is merged and what is not>
+
+```json
+{state}
+```
+
+## Things I created or changed
+<EVERYTHING that now exists because of you and is not in a PR: users and accounts, test data, env files, keychain
+entries (where, never the secret), services left running, files outside the repo, worktrees. Write "Nothing" only if true.>
+
+## What is left
+<next steps, open review comments, failed checks, questions still open and with whom>
+
+## Things worth knowing
+<what you learned that the next person (or you after a restart) would not know: traps, commands that work, decisions and why>
+"""
+
+def rj(p, d):
+    try: return json.load(open(p))
+    except Exception: return d
+def person(who):
+    for p in (rj(f"{TD}/team.json", {}).get("personas") or []):
+        if p.get("herdrName") == who: return p
+    sys.exit(f"{who} is not on this floor ({TD}/team.json)")
+def state(who):
+    cards = rj(f"{SHARED}/cards.json", {})
+    oc = [{"key": k, "title": c.get("title", ""), "waiting": (c.get("waiting") or {}).get("on", "")} for k, c in sorted(cards.items()) if c.get("owner") == who]
+    pend = [{"request": x.get("id"), "to": x.get("to", ""), "title": x.get("title", "")} for x in (rj(f"{SHARED}/requests.json", {}).get("items") or [])
+            if x.get("from") == who and x.get("status") == "open"]
+    return {"person": who, "openCards": oc, "pending": pend}
+def path(who): return f"{TD}/handover/{who}.md"
+BLOCK = re.compile(r"```json\n(.*?)\n```", re.S)
+
+def write(who):
+    p = person(who); st = {**state(who), "written": datetime.datetime.now().isoformat(timespec="minutes")}
+    js = json.dumps(st, indent=1, ensure_ascii=False)
+    f = path(who); os.makedirs(os.path.dirname(f), exist_ok=True)
+    if os.path.exists(f):
+        s = open(f).read()
+        s = BLOCK.sub(lambda m: f"```json\n{js}\n```", s, count=1) if BLOCK.search(s) else s.replace("## State\n", f"## State\n\n```json\n{js}\n```\n", 1)
+    else: s = TEMPLATE.format(name=p.get("name", who), who=who, state=js)
+    tmp = f + ".tmp"; open(tmp, "w").write(s); os.replace(tmp, f)
+    print(f"{f.replace(HOME, '~')}: state written ({len(st['openCards'])} card(s), {len(st['pending'])} pending); fill the five sections, then team-handover check {who}")
+
+def check(who):
+    person(who); f = path(who)
+    try: s = open(f).read()
+    except FileNotFoundError: return f"no handover at {f.replace(HOME, '~')} (team-handover write {who})"
+    miss = [h for h in HEADS if h not in s]
+    if miss: return "missing sections: " + ", ".join(miss)
+    if any(m in s for m in PLACE): return "template text is still there; fill in every section"
+    parts = re.split(r"^## ", s, flags=re.M)
+    empty = [h for h in HEADS if not next((BLOCK.sub("", x.split("\n", 1)[1] if "\n" in x else "").strip() for x in parts if ("## " + x).startswith(h)), "")]
+    if empty: return "empty sections: " + ", ".join(empty)
+    if len(BLOCK.sub("", s)) < 500: return "too thin to be useful: say what you did, what you created and what is left"
+    m = BLOCK.search(s)
+    if not m: return f"no state block (team-handover write {who})"
+    try: st = json.loads(m.group(1))
+    except Exception: return f"the state block is not valid JSON (team-handover write {who} rewrites it)"
+    now = state(who)
+    if [c["key"] for c in st.get("openCards", [])] != [c["key"] for c in now["openCards"]] or [x["request"] for x in st.get("pending", [])] != [x["request"] for x in now["pending"]]:
+        return f"the state block is out of date (cards or requests changed since it was written): team-handover write {who}"
+    return None
+
+a = sys.argv[1:]
+if len(a) < 2 or a[0] not in ("write", "check", "show"): print(__doc__); sys.exit(0 if a and a[0] in ("-h", "--help") else 1)
+if a[0] == "write": write(a[1])
+elif a[0] == "check":
+    why = check(a[1])
+    if why: sys.exit(f"handover not ready: {why}")
+    print("handover ok")
+else:
+    try: print(open(path(a[1])).read())
+    except FileNotFoundError: sys.exit("no handover yet")

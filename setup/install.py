@@ -550,7 +550,7 @@ def check():
     line(bool(cl or cx), "an agent CLI", ", ".join(x for x in (cl and "claude", cx and "codex") if x) or "install Claude Code or Codex")
     for name in ("team-office", "biz-office", "artifacts"): line(os.path.exists(f"{APPS}/{name}/server.mjs") and os.path.isdir(f"{APPS}/{name}/node_modules"), f"app {name}")
     line(os.path.exists(f"{APPS}/team-office/floor-off.mjs"), "stand-in for floors turned off (office-floor)")
-    for t in ("team-ask", "team-card", "team-person", "team-peer", "team-deliver", "team-watch", "omniloy-team", "office-restart", "office-up", "office-floor", "team-artifact", "team-memory", "team-names", "team-skills", "team-worktree",
+    for t in ("team-ask", "team-card", "team-person", "team-peer", "team-deliver", "team-watch", "omniloy-team", "office-restart", "office-up", "office-floor", "team-artifact", "team-memory", "team-names", "team-skills", "team-worktree", "team-usage", "team-context", "team-state", "team-handover", "team-knowledge",
               "team-board", "team-evidence", "team-verify", "team-lanes", "smells", "office-floors", "office-new-floor"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
     line(os.path.exists(f"{BIN}/teamlib.py"), "tool library teamlib.py (the team-* tools import it)")
     try: mark = open(f"{BIN}/.agent-office-repo").read().strip()

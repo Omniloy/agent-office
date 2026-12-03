@@ -211,6 +211,20 @@ concurrency are always ask), one comment per card, the ledger (`~/.omniloy-team/
 a rule.** Cards only: no GitHub comments, never merges, reverts or pushes. This floor has no routines: nothing runs on
 a schedule unless __OWNER__ adds it.
 
+## Handover when you pass a card or stop (fixed members)
+
+When you pass a card, or before your session ends: `team-handover write <you>` (it fills the state block from team-card
+and your open requests), write the five sections, then `team-handover check <you>` must say "handover ok". The file is
+`handover/<you>.md`, one current note per person; temps keep `handovers/` and `team-temp`'s own template.
+
+## Knowledge folder (pilot, off until __OWNER__ turns it on)
+
+When `team.json` has `"context": {"knowledge": true}`, `knowledge/` holds what the floor knows that is not in a card or a
+repo: repos, environments, decisions, how things are done. Look it up with `team-knowledge find <words>` and open only
+what matches; write a note with `team-knowledge new` only on purpose. Rules: no customer or health data; never in
+iCloud, Obsidian Sync or Publish (__OWNER__ may open it in Obsidian to read); one author per note (others add a line
+under "Notes from others"); the pruner named in `knowledgePruner` trims it. `team-knowledge check` before you finish.
+
 ## Keep the context small
 
 Everything a command prints stays in your context and is read again on every later call. So:
