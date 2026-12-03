@@ -4,11 +4,11 @@
 // and the local board's). A status not listed here is shown as it is.
 export const STEPS = [
   [0, 'plan', ['later', 'next', 'discovery', 'backlog', 'to do', 'ready for development', 'reopened', 'test design', 'validation plan', 'approved plan']],
-  [1, 'desarrollo', ['in progress', 'en curso', 'blocked', 'issues']],
+  [1, 'development', ['in progress', 'en curso', 'blocked', 'issues']],
   [2, 'PR', ['in review', 'code review', 'ready for review']],
-  [3, 'verificación', ['dev', 'verification', 'in execution', 'failed']],
-  [4, 'validación', ['stg', 'validation', 'ready for release']],
-  [4, 'hecho', ['released', 'done', 'finalizada', 'en cliente', 'passed', 'validated']],
+  [3, 'verification', ['dev', 'verification', 'in execution', 'failed']],
+  [4, 'validation', ['stg', 'validation', 'ready for release']],
+  [4, 'done', ['released', 'done', 'finalizada', 'en cliente', 'passed', 'validated']],
 ];
 const STEP_OF = new Map(STEPS.flatMap(([i, label, ss]) => ss.map((x) => [x, { i, label }])));
 export function stepOf(status) { const s = String(status || '').trim(); return STEP_OF.get(s.toLowerCase()) || { i: -1, label: s }; }

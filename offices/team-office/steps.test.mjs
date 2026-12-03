@@ -11,7 +11,7 @@ const want = {
   Stg: 4, Validation: 4, 'Ready for release': 4, Released: 4, Done: 4, Finalizada: 4, 'En cliente': 4, Passed: 4,
 };
 for (const [s, i] of Object.entries(want)) assert.equal(stepOf(s).i, i, s);
-assert.equal(stepOf('Done').label, 'hecho'); assert.equal(stepOf('Stg').label, 'validación'); assert.equal(stepOf(' in progress ').label, 'desarrollo');
+assert.equal(stepOf('Done').label, 'done'); assert.equal(stepOf('Stg').label, 'validation'); assert.equal(stepOf(' in progress ').label, 'development');
 assert.deepEqual(stepOf('Rejected'), { i: -1, label: 'Rejected' }); // not a step: shown as it is
 assert.deepEqual(stepOf('Waiting for customer'), { i: -1, label: 'Waiting for customer' });
 assert.deepEqual(stepOf(''), { i: -1, label: '' });

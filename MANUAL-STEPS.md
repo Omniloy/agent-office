@@ -1,0 +1,20 @@
+# Manual steps for this branch (office-improvements phase 4)
+
+`setup/install.py` keeps files that already exist on an installed office (`keep_existing`): a floor's `PROTOCOL.md`
+and `team.json` are not replaced by a reinstall, and only the sections in `SECTIONS` are offered as a diff. These are
+the changes a reinstall does NOT bring to an office that is already installed. Each needs a hand edit (or an owner's
+yes) after the PR is merged. Everything else (tools in `bin/`, the office apps, agent files, hooks) is installed.
+
+| What | Where (installed) | From the repo | How to apply |
+|---|---|---|---|
+| Dev: "Your own worktree for a card's PR" bullet and the `team-worktree` lever line (LAB-23) | `~/.omniloy-team/PROTOCOL.md`, sections "Levers" and "Fan-out and lanes" | `teams/dev/PROTOCOL.md` | copy the two passages by hand |
+| Dev: "Report: PR descriptions and handovers" (5 headings) (LAB-24) | `~/.omniloy-team/PROTOCOL.md`, before "Traceability matrix" | `teams/dev/PROTOCOL.md` | copy the section by hand |
+| Dev: no "Who you may talk to" rule (LAB-22, owner's decision) | nothing to do on this computer: no installed PROTOCOL has it | `teams/dev/PROTOCOL.md` | none (the repo no longer brings it) |
+| Optional: worktree limits (LAB-23) | `~/.omniloy-team/team.json` → `"worktrees": {"maxPerPerson": 2, "cap": 6, "diskAlarmGiB": 20}` | defaults in `bin/team-worktree` | only to change the defaults |
+
+Installed by the installer itself (no manual step): `team-skills` (and its SessionStart hook, `team-skills install`),
+`team-worktree`, `team-jira`/`team-board search --links`, the wall step and verified mark (`steps.mjs`), the chat tag,
+the Skills panel catalogue. New floors made with `office-new-floor` get the repo's text.
+
+Note for the owner: this Mac had 13.1 GiB free on 2026-12-03, under the 20 GiB disk alarm that `team-lanes` and
+`team-worktree` both check; they refuse to create checkouts until there is more space (or the alarm is lowered).

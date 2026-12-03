@@ -341,7 +341,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
       g.fillStyle = fg; g.font = '19px system-ui'; g.textAlign = 'right'; g.fillText(fit(tag, w - 36 - kw), x + w - 10, y + 22); g.textAlign = 'left';
       g.fillStyle = '#2b3142'; g.font = '21px system-ui';
       wrap(g, t.summary || t.title || '', w - 22, 2).forEach((l, j) => g.fillText(l, x + 10, y + 50 + j * 24));
-      if (st && st.i >= 0) { // five segments: plan · desarrollo · PR · verificación · validación/hecho
+      if (st && st.i >= 0) { // five segments: plan · development · PR · verification · validation/done
         for (let k = 0; k < 5; k++) { g.fillStyle = k <= st.i ? fg : 'rgba(31,36,51,.15)'; g.beginPath(); g.roundRect(x + 10 + k * 26, y + 90, 22, 5, 2.5); g.fill(); }
       }
       const v = t.verify; // ✓ from the linked Verification card; a tap opens that card
