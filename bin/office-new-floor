@@ -783,6 +783,9 @@ def sections(md):
 def pick(secs, title):
     return next((v for k, v in secs.items() if k.startswith(title)), "")
 
+CONTEXT_TEXT = '## Keep the context small\n\nEverything a command prints stays in your context and is read again on every later call. So:\n- **Quiet commands:** tests and builds in quiet mode (`-q`, `--silent`, only failures); logs through `tail -n 80` or\n  `grep`; git with `--oneline`, `--stat`, `-n 20`. Do not print a whole file to look for one thing.\n- **Long reads to a helper:** long file views, wide searches across a repo and long build or test output go to a\n  subagent (Agent tool) that reads them and returns at most ~2k tokens: what you need, with paths and line numbers.\n- **Scripts:** a script longer than ~40 lines is written once to `work/` and reused, not typed again each session.\n- **Evidence stays:** screenshots and browser steps that are the final evidence of a Verification stay in your own\n  session; a helper only for checks that are not the evidence.\n'
+
+
 def protocol(pl, repo):
     f, people = pl["floor"], pl["people"]
     _, S = sections(open(f"{repo}/teams/misc/PROTOCOL.md", encoding="utf-8").read())
@@ -850,6 +853,7 @@ def protocol(pl, repo):
     out.append(A(pick(S, "Artifacts")))
     if f["writesCode"]: out.append(A(pick(S, "Safety for verification tools")))
     for t in ("Guardrails", "Other buildings"): out.append(A(pick(S, t)))
+    out.append(CONTEXT_TEXT)   # LAB-26: the same "Keep the context small" lines as the Dev protocol
     if f["mstack"]: out.append(A(pick(S, "Credits")))
     text = "\n".join(x.rstrip() + "\n" for x in out if x)
     # the Miscelaneous floor's routines and report intake are not set up on a new floor

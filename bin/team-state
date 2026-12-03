@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""team-state: what a person was doing, kept across a compaction (LAB-26 A1). Off unless that person's entry in their
+floor's team.json has "context": {"compactState": true} (usually with "autoCompactWindow": 200000, see team-context).
+
+  team-state hook-stop        Claude Code Stop hook: after each turn, write <team dir>/work/state/<person>.md
+  team-state hook-precompact  PreCompact hook: write the same file, and print what the summary must keep (Claude Code
+                              adds a PreCompact hook's output to the compaction instructions)
+  team-state hook-start       SessionStart hook (compact): give the session that file back as context
+  team-state show [PERSON]    print a person's state file
+__OWNER__ turns the hooks on once per computer (they stay silent for everyone not opted in):
+  team-state install | status | uninstall
+
+The file is built without a model, from what the office already keeps: the person's cards in team-card (and what each
+waits on), the "Open now" lines of their memory file, and the files they edited most recently in this conversation
+(Edit/Write tool calls in the transcript). "Next step" and "decisions" are left to the summary, which the PreCompact
+instructions ask to keep. It lives in work/state/, never in handovers/ (temps) or memory/."""
+import sys, os, json, glob, re, shutil, datetime
+HOME = os.path.expanduser("~")
+CMD = 'python3 "$HOME/.local/bin/team-state"'
+HOOKS = {"Stop": {"hooks": [{"type": "command", "command": f"{CMD} hook-stop", "timeout": 10}]},
+         "PreCompact": {"matcher": "auto|manual", "hooks": [{"type": "command", "command": f"{CMD} hook-precompact", "timeout": 10}]},
+         "SessionStart": {"matcher": "compact", "hooks": [{"type": "command", "command": f"{CMD} hook-start", "timeout": 10}]}}
+KEEP = ("When you write the summary, keep these, in this order, each with its card key: (1) the cards you hold and their "
+        "state, and who holds the ones you passed; (2) the next step on each; (3) the files you changed and why; "
+        "(4) decisions taken and their reasons, and anything you are waiting on and from whom. Drop tool output, file "
+        "contents and search results that the cards and files above do not need.")
+
+def teams():
+    out = []
+    td = os.environ.get("TEAM_DIR")
+    for f in ([f"{td}/team.json"] if td else []) + sorted(glob.glob(f"{HOME}/.omniloy-*/team.json")):
+        try: out.append((os.path.dirname(f), json.load(open(f))))
+        except Exception: pass
+    return out
+
+def person(hook):
+    """(team dir, persona) of this session if opted in, else (None, None)"""
+    slug = str(hook.get("agent_type") or "")
+    if not slug and hook.get("transcript_path"):
+        try:
+            with open(hook["transcript_path"], errors="replace") as f:
+                for line in f:
+                    if '"agent-setting"' in line: slug = json.loads(line).get("agentSetting") or ""; break
+        except Exception: pass
+    for d, t in teams():
+        for p in t.get("personas", []):
+            if p.get("slug") == slug: return (d, p) if (p.get("context") or {}).get("compactState") else (None, None)
+    return None, None
+
+def edited(transcript, n=15):
+    files = []
+    try:
+        size = os.path.getsize(transcript)
+        with open(transcript, errors="replace") as f:
+            f.seek(max(0, size - 3_000_000)); f.readline()
+            for line in f:
+                if '"tool_use"' not in line: continue
+                try: d = json.loads(line)
+                except Exception: continue
+                for c in (d.get("message") or {}).get("content") or []:
+                    if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+                        p = (c.get("input") or {}).get("file_path") or (c.get("input") or {}).get("notebook_path")
+                        if p:
+                            if p in files: files.remove(p)
+                            files.append(p)
+    except Exception: pass
+    return files[-n:]
+
+def build(d, p, hook):
+    who = p.get("herdrName"); lines = [f"# State of {p.get('name', who)} ({who}), written {datetime.datetime.now():%Y-%m-%d %H:%M} by team-state", ""]
+    try: cards = json.load(open(f"{HOME}/.omniloy-team/cards.json"))
+    except Exception: cards = {}
+    mine = [(k, c) for k, c in cards.items() if c.get("owner") == who]
+    lines.append("## Cards you hold (team-card)")
+    lines += [f"- {k}" + (f" — waiting: {(c.get('waiting') or {}).get('on', '')}" if c.get("waiting") else "") + (f" — {c.get('title')}" if c.get("title") else "") for k, c in mine] or ["- none"]
+    try:
+        mem = open(f"{d}/memory/{p.get('slug')}.md", errors="replace").read()
+        m = re.search(r"^## Open now\s*\n(.*?)(?=^## |\Z)", mem, re.S | re.M)
+        op = [l for l in (m.group(1).splitlines() if m else []) if l.strip().startswith("-")][:12]
+    except Exception: op = []
+    lines += ["", "## Open now (your memory file)"] + (op or ["- (none written)"])
+    fs = edited(hook.get("transcript_path") or "")
+    lines += ["", "## Files you edited most recently in this conversation"] + ([f"- {x}" for x in fs] or ["- none"])
+    return "\n".join(lines) + "\n"
+
+def write(d, p, hook):
+    out = f"{d}/work/state/{p.get('herdrName')}.md"; os.makedirs(os.path.dirname(out), exist_ok=True)
+    tmp = out + ".tmp"; open(tmp, "w").write(build(d, p, hook)); os.replace(tmp, out); return out
+
+def hook(kind):
+    try:
+        h = json.load(sys.stdin); d, p = person(h)
+        if not p: sys.exit(0)
+        if kind == "stop": write(d, p, h)
+        elif kind == "precompact":
+            f = write(d, p, h)
+            print(KEEP + f" The cards and files as of now are in {f.replace(HOME, '~')}; it is given back to you after the compaction.")
+        elif kind == "start":
+            f = f"{d}/work/state/{p.get('herdrName')}.md"
+            if os.path.exists(f):
+                text = "This conversation was just compacted. Your state as written before it (team-state):\n\n" + open(f).read()[:4000]
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}))
+    except SystemExit: raise
+    except Exception: pass
+    sys.exit(0)
+
+def accounts():
+    dirs = [f"{HOME}/.claude"] + ([os.environ["CLAUDE_CONFIG_DIR"]] if os.environ.get("CLAUDE_CONFIG_DIR") else [])
+    for _, t in teams():
+        for a in t.get("accounts") or []:
+            if a.get("kind") == "claude" and a.get("configDir"): dirs.append(os.path.expanduser(a["configDir"]))
+    return [x for x in dict.fromkeys(dirs) if os.path.isdir(x)]
+def mine(e): return any("team-state" in str(h.get("command", "")) for h in e.get("hooks") or [])
+def is_on(s): return all(any(mine(e) for e in (s.get("hooks") or {}).get(ev) or []) for ev in HOOKS)
+
+a = sys.argv[1:]
+cmd = a[0] if a else ""
+if cmd in ("", "-h", "--help"): print(__doc__); sys.exit()
+if cmd.startswith("hook-"): hook(cmd[5:])
+elif cmd == "show":
+    for d, t in teams():
+        for p in t.get("personas", []):
+            if not a[1:] or p.get("herdrName") == a[1]:
+                f = f"{d}/work/state/{p.get('herdrName')}.md"
+                if os.path.exists(f): print(open(f).read())
+elif cmd in ("install", "status", "uninstall"):
+    for d in accounts():
+        f = d + "/settings.json"
+        try: s = json.load(open(f, encoding="utf-8"))
+        except FileNotFoundError: s = {}
+        on = is_on(s)
+        if cmd == "status" or (cmd == "install" and on) or (cmd == "uninstall" and not any(mine(e) for v in (s.get("hooks") or {}).values() for e in v)):
+            print(f'{"on " if on else "OFF"} {f}'); continue
+        if os.path.exists(f): shutil.copy2(f, f + ".bak-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+        hk = s.setdefault("hooks", {})
+        for ev, entry in HOOKS.items():
+            hk[ev] = [e for e in hk.get(ev) or [] if not mine(e)] + ([entry] if cmd == "install" else [])
+            if not hk[ev]: hk.pop(ev)
+        json.dump(s, open(f, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+        print(f"{'on ' if cmd == 'install' else 'OFF'} {f} (silent for everyone without context.compactState)")
+else: print(__doc__); sys.exit(1)

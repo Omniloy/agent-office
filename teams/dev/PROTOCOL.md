@@ -211,6 +211,17 @@ concurrency are always ask), one comment per card, the ledger (`~/.omniloy-team/
 a rule.** Cards only: no GitHub comments, never merges, reverts or pushes. This floor has no routines: nothing runs on
 a schedule unless __OWNER__ adds it.
 
+## Keep the context small
+
+Everything a command prints stays in your context and is read again on every later call. So:
+- **Quiet commands:** tests and builds in quiet mode (`-q`, `--silent`, only failures); logs through `tail -n 80` or
+  `grep`; git with `--oneline`, `--stat`, `-n 20`. Do not print a whole file to look for one thing.
+- **Long reads to a helper:** long file views, wide searches across a repo and long build or test output go to a
+  subagent (Agent tool) that reads them and returns at most ~2k tokens: what you need, with paths and line numbers.
+- **Scripts:** a script longer than ~40 lines is written once to `work/` and reused, not typed again each session.
+- **Evidence stays:** screenshots and browser steps that are the final evidence of a Verification stay in your own
+  session; a helper only for checks that are not the evidence.
+
 ## Report: PR descriptions and handovers
 
 Every pull request description, and every handover note of someone who stays on the team, uses these five headings,
