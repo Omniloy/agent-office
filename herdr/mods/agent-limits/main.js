@@ -1,5 +1,5 @@
-// Agent limits: per account (Claude work, Claude personal, Codex, Antigravity) session/weekly
-// usage, time to reset, and spend. Accounts come from ~/.omniloy-team/team.json. After each fetch the percentages
+// Agent limits: per account (Claude work, Claude personal, Codex, Antigravity, opencode, pi, Hermes) session/weekly
+// usage, time to reset, and spend. CLIs billed per token show what they are billed through, never a made-up quota. Accounts come from ~/.omniloy-team/team.json. After each fetch the percentages
 // and reset times (no token, no money) are saved to ~/.omniloy-team/limits.json for the office's Usage panel.
 // Open: herdr-app do tab.new --name Limits --mod agent-limits
 //   or: herdr-app do pane.split --direction right --mod agent-limits
@@ -72,6 +72,7 @@ async function loadClaude(acc) {
     headers: { Authorization: `Bearer ${cred.accessToken}`, "anthropic-beta": "oauth-2025-04-20" },
   });
   if (res.status === 401) return { state: "expired", plan, note: "Token rejected. Open that Claude to refresh it." };
+  if (res.status === 429) return { state: "busy", plan, note: "Usage API busy (429)" };
   if (!res.ok) return { state: "error", plan, note: `Usage API ${res.status}` };
   const u = await res.json();
   const rows = [];
@@ -239,6 +240,141 @@ export async function loadAntigravity(acc) {
   return { state: "error", note: err ? `agy usage: ${err}` : `agy usage exited ${r.code}` };
 }
 
+// ---------- Per-token CLIs: opencode, pi, Hermes ----------
+// None of them has a plan quota: each is billed per token through the provider it is set up with. The card says which
+// provider and model; for OpenRouter it also shows the key's spend and the account's credits, read with the key that
+// CLI already has (never printed, never saved, never sent anywhere but OpenRouter). One OpenRouter read per key per
+// 10 minutes, whatever the number of cards and refreshes.
+const OR_TTL = 10 * 60 * 1000;
+const orCache = new Map(); // key -> { at, p }
+const usd = (n) => (n == null ? "—" : `$${Number(n).toFixed(2)}`);
+
+// A key as these CLIs store it: the key itself, "!command" that prints it (pi), or an environment variable's name.
+export async function resolveKey(v) {
+  if (!v || typeof v !== "string") return null;
+  if (v.startsWith("!")) {
+    const r = await exec("sh", ["-c", v.slice(1)]).catch(() => null);
+    return r && r.code === 0 ? r.stdout.trim() || null : null;
+  }
+  if (/^[A-Z_][A-Z0-9_]*$/.test(v)) {
+    const r = await exec("printenv", [v]).catch(() => null);
+    return r && r.code === 0 ? r.stdout.trim() || null : null;
+  }
+  return v.trim();
+}
+
+async function openRouterFetch(key) {
+  const get = async (path) => {
+    const res = await fetch(`https://openrouter.ai/api/v1/${path}`, { headers: { Authorization: `Bearer ${key}` } });
+    if (!res.ok) {
+      let msg = "";
+      try { msg = (await res.json())?.error?.message ?? ""; } catch {}
+      return { status: res.status, msg };
+    }
+    return { status: 200, data: (await res.json())?.data ?? {} };
+  };
+  const k = await get("key");
+  if (k.status !== 200) return { error: `OpenRouter key rejected (${k.status}${k.msg ? `: ${k.msg}` : ""})` };
+  const c = await get("credits");
+  return { key: k.data, credits: c.status === 200 ? c.data : null };
+}
+export function openRouter(key, now = Date.now()) {
+  const hit = orCache.get(key);
+  if (hit && now - hit.at < OR_TTL) return hit.p;
+  const p = openRouterFetch(key).catch((e) => ({ error: `OpenRouter: ${String(e?.message ?? e).slice(0, 80)}` }));
+  orCache.set(key, { at: now, p });
+  return p;
+}
+
+// OpenRouter's numbers as a card: spend of this key, credits left on the account, and the key's own cap if it has one
+// (the only real percentage there is).
+export function openRouterCard(or, base) {
+  if (or.error) return { ...base, state: "error", note: or.error };
+  const k = or.key ?? {}, c = or.credits;
+  const rows = [];
+  if (k.limit != null && k.limit > 0)
+    rows.push({ label: `Key cap ${usd(k.limit)}${k.limit_reset ? ` (${k.limit_reset})` : ""}`, pct: Math.min(100, ((k.limit - (k.limit_remaining ?? 0)) / k.limit) * 100), reset: null });
+  const left = c && c.total_credits != null ? c.total_credits - (c.total_usage ?? 0) : null;
+  return { ...base, state: "ok", rows, asOf: Date.now(),
+    spend: { used: `${usd(k.usage_weekly)} this week`, limit: left != null ? `${usd(left)} credits left` : "credits not shown", pct: null,
+      status: `key: ${usd(k.usage_daily)} today · ${usd(k.usage_monthly)} this month · ${usd(k.usage)} all time${k.limit == null ? " · no key cap" : ""}` } };
+}
+
+const readJson = async (f) => {
+  const raw = await readTextFile(expand(f)).catch(() => null);
+  if (raw == null) return null;
+  try {
+    return JSON.parse(raw.replace(/^\s*\/\/.*$/gm, ""));
+  } catch {
+    return null;
+  }
+};
+const PROVIDER = { openrouter: "OpenRouter", anthropic: "Anthropic", openai: "OpenAI", google: "Google", nous: "Nous Portal" };
+const perToken = (provider, model) => `Billed per token through ${PROVIDER[provider] ?? provider}${model ? ` (${model})` : ""}; no plan quota.`;
+
+async function viaProvider(auth, provider, model, plan) {
+  const base = { plan, info: perToken(provider, model) };
+  if (provider === "openrouter") {
+    const key = await resolveKey(auth?.openrouter?.key ?? auth?.openrouter?.apiKey);
+    if (!key) return { ...base, state: "error", note: "OpenRouter key not readable" };
+    return openRouterCard(await openRouter(key), base);
+  }
+  return { ...base, state: "ok", rows: [], asOf: Date.now() };
+}
+
+export async function loadOpencode(acc) {
+  const auth = await readJson(acc.auth ?? "~/.local/share/opencode/auth.json");
+  const cfg = (await readJson(`${acc.configDir ?? "~/.config/opencode"}/opencode.json`)) ?? (await readJson(`${acc.configDir ?? "~/.config/opencode"}/opencode.jsonc`)) ?? {};
+  const model = typeof cfg.model === "string" ? cfg.model : "";
+  const providers = Object.keys(auth ?? {});
+  const provider = (model.includes("/") && model.split("/")[0]) || (providers.includes("openrouter") ? "openrouter" : providers[0]);
+  if (!provider) return { state: "logout", note: "Not set up on this Mac (no provider: opencode auth login)." };
+  return viaProvider(auth, provider, model.split("/").slice(1).join("/"), provider === "openrouter" ? "OpenRouter · per token" : `${provider} · per token`);
+}
+
+export async function loadPi(acc) {
+  const dir = acc.home ?? "~/.pi/agent";
+  const auth = await readJson(`${dir}/auth.json`);
+  const settings = (await readJson(`${dir}/settings.json`)) ?? {};
+  const providers = Object.keys(auth ?? {});
+  const provider = settings.defaultProvider || (providers.includes("openrouter") ? "openrouter" : providers[0]);
+  if (!provider) return { state: "logout", note: "Not set up on this Mac (no provider: /login inside pi, or a provider key)." };
+  return viaProvider(auth, provider, settings.defaultModel ?? "", provider === "openrouter" ? "OpenRouter · per token" : `${provider} · per token`);
+}
+
+export async function loadHermes(acc) {
+  const dir = expand(acc.home ?? "~/.hermes");
+  const yml = await readTextFile(`${dir}/config.yaml`).catch(() => null);
+  if (yml == null) return { state: "logout", note: "Not set up on this Mac (no ~/.hermes/config.yaml: run hermes setup)." };
+  const pick = (k) => (yml.match(new RegExp(`^\\s+${k}:\\s*["']?([^"'\\s#]+)`, "m")) ?? [])[1] ?? "";
+  const provider = pick("provider") || "its configured provider", model = pick("default");
+  let auth = null;
+  if (provider === "openrouter") {
+    const env = await readTextFile(`${dir}/.env`).catch(() => "");
+    const m = (env ?? "").match(/^OPENROUTER_API_KEY=["']?([^"'\s]+)/m);
+    auth = { openrouter: { key: m ? m[1] : "OPENROUTER_API_KEY" } };
+  }
+  return viaProvider(auth, provider, model, provider === "openrouter" ? "OpenRouter · per token" : `${provider} · per token`);
+}
+
+export async function loadAccount(a) {
+  switch (a.kind) {
+    case "codex": return loadCodex(a);
+    case "antigravity": return loadAntigravity(a);
+    case "opencode": return loadOpencode(a);
+    case "pi": return loadPi(a);
+    case "hermes": return loadHermes(a);
+    case "claude": case undefined: return loadClaude(a);
+    default: return { state: "error", note: `No limits reader for ${a.kind}.` };
+  }
+}
+
+// A busy usage API (429) keeps the last good numbers instead of blanking the card.
+export function keepOnBusy(prev, next) {
+  if (next?.state === "busy") return prev?.state === "ok" ? { ...prev, busy: next.note } : { ...next, state: "error" };
+  return next;
+}
+
 // ---------- Snapshot for the office ----------
 // The office's Usage panel shows the same numbers without asking anyone again: after each fetch, the percentages and
 // reset times (never a token, never money) go to ~/.omniloy-team/limits.json. Written whole, then renamed.
@@ -283,7 +419,7 @@ export default class Limits extends View {
       await Promise.all(
         this.accounts.map(async (a) => {
           try {
-            this.data[a.id] = a.kind === "codex" ? await loadCodex(a) : a.kind === "antigravity" ? await loadAntigravity(a) : await loadClaude(a);
+            this.data[a.id] = keepOnBusy(this.data[a.id], await loadAccount(a));
           } catch (e) {
             this.data[a.id] = { state: "error", note: String(e?.message ?? e).slice(0, 120) };
           }
@@ -334,7 +470,7 @@ export default class Limits extends View {
               .child(div().text_color(t.foreground).child(d.spend.pct != null ? `${d.spend.used} / ${d.spend.limit}` : `${d.spend.used} · ${d.spend.limit}`)))
             .child(div().text_size(11).text_color(t.dim).child(d.spend.status))))
         .when(!!d.info, (el) => el.child(div().text_size(12).text_color(t.muted).child(d.info)))
-        .child(div().text_size(10.5).text_color(t.dim).child(d.stale ? `From last Codex session · ${ago(d.asOf, now)}` : `Updated ${ago(d.asOf, now)}`));
+        .child(div().text_size(10.5).text_color(t.dim).child(d.stale ? `From last Codex session · ${ago(d.asOf, now)}` : d.busy ? `${d.busy} · numbers from ${ago(d.asOf, now)}` : `Updated ${ago(d.asOf, now)}`));
     }
     return v_flex().id(`card-${a.id}`).gap(10).p(12).rounded(8).bg(t.background).border(1).border_color(t.border).child(head).child(body);
   }

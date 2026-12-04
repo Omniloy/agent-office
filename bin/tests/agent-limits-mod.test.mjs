@@ -103,3 +103,65 @@ test('the card no longer shows the "This week:" breakdown line; an info line sho
   texts.length = 0; view.card(t, { id: 'antigravity', name: 'Antigravity' }, Date.now());
   assert.ok(texts.includes('Antigravity') && texts.includes('Billed per token to GCP project p; no plan quota to show.'));
 });
+
+// ---------- opencode, pi, Hermes: per-token CLIs, never read as Claude accounts ----------
+const orKey = { data: { usage: 19.97, usage_daily: 0.86, usage_weekly: 0.86, usage_monthly: 0.86, limit: null, limit_remaining: null } };
+const orCredits = { data: { total_credits: 2540, total_usage: 2076 } };
+function fakeFetch(keys) {
+  const calls = [];
+  globalThis.fetch = async (url, opts) => {
+    const key = opts.headers.Authorization.replace('Bearer ', '');
+    calls.push([url.replace('https://openrouter.ai/api/v1/', ''), key]);
+    const ok = keys.includes(key);
+    return { ok, status: ok ? 200 : 401, json: async () => (ok ? (url.endsWith('/key') ? orKey : orCredits) : { error: { message: 'User not found.' } }) };
+  };
+  return calls;
+}
+
+test('pi on OpenRouter: the key pi resolves with its own "!command", spend and credits left, no quota bar, one read per 10 minutes', async () => {
+  H.home = '/home/__OWNER__';
+  H.files = { '/home/__OWNER__/.pi/agent/auth.json': JSON.stringify({ openrouter: { type: 'api_key', key: '!sed -n s/^K=//p .env' } }), '/home/__OWNER__/.pi/agent/settings.json': '{}' };
+  H.exec = async (cmd, args) => (cmd === 'sh' && args[1] === 'sed -n s/^K=//p .env' ? { code: 0, stdout: 'sk-or-pi\n', stderr: '' } : { code: 1, stdout: '', stderr: '' });
+  const calls = fakeFetch(['sk-or-pi']);
+  const d = await mod.loadPi({ id: 'pi', kind: 'pi' });
+  assert.equal(d.state, 'ok'); assert.equal(d.plan, 'OpenRouter · per token'); assert.deepEqual(d.rows, []);
+  assert.equal(d.info, 'Billed per token through OpenRouter; no plan quota.');
+  assert.deepEqual(d.spend, { used: '$0.86 this week', limit: '$464.00 credits left', pct: null, status: 'key: $0.86 today · $0.86 this month · $19.97 all time · no key cap' });
+  assert.ok(!JSON.stringify(d).includes('sk-or-pi'));
+  await mod.loadPi({ id: 'pi', kind: 'pi' });
+  assert.equal(calls.length, 2); // key + credits once; the second load is served from the cache
+  const snap = mod.snapshot([{ id: 'pi', name: 'pi', kind: 'pi' }], { pi: d }).accounts[0];
+  assert.equal(snap.note, 'Billed per token through OpenRouter; no plan quota.'); assert.ok(!JSON.stringify(snap).includes('$'));
+});
+
+test('opencode: provider from its auth and config; a dead OpenRouter key says so', async () => {
+  H.files = { '/home/__OWNER__/.local/share/opencode/auth.json': JSON.stringify({ openrouter: { type: 'api', key: 'sk-or-dead' } }),
+    '/home/__OWNER__/.config/opencode/opencode.json': JSON.stringify({ model: 'openrouter/qwen/qwen3-coder' }) };
+  fakeFetch([]);
+  const d = await mod.loadOpencode({ id: 'opencode', kind: 'opencode' });
+  assert.deepEqual([d.state, d.plan, d.note], ['error', 'OpenRouter · per token', 'OpenRouter key rejected (401: User not found.)']);
+  assert.equal(d.info, 'Billed per token through OpenRouter (qwen/qwen3-coder); no plan quota.');
+  H.files = { '/home/__OWNER__/.local/share/opencode/auth.json': JSON.stringify({ anthropic: { type: 'oauth' } }) };
+  const a = await mod.loadOpencode({ id: 'opencode', kind: 'opencode' });
+  assert.deepEqual([a.state, a.plan, a.rows], ['ok', 'anthropic · per token', []]);
+  H.files = {};
+  assert.equal((await mod.loadOpencode({ id: 'opencode', kind: 'opencode' })).note, 'Not set up on this Mac (no provider: opencode auth login).');
+});
+
+test('Hermes: not set up without config.yaml; otherwise its provider and model', async () => {
+  H.files = {};
+  assert.deepEqual(await mod.loadHermes({ id: 'hermes', kind: 'hermes', home: '~/.hermes' }), { state: 'logout', note: 'Not set up on this Mac (no ~/.hermes/config.yaml: run hermes setup).' });
+  H.files = { '/home/__OWNER__/.hermes/config.yaml': 'model:\n  default: "hermes-4-405b"\n  provider: nous\n' };
+  const d = await mod.loadHermes({ id: 'hermes', kind: 'hermes', home: '~/.hermes' });
+  assert.deepEqual([d.state, d.plan, d.info], ['ok', 'nous · per token', 'Billed per token through Nous Portal (hermes-4-405b); no plan quota.']);
+});
+
+test('no account is read as Claude unless it is one; a busy usage API (429) keeps the last numbers', async () => {
+  assert.deepEqual(await mod.loadAccount({ id: 'x', kind: 'gemini' }), { state: 'error', note: 'No limits reader for gemini.' });
+  const prev = { state: 'ok', rows: [{ label: 'Weekly', pct: 80 }], asOf: 1 };
+  assert.deepEqual(mod.keepOnBusy(prev, { state: 'busy', note: 'Usage API busy (429)' }), { ...prev, busy: 'Usage API busy (429)' });
+  assert.deepEqual(mod.keepOnBusy(undefined, { state: 'busy', note: 'Usage API busy (429)' }), { state: 'error', note: 'Usage API busy (429)' });
+  const fresh = { state: 'ok', rows: [] };
+  assert.equal(mod.keepOnBusy(prev, fresh), fresh);
+  assert.ok(!src.includes('this.data[a.id] = a.kind === "codex"'));
+});
