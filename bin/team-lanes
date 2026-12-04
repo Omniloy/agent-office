@@ -9,9 +9,10 @@ path (the same formula the kit control CLIs use). Agent checkouts never live in 
         SHA or tag). Prints {ok, lanes: [{path, base, sha, port, profileDir}]}
         One slug per role, so roles never share lanes: <KEY>-dev, <KEY>-verify, <KEY>-swarm, <KEY>-arena.
   team-lanes list [--json]
-  team-lanes audit [--json]
+  team-lanes audit [--json | --findings]
         every worktree of the clones under <team>/work/ that is not a lane (outside work/lanes): path, owner, branch,
         card, changed and untracked counts, age. Exit 1 while any exists: code checkouts live only in lanes. Read-only.
+        --findings prints the ones not yet in <team>/garden/ledger.tsv as rows for 'smells ledger add --file'.
   team-lanes remove --slug SLUG [--force] [--dry-run]
         removes only lanes it created with exactly that slug (work/lanes/lanes.json); refuses a lane with uncommitted
         changes unless --force; evidence is never touched
@@ -157,7 +158,12 @@ def c_audit(a):
                     lines = st.splitlines(); row["untracked"] = sum(l.startswith("??") for l in lines); row["changed"] = len(lines) - row["untracked"]
                 row["ageDays"] = int((datetime.datetime.now().timestamp() - os.stat(path).st_mtime) // 86400)
             out.append(row)
-    if a.json: print(json.dumps({"ok": not out, "outside": out}))
+    if a.findings:
+        try: seen = {os.path.realpath(l.split("\t")[4].rsplit(":", 1)[0]) for l in open(os.path.join(TD, "garden/ledger.tsv")) if l.split("\t")[3:4] == ["worktree-outside-lanes"]}
+        except FileNotFoundError: seen = set()
+        print(json.dumps([{"repo": os.path.basename(r["clone"]), "pr": "-", "smell": "worktree-outside-lanes", "file": r["path"], "line": 0, "class": "fix", "card": r["card"] or "-"}
+                          for r in out if os.path.realpath(r["path"]) not in seen]))
+    elif a.json: print(json.dumps({"ok": not out, "outside": out}))
     else:
         for r in out:
             print(f"{r['path']}\t{r['owner']}\t{r['branch'] or 'detached ' + r['head']}\t{r['card'] or '-'}\t"
@@ -171,7 +177,7 @@ def main():
     p = sp.add_parser("create"); p.add_argument("--repo", required=True); p.add_argument("--base", required=True); p.add_argument("--slug", required=True)
     p.add_argument("-n", type=int, default=1); p.add_argument("--role"); p.add_argument("--source"); p.add_argument("--force-n", action="store_true"); p.add_argument("--json", action="store_true"); p.add_argument("--dry-run", action="store_true")
     p = sp.add_parser("list"); p.add_argument("--json", action="store_true")
-    p = sp.add_parser("audit"); p.add_argument("--json", action="store_true")
+    p = sp.add_parser("audit"); p.add_argument("--json", action="store_true"); p.add_argument("--findings", action="store_true")
     p = sp.add_parser("remove"); p.add_argument("--slug", required=True); p.add_argument("--force", action="store_true"); p.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     {"create": c_create, "list": c_list, "audit": c_audit, "remove": c_remove}[a.c](a)

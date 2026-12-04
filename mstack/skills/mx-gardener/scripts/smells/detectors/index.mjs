@@ -49,4 +49,10 @@ export const DIFF = [
 ];
 
 export const ALL = [...LINE, ...DIFF].map((d) => d.id);
+// Smells of the machine, not of a diff: found by another lever, recorded in the same ledger.
+export const STATE = [
+  { id: 'worktree-outside-lanes', found: 'team-lanes audit --findings',
+    fix: "Code checkouts live only in lanes: make one with 'team-lanes create', or put the tip on a branch and 'git worktree remove' it." },
+];
+export const LEDGER = [...ALL, ...STATE.map((d) => d.id)];
 export const FUNC = [/^\s*(?:export\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/, /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/, /^\s*def\s+([A-Za-z_]\w*)\s*\(/];

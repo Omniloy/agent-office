@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { LINE, DIFF, ALL, FUNC } from './detectors/index.mjs';
+import { LINE, DIFF, ALL, FUNC, LEDGER } from './detectors/index.mjs';
 
 const HELP = `smells: find the weeds agents keep planting, and count them.
 
@@ -104,7 +104,7 @@ function cmdLedger(o) {
     fs.mkdirSync(path.dirname(lp), { recursive: true }); if (!fs.existsSync(lp)) fs.writeFileSync(lp, COLS.join('\t') + '\n');
     const clean = (v) => String(v ?? '').replace(/[\t\n\r]/g, ' ').replace(/^([=+\-@])/, "'$1");
     const ts = new Date().toISOString().slice(0, 19);
-    for (const r of rows) { if (!r.smell || !ALL.includes(r.smell)) die(`unknown smell ${r.smell}; ids: ${ALL.join(', ')}`);
+    for (const r of rows) { if (!r.smell || !LEDGER.includes(r.smell)) die(`unknown smell ${r.smell}; ids: ${LEDGER.join(', ')}`);
       fs.appendFileSync(lp, [ts, r.repo, r.pr, r.smell, `${r.file || ''}:${r.line ?? 0}`, r.class || 'candidate', r.card].map(clean).join('\t') + '\n'); }
     console.log(o.json ? JSON.stringify({ ok: true, added: rows.length, ledger: lp }) : `${rows.length} row(s) added to ${lp}`); return finish(0);
   }

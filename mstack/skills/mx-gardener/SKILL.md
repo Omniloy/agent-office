@@ -20,6 +20,8 @@ The lever: `__TEAM_DIR__/.claude/skills/mx-gardener/scripts/smells/smells.mjs` (
    PR state for open ones: `__TEAM_DIR__/.claude/skills/mx-mode/scripts/watch-pr/watch-pr --status-only` (see its `--help`).
 2. **Smells.** In a `team-lanes` lane (or `work/<repo>` at main, read-only): `smells diff <base>..<head> --repo <checkout> --json --team __TEAM_DIR__`.
    Exit 0 none, 1 findings, 2 usage.
+   **Worktrees.** `team-lanes audit --findings > worktrees.json` lists the worktrees outside the lanes that the ledger
+   does not have yet, as `worktree-outside-lanes` rows for step 6. Each goes to its owner (`temps/<name>`) as a `fix`.
 3. **Comments.** Every `justification-comment` hit goes to the read-only subagent `mx-comment-sicko` with the file and
    line; its `MUST KILL` flags join the findings.
 4. **Classify** each finding: `fix`, `dismiss` or `ask`. Security, auth, billing, data, migration and concurrency are
@@ -28,7 +30,7 @@ The lever: `__TEAM_DIR__/.claude/skills/mx-gardener/scripts/smells/smells.mjs` (
 5. **Report on the card.** One comment per card with the findings table (`team-board comment KEY "..."`). For an
    open PR, the `fix` items go to Development with `team-card pass` or a note. **No GitHub comments**: PR comments stay
    inside Development's `review-pr` loop.
-6. **Ledger.** `smells ledger add --file findings.json --team __TEAM_DIR__` (columns `ts repo pr smell file_line class card`).
+6. **Ledger.** `smells ledger add --file findings.json --team __TEAM_DIR__`, and the same for `worktrees.json` (columns `ts repo pr smell file_line class card`).
 7. **Rule cards.** `smells ledger count --smell <id> --repo <R> --json --team __TEAM_DIR__`; when `count` reaches 2
    (`ruleCard: true`), open `team-board create <PROJECT> Task "Rule: <smell> in <repo>" "<the two past cases, the proposed enforcer in the inverse trust pyramid order: architecture, types, lint or CI check, behaviour test, docs>" rule`.
    The lead sets the priority; Development closes it with **mx-correct**, showing the rule fails on a ledger case.
