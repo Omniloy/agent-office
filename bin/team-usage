@@ -13,7 +13,7 @@ only classified by their template prefix, as in the lab baseline.
   caps      usage caps hit: API error records with error "rate_limit" in the people's transcripts, per floor and person
   hc        hc send commands the people ran, and how many went to someone of another floor
 Origin: the helpers, load_floors, flow, requests, the prompt classes, PRICES and api_cost are copied from the lab's
-office-improvements/baseline/baseline.py (LAB-6, commit 3d0d02e); requests() takes the owner id from the install instead of a
+the office baseline measurement script the owner's lab uses (not in this repo); requests() takes the owner id from the install instead of a
 fixed name; the transcript scan is baseline's, reduced to cost (with a today bucket), caps and hc targets."""
 import argparse, collections, datetime as dt, glob, json, os, re, statistics as st
 

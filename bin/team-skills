@@ -13,8 +13,8 @@ __OWNER__ turns the hook on once per computer (agents do not run these):
 The floor of a session: $TEAM_DIR (the office starts every persona with it), else the team.json whose personas[].slug
 is the hook's agent_type, else nothing (the owner's own sessions get no note). At most MAX skills, each with __OWNER__'s
 note or else the skill's own description, cut so the note stays under ~800 tokens.
-Origin: the stdin pattern and the floor lookup come from the lab prototype office-improvements/hook/featured-skills.sh
-(LAB-3/LAB-4); install/status follow bin/team-names."""
+Origin: the stdin pattern and the floor lookup come from the lab prototype featured-skills.sh (not in this repo);
+install/status follow bin/team-names."""
 import sys, os, re, json, glob, datetime, shutil
 HOME = os.path.expanduser("~")
 MAX, MAX_CHARS, DESC = 5, 3000, 220

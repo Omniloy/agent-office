@@ -853,7 +853,7 @@ def protocol(pl, repo):
     out.append(A(pick(S, "Artifacts")))
     if f["writesCode"]: out.append(A(pick(S, "Safety for verification tools")))
     for t in ("Guardrails", "Other buildings"): out.append(A(pick(S, t)))
-    out.append(CONTEXT_TEXT)   # LAB-26: the same "Keep the context small" lines as the Dev protocol
+    out.append(CONTEXT_TEXT)   # the same "Keep the context small" lines as the Dev protocol
     if f["mstack"]: out.append(A(pick(S, "Credits")))
     text = "\n".join(x.rstrip() + "\n" for x in out if x)
     # the Miscelaneous floor's routines and report intake are not set up on a new floor

@@ -12,7 +12,7 @@ Nothing is ever deleted here: the copy goes to memory/archive/<slug>-<date>-<tim
 their own file. Sizes are in tokens, estimated as characters / charsPerToken.
 Config ~/.omniloy-team/memory-config.json (all optional): {"limitTokens": 20000, "targetTokens": 10000,
 "charsPerToken": 4, "repeatAfter": 21600 (seconds between reminders to the same person), "off": false,
-"floors": {"team": {"limitTokens": 15000, "targetTokens": 8000}}} — "floors" (LAB-27, optional) gives one floor (the
+"floors": {"team": {"limitTokens": 15000, "targetTokens": 8000}}} — "floors" (optional) gives one floor (the
 id after ~/.omniloy-) its own limit and target; the others keep the top-level values.
 State ~/.omniloy-team/memory-watch.json. Local reads only."""
 import json, os, sys, subprocess, time, datetime, hashlib, shutil

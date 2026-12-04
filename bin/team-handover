@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""team-handover: a fixed member's handover note, kept current when they pass a card or end a session (LAB-27 B3).
+"""team-handover: a fixed member's handover note, kept current when they pass a card or end a session.
 The same five sections as a temp's handover (team-temp), plus the state as JSON, filled from the office's own lists.
 It lives in <team dir>/handover/<herdrName>.md: one current file per person, apart from handovers/ (the temps').
 

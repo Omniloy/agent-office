@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""team-state: what a person was doing, kept across a compaction (LAB-26 A1). Off unless that person's entry in their
+"""team-state: what a person was doing, kept across a compaction. Off unless that person's entry in their
 floor's team.json has "context": {"compactState": true} (usually with "autoCompactWindow": 200000, see team-context).
 
   team-state hook-stop        Claude Code Stop hook: after each turn, write <team dir>/work/state/<person>.md

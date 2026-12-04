@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""team-context: a floor's context settings (LAB-26). Everything is off until the floor's team.json says otherwise.
+"""team-context: a floor's context settings. Everything is off until the floor's team.json says otherwise.
 
 In <team dir>/team.json:
   "context": {
@@ -19,7 +19,7 @@ In <team dir>/team.json:
                                    source (user, floor, plugins), before and after hideSkills
 
 The listing count is an estimate of the text Claude Code puts in the listing (name + description per skill); the real
-cost is measured with a first call (LAB-26 card). TEAM_DIR default: $TEAM_DIR, else ~/.omniloy-team."""
+cost is measured with a first call. TEAM_DIR default: $TEAM_DIR, else ~/.omniloy-team."""
 import sys, os, json, glob, re, shutil, datetime
 HOME = os.path.expanduser("~")
 CFG = os.environ.get("CLAUDE_CONFIG_DIR") or f"{HOME}/.claude"

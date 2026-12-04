@@ -275,7 +275,7 @@ def flush(terms=None):
     return done
 
 
-# ---- context settings (LAB-26): what a floor's team.json "context" block and a person's own "context" change at launch.
+# ---- context settings: what a floor's team.json "context" block and a person's own "context" change at launch.
 # Nothing set = the launch is exactly as before.
 #   floor  "context": {"claudeaiConnectors": false}       -> ENABLE_CLAUDEAI_MCP_SERVERS=false in the person's environment
 #                                                            (the process env: settings.json env is not read for this)

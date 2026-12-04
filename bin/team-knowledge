@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""team-knowledge: a floor's knowledge folder (LAB-27 B2, a pilot for Dev). Off and empty until the floor's team.json has
+"""team-knowledge: a floor's knowledge folder (a pilot for Dev). Off and empty until the floor's team.json has
 "context": {"knowledge": true, "knowledgePruner": "<herdrName>"}. Plain markdown in <team dir>/knowledge/, so __OWNER__
 can open it in Obsidian as a viewer; the agents never depend on the app.
 
@@ -21,7 +21,7 @@ HOME = os.path.expanduser("~")
 TD = os.path.realpath(os.environ.get("TEAM_DIR") or f"{HOME}/.omniloy-team")
 K = f"{TD}/knowledge"; INDEX = f"{K}/INDEX.md"
 HEAD = ["owner", "date", "scope", "when"]
-# Narrow on purpose (LAB-27 review): ordinary Dev text has dates, timestamps, ids, git remotes and npm specs.
+# Narrow on purpose: ordinary Dev text has dates, timestamps, ids, git remotes and npm specs.
 #   e-mail: not git@host:..., not @scope/pkg@version (the domain must end in letters and the address may not be after "/")
 #   phone: a Spanish number (+34 optional, then 6/7/8/9 and 8 digits, spaces allowed), not inside a word, id or number
 BAD = [("an e-mail address", re.compile(r"(?<![\w/@.-])(?!git@)[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b(?![:\w@-])")),
