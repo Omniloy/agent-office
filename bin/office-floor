@@ -37,6 +37,25 @@ def save(d):
     os.makedirs(os.path.dirname(STATE), exist_ok=True); t = STATE + ".tmp"
     json.dump(d, open(t, "w"), indent=2, ensure_ascii=False); os.replace(t, STATE)
 def team_of(port): return f"{HOME}/{FLOORS[port][1]}"
+def chosen_now(port, n, parked, argv):
+    """A parked temp's command line with the model and level saved for it now (team-start's with_choice), so turning
+    the floor on does not bring back a runtime default it ran on by mistake. Anyone else: the command line as parked."""
+    try:
+        sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        import teamlib as L
+        d = team_of(port); t = L.load(f"{d}/team.json", {}) or {}
+        x = next((y for y in L.temps_of(d) if y.get("herdrName") == n), None)
+        rtk = parked.get("labels", {}).get("team.runtime") or (x or {}).get("runtime")
+        rt = (t.get("runtimes") or {}).get(rtk)
+        if not x or not rt or rt.get("promptFromFile"): return argv
+        i = 0
+        if argv and os.path.basename(argv[0]) == "env":   # env KEY=VALUE... program ...
+            i = 1
+            while i < len(argv) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argv[i], re.S): i += 1
+        if i >= len(argv) or os.path.basename(argv[i]) != os.path.basename(rt["argv"][0]): return argv
+        return argv[:i] + L.with_choice(argv[i:], x, rtk, rt, d)
+    except Exception as e:
+        print(f"{n}: saved model not applied ({str(e)[:120]})"); return argv
 def listener(port):
     out = sh("/usr/sbin/lsof", "-nP", f"-iTCP@127.0.0.1:{port}", "-sTCP:LISTEN", "-Fp").stdout.split("\n")[0]
     return int(out[1:]) if out.startswith("p") else None
@@ -53,7 +72,7 @@ def node():
 STANDIN = f"{HOME}/.omniloy-office/team-office/floor-off.mjs"
 def stand_in(port):  # an off floor still answers: it sends people to the building view of a running floor
     if listener(port): return
-    env = {k: v for k, v in os.environ.items() if k not in ("TEAM_DIR", "OFFICE_TOKEN")}; env["PORT"] = port
+    env = {k: v for k, v in os.environ.items() if k not in ("TEAM_DIR", "OFFICE_TOKEN", "HC_TERMINAL_ID", "HC_SCOPE", "HC_TERMINAL_SOCKET")}; env["PORT"] = port   # nor the Herdr terminal of whoever started it
     env["OFFICE_FLOORS"] = json.dumps([[int(p), n] for p, (n, _) in FLOORS.items()])  # where the stand-in sends people
     os.makedirs(f"{HOME}/.omniloy-team/logs", exist_ok=True)
     log = open(f"{HOME}/.omniloy-team/logs/floor-off-{port}.log", "ab")
@@ -142,7 +161,7 @@ def turn_on(port):
         if n in tabs: continue
         if not p["person"] or not p["argv"]: skipped.append(n); continue
         if n in T: print(f"{n}: already running"); continue
-        argv = list(p["argv"])
+        argv = chosen_now(port, n, p, list(p["argv"]))
         if p["session"] and argv:
             if "--resume" in argv:  # drop an earlier --resume <id> <message>
                 i = argv.index("--resume"); argv = argv[:i] + argv[i + 2:]

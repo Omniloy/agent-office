@@ -8,6 +8,9 @@
     across a busy spell in between (the ledger is per person and card, not per stall)
   - a job running under them (Claude says "shell"), Claude saying busy, or a job waiting in a team-queue: working
   - __OWNER__ gets a note only after the lead was told and ownerAfter passed with no sign of work
+  - lead check-in: the lead is told once per idle spell (who, how long, the cards, the last line, the three asks),
+    again only after a new spell and at most maxPings a day; never for someone waiting, never when off, never for
+    the lead themself, not outside watch hours (and then still due in the morning); on by default
 Nothing live is touched: HOME, hc and team-ask are fakes in a temporary folder."""
 import json, os, subprocess, sys, tempfile, time, unittest, datetime, shutil, re
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -68,7 +71,7 @@ class Watch(unittest.TestCase):
                   open(f"{self.cc}/sessions/{self.pids[name]}.json", "w"))
 
     def cfg(self, extra):
-        json.dump({"repeatAfter": 0, "hours": None, "quiet": False, **extra}, open(f"{self.H}/.omniloy-team/watch-config.json", "w"))
+        json.dump({"repeatAfter": 0, "hours": None, "quiet": False, "leadCheckIn": False, **extra}, open(f"{self.H}/.omniloy-team/watch-config.json", "w"))
     def terms(self, t):
         if not hasattr(self, "procs"): self.procs, self.pids = {}, {}
         for n, v in t.items():
@@ -97,6 +100,86 @@ class Watch(unittest.TestCase):
             if a[:1] == ["send"]: out.append(next(x for x in a[1:] if not x.startswith("-")))
         return out
     def state(self): return json.load(open(f"{self.H}/.omniloy-team/watch.json"))
+    def msgs(self, to):
+        """The texts typed into `to`'s terminal."""
+        try: lines = open(f"{self.H}/hc.log").read().splitlines()
+        except FileNotFoundError: return []
+        out = []
+        for l in lines:
+            a = json.loads(l)
+            if a[:1] == ["send"] and next(x for x in a[1:] if not x.startswith("-")) == to: out.append(a[-1])
+        return out
+    def checkins(self): return [m for m in self.msgs("lea") if m.startswith("Watchdog check-in:")]
+    def mark(self, key, waiting):
+        c = json.load(open(f"{self.H}/.omniloy-team/cards.json")); c[key]["waiting"] = waiting
+        json.dump(c, open(f"{self.H}/.omniloy-team/cards.json", "w"))
+
+    def test_lead_checkin_once_per_idle_spell(self):
+        self.cfg({"leadCheckIn": True, "leadCheckInAfter": 600, "repeatAfter": 86400})
+        os.makedirs(f"{self.H}/.omniloy-team/memory")
+        open(self.tr, "a").write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Plan done.\nWaiting for the CI run on DEV-1."}]}}) + "\n")
+        self.age(self.tr, 3600)
+        self.once()
+        self.assertEqual(self.sends(), ["dan", "lea"], "the person's own nudge, and the lead's check-in")
+        ci = self.checkins(); self.assertEqual(len(ci), 1, self.msgs("lea")); m = ci[0]
+        for want in ("Dan (dan) has been idle for 15 min", 'DEV-1 "t"', 'The last thing they wrote: "Waiting for the CI run on DEV-1."',
+                     "really blocked, or only waiting or already done", "give them the next thing to work on", "or tell them to stop",
+                     "team-card pass KEY dan --from lea", "team-card wait KEY --as dan", "team-ask request --from dan", "team-card mine dan",
+                     "~/.omniloy-team/memory/dan-dev.md", "How things work here", "hc send dan"):
+            self.assertIn(want, m.replace(self.H, "~"))
+        self.assertNotIn('.".', m)
+        ev = [e for e in self.state()["events"] if e.get("kind") == "checkin"]
+        self.assertEqual(len(ev), 1); self.assertEqual((ev[0]["agent"], ev[0]["to"], ev[0]["cards"]), ("dan", "lea", ["DEV-1"]))
+        self.assertIn("asked to check in", ev[0]["text"])
+        self.once(); self.once()
+        self.assertEqual(len(self.checkins()), 1, "once per idle spell")
+        open(self.tr, "a").write('{"type":"assistant"}\n'); self.once()   # works again
+        self.assertEqual(self.state()["agents"]["dan"]["status"], "working")
+        self.age(self.tr, 900); self.once()   # a new idle spell, 15 min long
+        self.assertEqual(len(self.checkins()), 2, "a new spell, a new check-in")
+        open(self.tr, "a").write('{"type":"assistant"}\n'); self.once(); self.age(self.tr, 900); self.once()
+        self.assertEqual(len(self.checkins()), 2, "at most maxPings (2) check-ins a day")
+
+    def test_lead_checkin_waits_for_leadCheckInAfter(self):
+        self.cfg({"leadCheckIn": True, "leadCheckInAfter": 1800})
+        self.once(); self.assertEqual(self.checkins(), [], "15 min idle, the check-in is at 30")
+        st = self.state(); st["agents"]["dan"]["idleSince"] = time.time() - 2000; json.dump(st, open(f"{self.H}/.omniloy-team/watch.json", "w"))
+        self.terms({"lea": {"status": "idle", "turn": 3, "status_ms": (time.time() - 900) * 1000}, "dan": {"status": "idle", "turn": 5, "status_ms": (time.time() - 2000) * 1000}})
+        self.once(); self.assertEqual(len(self.checkins()), 1)
+        self.assertIn("idle for 33 min", self.checkins()[0])
+
+    def test_no_checkin_for_someone_waiting(self):
+        self.cfg({"leadCheckIn": True})
+        for w in ({"on": "the client", "kind": "wait"}, {"on": "PR links", "kind": "approval"}):
+            self.mark("DEV-1", w); self.once()
+        self.assertEqual((self.msgs("dan"), self.checkins()), ([], []), "a card marked waiting or approval: no nudge, no check-in (the lead hears only the whole-floor-parked note)")
+        self.mark("DEV-1", None)
+        json.dump({"items": [{"id": 1, "status": "open", "kind": "request", "from": "dan", "to": "__OWNER_ID__", "text": "q"}]}, open(f"{self.H}/.omniloy-team/requests.json", "w"))
+        self.once(); self.assertEqual((self.msgs("dan"), self.checkins()), ([], []), "an open request to the owner: waiting on him")
+
+    def test_no_checkin_when_off(self):
+        self.cfg({"leadCheckIn": False})
+        self.once(); self.once()
+        self.assertEqual(self.sends(), ["dan", "lea"]); self.assertEqual(self.checkins(), [], "only the usual nudges")
+        self.assertFalse([e for e in self.state()["events"] if e.get("kind") == "checkin"])
+
+    def test_on_by_default(self):
+        json.dump({"repeatAfter": 86400, "hours": None, "quiet": False}, open(f"{self.H}/.omniloy-team/watch-config.json", "w"))
+        self.once(); self.assertEqual(len(self.checkins()), 1)
+
+    def test_no_checkin_about_the_lead(self):
+        self.cfg({"leadCheckIn": True})
+        self.card("DEV-1", "lea", age=3600)
+        self.once(); self.once()
+        self.assertEqual(self.sends(), ["lea", "lea"], "the lead is nudged herself")
+        self.assertEqual(self.checkins(), [], "no check-in about the lead")
+
+    def test_no_checkin_outside_watch_hours_then_in_the_morning(self):
+        h = datetime.datetime.now().hour
+        self.cfg({"leadCheckIn": True, "hours": [(h + 1) % 24, (h + 2) % 24]})
+        self.once(); self.assertEqual(self.sends(), [], "night: nobody is messaged")
+        self.cfg({"leadCheckIn": True, "repeatAfter": 86400}); self.once()
+        self.assertEqual(len(self.checkins()), 1, "still due once the hours allow it")
 
     def test_person_first_then_lead_then_nothing(self):
         self.once(); self.assertEqual(self.sends(), ["dan"], "the first nudge goes to the person")

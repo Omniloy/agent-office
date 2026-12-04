@@ -130,6 +130,7 @@ for team, t, _ in L.teams(admin=True):   # the floors and the admin
                 if r.get("promptFromFile"): continue
                 w, i = last_session(mk(r)[0], team, p["slug"])
                 if i and w > when: when, sid, rk, argv = w, i, k, mk(r)
+        argv = L.with_choice(argv, p, rk, t["runtimes"][rk], team)   # their saved model and level on that runtime, not its default
         if sid:
             argv += ["--resume", sid, NOTE + ("\n\n" + SAY[name] if name in SAY else "")]
             how = f"resumed conversation {sid[:8]} from {datetime.datetime.fromtimestamp(when):%Y-%m-%d %H:%M}" + (f" on {rk}" if rk != p.get("runtime") else "")

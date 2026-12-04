@@ -24,6 +24,9 @@ What it starts, in the floor's Herdr space and tab, from the team folder:
     folder would also reach every Codex reviewer there). The runtime says how that message goes in: as the last argument
     (default), after "promptFlag" (opencode: "--prompt"), or typed in once it is up ("firstMessage": "type", Hermes).
 
+Skills someone turned off on a runtime (team-skills <who> --off NAME: "skillsOff": {"<runtime>": [...]} in their
+entry) are left out when they start, each CLI its own way (skill_args, skill_env).
+
 The model and reasoning level are kept per runtime (`harness` in their entry: {"codex": {"model": "gpt-6.2-sol",
 "effort": "high"}}), so moving someone back to a runtime brings back what they had there. Each CLI takes them its own
 way (KNOWN below); a runtime can say otherwise with "modelArgs"/"effortArgs" ({model}, {effort}) and list "models"/"efforts".
@@ -236,6 +239,22 @@ def chosen(p, rtk, rt):
     h = dict(((p.get("harness") or {}).get(rtk)) or {})
     if not h.get("model") and p.get("model") and cli_of(rt) == "claude": h["model"] = p["model"]
     return h
+def with_choice(argv, p, rtk, rt, d=None):
+    """argv (the program first) with the model and level saved for this runtime put in: a value the runtime's argv
+    already names (its default --model) is replaced, else the flags go right after the program. Every launcher that
+    builds a command line itself (omniloy-team, office-up, office-floor on) goes through this, as plan() does."""
+    argv = list(argv); c, h = caps(rt), chosen(p, rtk, rt)
+    for k, key in (("model", "modelArgs"), ("effort", "effortArgs")):
+        args = c.get(key)
+        if not h.get(k) or not args: continue
+        if args[0] in argv[1:] and len(args) == 2 and args[0] != "-c": argv[argv.index(args[0], 1) + 1] = args[1].replace("{" + k + "}", h[k])   # the runtime already names one
+        else: argv[1:1] = [x.replace("{" + k + "}", h[k]) for x in args]
+    off = skills_off(p, rtk)
+    if off and not d and c["cli"] == "pi":   # a launcher that did not say: the person's floor folder (their session's cwd)
+        hit = find(p.get("herdrName"))
+        d = hit[0] if hit else os.getcwd()
+    argv[1:1] = skill_args(c["cli"], off, d, rt)
+    return argv
 
 def own_conversation(cmd, d, p, temp):
     """The newest Claude conversation that is this person's, on the account `cmd` uses, or None. A temp shares its
@@ -284,16 +303,41 @@ def program(cmd):
         if os.access(f"{d}/{cmd}", os.X_OK): return f"{d}/{cmd}"
     return None
 
+SKILL_NAME = re.compile(r"[A-Za-z0-9._:-]{1,100}")
+def skills_off(p, rtk):
+    """The skills this person has turned off on this runtime (team-skills --off): "skillsOff": {"<runtime>": [...]}."""
+    v = (p.get("skillsOff") or {}).get(rtk) if isinstance(p.get("skillsOff"), dict) else None
+    return sorted({x for x in v if isinstance(x, str) and SKILL_NAME.fullmatch(x)}) if isinstance(v, list) else []
+def skills_tool():
+    """team-skills, next to this tool, as a module: where each CLI finds its skills."""
+    import importlib.machinery, importlib.util
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "team-skills")
+    l = importlib.machinery.SourceFileLoader("team_skills", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
+def skill_args(cli, off, d, rt):
+    """Each CLI's own way to leave some skills out of one session (team-skills' doc says where each comes from):
+    Claude Code a --settings skillOverrides "off"; Codex a skills.config override per name; pi --no-skills and a
+    --skill for each one it keeps. opencode takes it from the environment (skill_env); Hermes and Antigravity have no
+    per-session way."""
+    if not off: return []
+    if cli == "claude": return ["--settings", json.dumps({"skillOverrides": {n: "off" for n in off}}, separators=(",", ":"))]
+    if cli == "codex": return ["-c", "skills.config=[" + ",".join(f'{{name="{n}",enabled=false}}' for n in off) + "]"]
+    if cli == "pi":
+        out = ["--no-skills"]
+        for path in skills_tool().kept_dirs("pi", d, rt, rt["argv"][0], off): out += ["--skill", path]
+        return out
+    return []
+def skill_env(p, rtk, rt):
+    """KEY=VALUE words for `env`: opencode reads OPENCODE_CONFIG_CONTENT as config over its own files, and a
+    permission.skill "deny" hides that skill from the model for that session only."""
+    off = skills_off(p, rtk)
+    if not off or cli_of(rt) != "opencode": return []
+    return ["OPENCODE_CONFIG_CONTENT=" + json.dumps({"permission": {"skill": {n: "deny" for n in off}}}, separators=(",", ":"))]
+
 def plan(d, t, p, temp, rtk, fresh, term):
     """(argv, how, Claude session id or None, a first message to type in once it is up or None)"""
     rt = t["runtimes"][rtk]; n = p["herdrName"]; team = L.short(d)
     argv = [s.replace("{slug}", p.get("agentSlug") or p["slug"]).replace("{teamDir}", d) for s in rt["argv"]]
-    c, h = caps(rt), chosen(p, rtk, rt)
-    for k, key in (("model", "modelArgs"), ("effort", "effortArgs")):
-        args = c.get(key)
-        if not h.get(k) or not args: continue
-        if args[0] in argv[1:] and len(args) == 2 and args[0] != "-c": argv[argv.index(args[0], 1) + 1] = args[1].replace("{" + k + "}", h[k])   # the runtime already names one
-        else: argv[1:1] = [x.replace("{" + k + "}", h[k]) for x in args]
+    argv = with_choice(argv, p, rtk, rt, d)
     if temp: kick = p.get("kickoff") or TEMP_KICKOFF.format(name=n, of=p.get("of", ""), ticket=p.get("ticket", ""), team=team, why="")
     else: kick = (p.get("kickoff") or KICKOFF).replace("{team}", team)
     if rt.get("promptFromFile"):   # any CLI but Claude Code: the instructions and the start message are its first message
@@ -386,7 +430,7 @@ def main(a):
     prefix = t.get("tabPrefix", "team-"); codex = bool(t["runtimes"][rtk].get("promptFromFile"))
     if "--dry" in flags:
         print(f"{who} ({p['name']}) on {rtk}: {how}" + (" after ending the running session" if live(term) else ""))
-        print("  cwd " + L.short(d) + "\n  " + " ".join(x if len(x) < 80 else x[:60] + "…" for x in argv)); return
+        print("  cwd " + L.short(d) + "\n  " + " ".join(x if len(x) < 80 else x[:60] + "…" for x in [*skill_env(p, rtk, t["runtimes"][rtk]), *argv])); return
     if rtk != p.get("runtime") or changed: save_runtime(d, who, temp, rtk, model, effort)
     if live(term) and not stop(who): die(f"{who}'s session did not end (hc kill {who}); nothing was started")
     sh(HC, "kill", who)   # a finished terminal with the same name would take the name
@@ -396,7 +440,7 @@ def main(a):
     exe = program(argv[0])
     if not exe: die(f"{argv[0]} is not installed (not on PATH, nor in the usual npm, nvm, bun or uv folders): install it, or put its full path in the runtime's argv")
     argv = [exe, *argv[1:]]
-    r = sh(HC, "run", "--bg", "--keep", "--no-parent", "--name", who, "--cwd", d, *labels, "--", "env", f"TEAM_DIR={d}", *env_of(t["runtimes"][rtk]), *argv)
+    r = sh(HC, "run", "--bg", "--keep", "--no-parent", "--name", who, "--cwd", d, *labels, "--", "env", f"TEAM_DIR={d}", *env_of(t["runtimes"][rtk]), *skill_env(p, rtk, t["runtimes"][rtk]), *argv)
     if r.returncode: die(f"{who} did not start: {(r.stderr or r.stdout).strip()[:300]}")
     if typein:   # a CLI that takes no first message on its command line: type it in once it is up
         typed = False

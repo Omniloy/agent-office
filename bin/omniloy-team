@@ -61,7 +61,7 @@ elif cmd == "start":
         p = P[n]
         if n in r and r[n].get("state") == "live": print(f"{n} already running"); continue
         rt = t["runtimes"][p["runtime"]]
-        argv = [x.replace("{slug}", p["slug"]).replace("{teamDir}", TEAM) for x in rt["argv"]]
+        argv = L.with_choice([x.replace("{slug}", p["slug"]).replace("{teamDir}", TEAM) for x in rt["argv"]], p, p["runtime"], rt, TEAM)   # their saved model and level
         how = "fresh"
         if rt.get("promptFromFile"):
             body = open(os.path.expanduser(f'~/.claude/agents/{p["slug"]}.md')).read().split("---", 2)[2]
