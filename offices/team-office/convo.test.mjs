@@ -9,7 +9,7 @@ import path from 'node:path';
 const H = fs.mkdtempSync(path.join(os.tmpdir(), 'convo-'));
 process.env.CODEX_HOME = path.join(H, 'codex'); process.env.PI_CODING_AGENT_DIR = path.join(H, 'pi');
 process.env.HERMES_HOME = path.join(H, 'hermes'); process.env.XDG_DATA_HOME = path.join(H, 'share');
-const { busyFrom, cliOf, findSession, conversation } = await import('./convo.mjs');
+const { busyFrom, cliOf, findSession, conversation, harnessOf } = await import('./convo.mjs');
 const { DatabaseSync } = await import('node:sqlite');
 const T0 = Date.now(), cwd = path.join(H, 'team'); fs.mkdirSync(cwd);
 const term = { cwd, created_ms: T0 - 5000 };
@@ -106,5 +106,30 @@ test('in a turn or not, for a CLI Herdr does not know', () => {
   assert.equal(busyFrom([{ role: 'user', ts: now - 3600_000 }], now), false, 'asked an hour ago with no answer: it stopped');
   assert.equal(busyFrom([], now), false);
 });
+
+test('the model and reasoning level each session last used', async () => {
+  const f = path.join(H, 'claude.jsonl');
+  fs.writeFileSync(f, jl([
+    { type: 'assistant', message: { model: 'claude-sonnet-5-5', content: [] } },
+    { type: 'api-request', querySource: 'repl_main_thread', params: { model: 'claude-opus-5-5', output_config: { effort: 'high' } } },
+    { type: 'api-request', querySource: 'compact', params: { model: 'claude-haiku-5-5' } },
+  ]));
+  assert.deepEqual(await harnessOf('claude', f), { model: 'claude-opus-5-5', effort: 'high', provider: '' });
+  fs.appendFileSync(f, jl([{ type: 'api-request', querySource: 'repl_main_thread:x', params: { model: 'claude-fable-5-2', output_config: { effort: 'max' } } }]));
+  assert.equal((await harnessOf('claude', f)).model, 'claude-fable-5-2', 'a /model since then shows');
+  const x = path.join(H, 'codex.jsonl'), big = { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'x'.repeat(1_000_000) }] } };
+  fs.writeFileSync(x, jl([{ type: 'turn_context', payload: { model: 'gpt-6.2-sol', collaboration_mode: { settings: { reasoning_effort: 'max' } } } }, big, big, big, big, big]));
+  assert.deepEqual(await harnessOf('codex', x), { model: 'gpt-6.2-sol', effort: 'max', provider: '' }, 'named only at the turn start, megabytes back');
+  const p = path.join(H, 'pi.jsonl');
+  fs.writeFileSync(p, jl([{ type: 'model_change', provider: 'openai', modelId: 'gpt-x' }, { type: 'thinking_level_change', thinkingLevel: 'high' }]));
+  assert.deepEqual(await harnessOf('pi', p), { model: 'gpt-x', effort: 'high', provider: 'openai' });
+  const oc = await findSession('opencode', term, 'ana');
+  const db = new DatabaseSync(splitDb(oc)); db.prepare('INSERT INTO message VALUES (?, ?, ?)').run('msg_9', 'ses_1', JSON.stringify({ role: 'assistant', modelID: 'kimi-k3', providerID: 'openrouter', variant: 'high' })); db.close();
+  assert.deepEqual(await harnessOf('opencode', oc), { model: 'kimi-k3', provider: 'openrouter', effort: 'high' });
+  const hdb = new DatabaseSync(path.join(H, 'hermes', 'state.db')); hdb.exec('ALTER TABLE sessions ADD COLUMN model TEXT; ALTER TABLE sessions ADD COLUMN model_config TEXT');
+  hdb.prepare('UPDATE sessions SET model = ?, model_config = ? WHERE id = ?').run('hermes-5', '{"reasoning_effort":"low"}', 'h1'); hdb.close();
+  assert.deepEqual(await harnessOf('hermes', await findSession('hermes', term, 'ana')), { model: 'hermes-5', effort: 'low' });
+});
+const splitDb = (x) => x.slice(0, x.lastIndexOf('@'));
 
 test.after(() => fs.rmSync(H, { recursive: true, force: true }));

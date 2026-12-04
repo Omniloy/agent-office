@@ -109,6 +109,33 @@ class Start(unittest.TestCase):
         sent = [json.loads(l) for l in open(f"{self.H}/sent.log")]
         self.assertEqual(sent[0][0], "daniel2"); self.assertIn("Your Herdr name is `daniel2`", sent[0][1]); self.assertIn("DEV-7", sent[0][1])
 
+    def test_model_and_level_per_runtime(self):
+        self.run_("daniel", "--runtime", "codex", "--model", "gpt-x", "--effort", "high")
+        a = self.terms()["daniel"]["argv"]
+        self.assertEqual(a[2:7], ["codex", "-c", 'model_reasoning_effort="high"', "-m", "gpt-x"])
+        p = json.load(open(f"{self.D}/team.json"))["personas"][0]
+        self.assertEqual(p["harness"], {"codex": {"model": "gpt-x", "effort": "high"}}, "kept for that runtime")
+        self.run_("daniel", "--runtime", "claude", "--restart")
+        a = self.terms()["daniel"]["argv"]; self.assertNotIn("gpt-x", a, "a Codex model never reaches Claude")
+        self.run_("daniel", "--runtime", "claude", "--effort", "max", "--restart")
+        a = self.terms()["daniel"]["argv"]; self.assertEqual(a[2:5], ["claude", "--effort", "max"])
+        self.run_("daniel", "--runtime", "codex", "--effort", "", "--restart")
+        a = self.terms()["daniel"]["argv"]; self.assertEqual(a[2:5], ["codex", "-m", "gpt-x"], "back on Codex with its model; the level cleared")
+        i = json.loads(self.run_("daniel", "--info").stdout)
+        self.assertEqual(i["runtime"], "codex"); self.assertTrue(i["running"])
+        by = {r["key"]: r for r in i["runtimes"]}
+        self.assertEqual((by["codex"]["model"], by["codex"]["effort"]), ("gpt-x", "")); self.assertEqual(by["claude"]["effort"], "max")
+        self.assertFalse(by["hermes"]["takesEffort"]); self.assertIn("max", by["claude"]["efforts"])
+        self.assertIn("own settings", self.run_("daniel", "--runtime", "hermes", "--effort", "high", ok=False).stderr)
+        self.assertIn("levels", self.run_("daniel", "--runtime", "claude", "--effort", "huge", ok=False).stderr)
+        self.assertIn("only", self.run_("daniel", "--model", "x;rm -rf", ok=False).stderr)
+
+    def test_a_temps_older_claude_model(self):
+        lst = json.load(open(f"{self.D}/temps.json")); lst[0]["model"] = "opus"; json.dump(lst, open(f"{self.D}/temps.json", "w"))
+        self.run_("daniel2"); a = self.terms()["daniel2"]["argv"]; self.assertEqual(a[a.index("--model") + 1], "opus")
+        self.run_("daniel2", "--model", "sonnet", "--restart"); a = self.terms()["daniel2"]["argv"]; self.assertEqual(a[a.index("--model") + 1], "sonnet")
+        x = json.load(open(f"{self.D}/temps.json"))[0]; self.assertNotIn("model", x); self.assertEqual(x["harness"]["claude"]["model"], "sonnet")
+
 
 if __name__ == "__main__":
     unittest.main()

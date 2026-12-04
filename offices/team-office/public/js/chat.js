@@ -223,15 +223,45 @@ html:not(.phone).chat-person #panel { visibility: hidden; pointer-events: none; 
 #chat .wklist button:hover { background: rgba(255, 255, 255, .09); }
 #chat .wklist span { min-width: 0; flex: 1; } #chat .wklist b { display: block; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #chat .wklist small { display: block; font-size: 12px; color: var(--muted, #9aa4bd); }
 #chat .wklist .empty { padding: 26px 10px; text-align: center; font-size: 13px; color: var(--muted, #9aa4bd); }
+/* the harness they run on, next to the name: its mark, the model and the reasoning level; a tap opens Setup */
+#chat .who .nmrow { display: flex; align-items: center; gap: 8px; min-width: 0; }
+#chat .hx { display: none; align-items: center; gap: 5px; min-width: 0; padding: 2px 8px 2px 3px; border-radius: 99px; border: 1px solid var(--line, rgba(255,255,255,.14)); background: rgba(255, 255, 255, .05); color: var(--muted, #aab3c9); font: 500 11.5px var(--sans, system-ui, sans-serif); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+#chat .hx.on { display: inline-flex; } #chat .hx:hover { color: var(--text, #e8eaf2); background: rgba(255, 255, 255, .1); }
+#chat .hx b { font-weight: 600; color: var(--text, #e8eaf2); } #chat .hx span { overflow: hidden; text-overflow: ellipsis; }
+#chat.ro .hx { pointer-events: none; }
+.hxm { width: 16px; height: 16px; flex: none; display: block; }
+#chat .setup { display: none; flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 14px 16px 18px; }
+#chat.stp .setup { display: block; } #chat.stp .log, #chat.stp .need, #chat.stp form, #chat.stp .detail, #chat.stp .artview, #chat.stp .now, #chat.stp .wkbar, #chat.stp .wkhead, #chat.stp .wklist { display: none !important; }
+#chat .setup h4 { margin: 0 0 10px; font: 600 12px var(--sans, system-ui, sans-serif); letter-spacing: .06em; text-transform: uppercase; color: var(--muted, #8d97b0); }
+#chat .setup .cur { display: flex; align-items: center; gap: 10px; padding: 12px; margin-bottom: 18px; border-radius: 12px; background: rgba(255, 255, 255, .05); border: 1px solid var(--line, rgba(255,255,255,.1)); }
+#chat .setup .cur .hxm { width: 28px; height: 28px; } #chat .setup .cur b { display: block; font-size: 15px; } #chat .setup .cur small { display: block; font-size: 12px; color: var(--muted, #8d97b0); }
+#chat .setup .rts { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin-bottom: 18px; }
+#chat .setup .rts button { display: flex; align-items: center; gap: 9px; min-height: 46px; padding: 6px 10px; border-radius: 11px; border: 1px solid var(--line, rgba(255,255,255,.14)); background: rgba(255, 255, 255, .03); color: inherit; font: 500 13.5px var(--sans, system-ui, sans-serif); text-align: left; cursor: pointer; }
+#chat .setup .rts button .hxm { width: 22px; height: 22px; } #chat .setup .rts button small { display: block; font-size: 11px; color: var(--muted, #8d97b0); }
+#chat .setup .rts button.on { border-color: var(--accent, #7c9cff); background: rgba(124, 156, 255, .12); }
+#chat .setup label { display: block; margin-bottom: 14px; font-size: 13px; color: var(--muted, #aab3c9); }
+#chat .setup input, #chat .setup select { display: block; width: 100%; box-sizing: border-box; margin-top: 6px; min-height: 40px; padding: 0 11px; border-radius: 10px; border: 1px solid var(--line, rgba(255,255,255,.16)); background: rgba(255, 255, 255, .05); color: var(--text, #e8eaf2); font: 14px var(--sans, system-ui, sans-serif); }
+#chat .setup select option { background: #171b28; }
+#chat .setup .lv { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+#chat .setup .lv button { min-height: 34px; padding: 0 12px; border-radius: 99px; border: 1px solid var(--line, rgba(255,255,255,.16)); background: transparent; color: inherit; font: 500 13px var(--sans, system-ui, sans-serif); cursor: pointer; }
+#chat .setup .lv button.on { border-color: var(--accent, #7c9cff); background: rgba(124, 156, 255, .16); color: var(--text, #e8eaf2); }
+#chat .setup .note { font-size: 12.5px; line-height: 1.45; color: var(--muted, #8d97b0); margin: 4px 0 14px; }
+#chat .setup .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+#chat .setup .acts button { min-height: 40px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--line, rgba(255,255,255,.16)); background: transparent; color: inherit; font: 600 14px var(--sans, system-ui, sans-serif); cursor: pointer; }
+#chat .setup .acts .pri { background: var(--accent, #7c9cff); border-color: var(--accent, #7c9cff); color: #0c1020; } #chat .setup .acts .yes { background: #ef4444; border-color: #ef4444; color: #fff; }
+#chat .setup .acts button:disabled { opacity: .5; cursor: default; }
+#chat .setup .ask { width: 100%; font-size: 13.5px; line-height: 1.45; margin-bottom: 4px; }
+#chat .setup .msg { margin-top: 12px; font-size: 13px; line-height: 1.45; color: var(--muted, #aab3c9); white-space: pre-wrap; } #chat .setup .msg.bad { color: #fca5a5; }
+html:not(.phone) #chat.person[data-sec="setup"] .menu [data-tab="setup"] { color: var(--text, #e8eaf2); border-bottom-color: var(--accent, #7c9cff); }
 body.embed #chat { display: none !important; }`;
   document.head.append(css);
 
   const box = document.createElement('div');
   box.id = 'chat'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-labelledby', 'chat-nm');
-  box.innerHTML = `<header><button type="button" class="back" aria-label="Back">‹</button><div class="av"></div><div class="who"><b class="nm" id="chat-nm"></b><small></small></div><button type="button" class="stop" title="Stop what they are doing">Stop</button><button type="button" class="arts none" aria-label="Their artifacts" title="Pages they have published"><svg viewBox="0 0 24 24"><path d="M7 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-10A.5.5 0 0 1 7 20z"/><path d="M14 3.5V8h4M10 12.5h5M10 16h5"/></svg><i></i></button><button type="button" class="dots" aria-label="More about them">⋯</button><button type="button" class="x" aria-label="Close">✕</button></header>
-<div class="menu"><button type="button" class="chat" data-tab="">Chat</button><button type="button" data-tab="overview">Overview</button><button type="button" data-tab="activity">Activity</button><button type="button" data-tab="terminal">Live screen</button><button type="button" data-tab="notes">Notes</button></div>
+  box.innerHTML = `<header><button type="button" class="back" aria-label="Back">‹</button><div class="av"></div><div class="who"><div class="nmrow"><b class="nm" id="chat-nm"></b><button type="button" class="hx" title="What they run on: harness, model and reasoning level (tap to change)"></button></div><small></small></div><button type="button" class="stop" title="Stop what they are doing">Stop</button><button type="button" class="arts none" aria-label="Their artifacts" title="Pages they have published"><svg viewBox="0 0 24 24"><path d="M7 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-10A.5.5 0 0 1 7 20z"/><path d="M14 3.5V8h4M10 12.5h5M10 16h5"/></svg><i></i></button><button type="button" class="dots" aria-label="More about them">⋯</button><button type="button" class="x" aria-label="Close">✕</button></header>
+<div class="menu"><button type="button" class="chat" data-tab="">Chat</button><button type="button" data-tab="overview">Overview</button><button type="button" data-tab="activity">Activity</button><button type="button" data-tab="terminal">Live screen</button><button type="button" data-tab="notes">Notes</button><button type="button" data-tab="setup">Setup</button></div>
 <button type="button" class="need">Needs your answer ›</button>
-<button type="button" class="wkhead"></button><div class="log"></div><div class="wklist"></div><div class="detail"></div><div class="artview"></div><div class="now"></div><button type="button" class="wkbar"></button><div class="err" role="status" aria-live="polite"></div>
+<button type="button" class="wkhead"></button><div class="log"></div><div class="wklist"></div><div class="detail"></div><div class="artview"></div><div class="setup"></div><div class="now"></div><button type="button" class="wkbar"></button><div class="err" role="status" aria-live="polite"></div>
 <form><textarea rows="1" placeholder="Message" enterkeyhint="send"></textarea><button type="submit" class="go" title="Send"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form>`;
   document.body.append(box);
   const log = $('.log', box), nm = $('.nm', box), sub = $('.who small', box), av = $('.av', box), ta = $('textarea', box), err = $('.err', box);
@@ -295,7 +325,7 @@ body.embed #chat { display: none !important; }`;
   const shots = (h) => (window.compose ? window.compose.shots(h) : h); // attached pictures show as pictures
   let who = '', file = '', pos = 0, timer = 0, open = false, run = 0, pending = [], lastStep = null, target = '', sec = '', status = '', currentMenu = null;
   let wk = '', wkl = false, workers = [], doing = ''; // the helper whose log is showing ('' = the person), whether their list is up, and who they are
-  const SEC = { overview: 'Overview', activity: 'Activity', terminal: 'Live screen', notes: 'Notes', artifacts: 'Artifacts' }, holder = $('.detail', box), artsB = $('.arts', box), artView = $('.artview', box);
+  const SEC = { overview: 'Overview', activity: 'Activity', terminal: 'Live screen', notes: 'Notes', artifacts: 'Artifacts', setup: 'Setup' }, holder = $('.detail', box), artsB = $('.arts', box), artView = $('.artview', box);
   let arts = [], asking = '';
   const menu = $('.menu', box), need = $('.need', box), panel = $('#panel'), root = document.documentElement;
   const qs = () => (target ? `&name=${encodeURIComponent(target)}` : '') + (wk ? `&worker=${encodeURIComponent(wk)}` : '');
@@ -337,6 +367,7 @@ body.embed #chat { display: none !important; }`;
           const pre = $('pre', s); if (pre.textContent !== (r.screen || '')) { pre.textContent = r.screen || ''; pre.scrollTop = pre.scrollHeight; }
           if (!r.live) s.remove();
         } else $('.scr', log)?.remove();
+        paintHarness(r.harness || (r.cli ? { cli: r.cli } : null), r.live);
         paintMenu(r.menu || null);
         if (r.live) $('.note', log)?.remove(); // started again: the note no longer holds
         else if (!$('.note', log)) { const n = document.createElement('div'); n.className = 'note'; n.textContent = `${r.person.name} is not running in Herdr right now.${r.person.admin ? ' Start him on the computer with: omniloy-admin start' : ''}`; log.append(n); }
@@ -364,7 +395,7 @@ body.embed #chat { display: none !important; }`;
     if (name !== target || !open) menu.classList.remove('on');
     section('');
     box.dataset.who = name;
-    if (name !== target) { const from = target; drafts.set(from, ta.value); if (!name && from && office().select) office().select(null); /* from a person to the superadmin: let go of the person too */ wk = ''; wkl = false; workers = []; box.classList.remove('wkv', 'wkl'); paintWorkers(); status = ''; target = name; who = ''; file = ''; pos = 0; pending = []; lastStep = null; log.innerHTML = ''; nm.textContent = ''; sub.textContent = ''; av.textContent = ''; av.style.background = 'transparent'; err.textContent = ''; need.classList.remove('on'); box.classList.remove('working'); currentMenu = null; ta.value = drafts.get(name) || ''; grow(); composeHint(); }
+    if (name !== target) { const from = target; drafts.set(from, ta.value); if (!name && from && office().select) office().select(null); /* from a person to the superadmin: let go of the person too */ wk = ''; wkl = false; workers = []; box.classList.remove('wkv', 'wkl'); paintWorkers(); status = ''; target = name; who = ''; file = ''; pos = 0; pending = []; lastStep = null; log.innerHTML = ''; nm.textContent = ''; sub.textContent = ''; av.textContent = ''; av.style.background = 'transparent'; err.textContent = ''; need.classList.remove('on'); box.classList.remove('working'); currentMenu = null; paintHarness(null); setupInfo = null; setupPick = null; setupBase = ''; ta.value = drafts.get(name) || ''; grow(); composeHint(); }
     box.classList.toggle('person', !!target); box.classList.toggle('admin', !target); paintArts();
     open = true; box.classList.add('on'); root.classList.add('chat-on'); root.classList.toggle('chat-person', !!target); dispatchEvent(new Event('office-chat'));
     clearTimeout(timer); poll(++run);
@@ -389,10 +420,10 @@ body.embed #chat { display: none !important; }`;
   function section(tab) {
     menu.classList.remove('on');
     const asks = $('#asks'), body = $('#pbody'), comp = $('#composer');
-    if (tab === 'artifacts') { if (asks && body && comp && body.parentNode === holder) { comp.before(asks); comp.before(body); } }
+    if (tab === 'artifacts' || tab === 'setup') { if (asks && body && comp && body.parentNode === holder) { comp.before(asks); comp.before(body); } }
     else if (tab && asks && body) { holder.append(asks, body); const b = document.querySelector(`#tabs [data-tab="${tab}"]`); if (b) b.click(); }
     else { tab = ''; if (asks && body && comp && body.parentNode === holder) { comp.before(asks); comp.before(body); } }
-    sec = tab; box.dataset.sec = sec; asking = ''; box.classList.toggle('sec', !!sec && sec !== 'artifacts'); box.classList.toggle('art', sec === 'artifacts'); if (sec === 'artifacts') { paintArts(); loadArts(); } sub.textContent = sec ? SEC[sec] : status; if (sec) sub.classList.remove('work');
+    sec = tab; box.dataset.sec = sec; asking = ''; box.classList.toggle('sec', !!sec && sec !== 'artifacts' && sec !== 'setup'); box.classList.toggle('stp', sec === 'setup'); if (sec === 'setup') loadSetup(); box.classList.toggle('art', sec === 'artifacts'); if (sec === 'artifacts') { paintArts(); loadArts(); } sub.textContent = sec ? SEC[sec] : status; if (sec) sub.classList.remove('work');
     if (!sec && open) log.scrollTop = log.scrollHeight;
   }
   // ---------------------------------------------------------------- workers: the sub-agents and workflow agents they have running
@@ -581,6 +612,102 @@ body.embed #chat { display: none !important; }`;
   // ---------------------------------------------------------------- artifacts: the pages people publish with `team-artifact`
   const mineOf = (name) => arts.filter((x) => x.owner === name);
   const when = (t) => { const d = new Date(t); return isNaN(d) ? '' : d.toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
+  // ---------------------------------------------------------------- harness: what they run on, and changing it (Setup)
+  // The chip by the name says the CLI, the model and the reasoning level the session last used (read from its own log by
+  // the office, so a /model typed in the terminal shows too). Setup lists the runtimes their floor offers (team-start
+  // --info) and saves a change with team-start: their entry keeps it, and they start again on it.
+  const MARKS = {
+    claude: '<svg class="hxm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="12" fill="#d97757"/><path d="M12 4.5v15M4.5 12h15M6.7 6.7l10.6 10.6M17.3 6.7 6.7 17.3" stroke="#fff" stroke-width="2.1" stroke-linecap="round"/></svg>',
+    codex: '<svg class="hxm" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0b0b0f" stroke="#fff" stroke-opacity=".35"/><path d="m6.5 8.5 3.5 3.5-3.5 3.5M12 16h5.5" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    opencode: '<svg class="hxm" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#211e1e"/><rect x="7" y="6" width="10" height="12" fill="none" stroke="#f1ecec" stroke-width="2"/><rect x="9" y="10" width="6" height="6" fill="#6e6a6a"/></svg>',
+    pi: '<svg class="hxm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="12" fill="#7c5cff"/><path d="M6.5 8.5h11M9.5 8.5v9M14.5 8.5v7.2c0 1 .6 1.6 1.7 1.3" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round"/></svg>',
+    hermes: '<svg class="hxm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="12" fill="#c9a227"/><path d="M12 5v14M8 9c2-2.5 6-2.5 8 0M7.5 6.5 4.5 5M16.5 6.5l3-1.5" stroke="#1b1606" stroke-width="2" fill="none" stroke-linecap="round"/></svg>',
+  };
+  const CLI_NAME = { claude: 'Claude Code', codex: 'Codex', opencode: 'opencode', pi: 'pi', hermes: 'Hermes' };
+  const markOf = (cli) => MARKS[cli] || `<svg class="hxm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="12" fill="#3b4256"/><text x="12" y="16.5" text-anchor="middle" font-size="13" font-weight="700" fill="#fff" font-family="system-ui">${esc(String(cli || '?').slice(0, 1).toUpperCase())}</text></svg>`;
+  const modelName = (m) => { // claude-opus-5-5 -> Opus 5.5, gpt-6.2-sol -> GPT-6.2-Sol, anthropic/x -> x
+    m = String(m || '').split('/').pop().replace(/\[[^\]]*\]$/, '');
+    const c = /^claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-\d{8})?$/.exec(m); if (c) return `${c[1][0].toUpperCase()}${c[1].slice(1)} ${c[2]}${c[3] ? `.${c[3]}` : ''}`;
+    if (/^(opus|sonnet|haiku|fable)$/.test(m)) return m[0].toUpperCase() + m.slice(1);
+    return m.split('-').map((x) => (/^gpt$/i.test(x) ? 'GPT' : /^[a-z]/.test(x) && x.length > 2 ? x[0].toUpperCase() + x.slice(1) : x)).join('-');
+  };
+  const hxBtn = $('.hx', box), setupEl = $('.setup', box);
+  let harness = null, setupInfo = null, setupPick = null, setupBase = '', setupState = '', setupMsg = '', setupBad = false;
+  function paintHarness(h) {
+    if (wk) return; // a helper's log: the chip stays the person's
+    harness = h && h.cli ? h : null;
+    const html = harness ? `${markOf(harness.cli)}<span>${harness.model ? `<b>${esc(modelName(harness.model))}</b>` : esc(CLI_NAME[harness.cli] || harness.cli)}${harness.effort ? ` · ${esc(harness.effort)}` : ''}</span>` : '';
+    if (hxBtn.dataset.html !== html) { hxBtn.dataset.html = html; hxBtn.innerHTML = html; }
+    hxBtn.classList.toggle('on', !!harness && !!target);
+    hxBtn.title = harness ? `${CLI_NAME[harness.cli] || harness.cli}${harness.model ? ` · ${harness.model}` : ''}${harness.effort ? ` · reasoning ${harness.effort}` : ''}${box.classList.contains('ro') ? '' : ' (tap to change)'}` : '';
+    if (sec === 'setup') paintSetup();
+  }
+  hxBtn.onclick = () => { if (target && !box.classList.contains('ro')) section(sec === 'setup' ? '' : 'setup'); };
+  async function loadSetup() {
+    const name = target; if (!name) return;
+    if (!setupInfo) { setupMsg = ''; setupBad = false; paintSetup(); }
+    let r; try { r = await api(`/api/chat/harness?name=${encodeURIComponent(name)}`); } catch (e) { r = { error: e.message }; }
+    if (name !== target) return;
+    if (r && r.runtimes) { setupInfo = r; if (!setupPick || setupState === 'done') { setupPick = pickOf(r, r.runtime); setupBase = JSON.stringify(setupPick); } }
+    else { setupMsg = (r && r.error) || 'Could not read their setup'; setupBad = true; }
+    paintSetup();
+  }
+  const pickOf = (info, key) => { // what is saved for that runtime; on the one they run now, what the session uses fills the gaps (a restart keeps it)
+    const rt = info.runtimes.find((x) => x.key === key) || info.runtimes[0]; if (!rt) return null;
+    const now = key === info.runtime && harness && harness.cli === rt.cli ? harness : {};
+    const efforts = (rt.effortsBy && rt.effortsBy[rt.model || now.model]) || rt.efforts || [];
+    return { key: rt.key, model: rt.model || (rt.takesModel && now.model) || '', effort: rt.effort || (rt.takesEffort && efforts.includes(now.effort) && now.effort) || '' };
+  };
+  function paintSetup() {
+    if (sec !== 'setup') return;
+    const i = setupInfo, nm2 = nm.textContent || target;
+    const cur = harness ? `<div class="cur">${markOf(harness.cli)}<span><b>${esc(CLI_NAME[harness.cli] || harness.cli)}${harness.model ? ` · ${esc(modelName(harness.model))}` : ''}</b><small>${harness.model ? esc(harness.model) : 'model not known yet'}${harness.effort ? ` · reasoning ${esc(harness.effort)}` : ''} · what the session is using now</small></span></div>` : '';
+    if (!i) { setupEl.innerHTML = `${cur}<div class="msg${setupBad ? ' bad' : ''}">${esc(setupMsg || 'Loading…')}</div>`; return; }
+    const p = setupPick || pickOf(i, i.runtime), rt = i.runtimes.find((x) => x.key === p.key) || i.runtimes[0];
+    const efforts = (rt.effortsBy && p.model && rt.effortsBy[p.model] && rt.effortsBy[p.model].length) ? rt.effortsBy[p.model] : rt.efforts;
+    const same = JSON.stringify(p) === setupBase;
+    const rts = i.runtimes.map((x) => `<button type="button" data-rt="${esc(x.key)}" class="${x.key === p.key ? 'on' : ''}" title="${esc(x.notes || '')}">${markOf(x.cli)}<span>${esc(x.key)}<small>${esc(CLI_NAME[x.cli] || x.cli)}${x.key === i.runtime ? ' · now' : ''}</small></span></button>`).join('');
+    const model = rt.takesModel ? `<label>Model<input data-model list="hx-models" value="${esc(p.model)}" placeholder="${esc(rt.cli === 'opencode' ? 'provider/model (empty: its default)' : 'empty: the CLI’s default')}" autocomplete="off" spellcheck="false"><datalist id="hx-models">${(rt.models || []).map((m) => `<option value="${esc(m)}">${esc(modelName(m))}</option>`).join('')}</datalist></label>` : '<div class="note">This runtime takes no model on its command line.</div>';
+    const level = rt.takesEffort ? `<label>Reasoning level<div class="lv"><button type="button" data-ef="" class="${p.effort ? '' : 'on'}">Default</button>${efforts.map((e) => `<button type="button" data-ef="${esc(e)}" class="${p.effort === e ? 'on' : ''}">${esc(e)}</button>`).join('')}</div></label>`
+      : `<div class="note">${esc(CLI_NAME[rt.cli] || rt.cli)} sets its reasoning level in its own settings${rt.cli === 'hermes' ? ' (hermes config set agent.reasoning_effort …)' : ''}, not per person.</div>`;
+    const running = i.running;
+    const acts = setupState === 'ask'
+      ? `<div class="ask">This ends ${esc(nm2)}’s session and starts a new one on <b>${esc(p.key)}</b>${p.model ? ` with ${esc(modelName(p.model))}` : ''}${p.effort ? ` (${esc(p.effort)})` : ''}. Their background jobs, helpers and monitors stop with it${rt.cli === 'claude' ? '; Claude picks up their last conversation' : '; it is a new conversation with their instructions'}. Ask them for a handover first if they are mid-task.</div><button type="button" class="yes" data-go>Restart ${esc(nm2)}</button><button type="button" data-cancel>Cancel</button>`
+      : setupState === 'busy' ? `<button type="button" class="pri" disabled>Working…</button>`
+      : `<button type="button" class="pri" data-apply ${same && running ? 'disabled' : ''}>${running ? 'Save and restart' : 'Save and start'}</button><button type="button" data-save ${same ? 'disabled' : ''}>Save for next start</button>`;
+    setupEl.innerHTML = `${cur}<h4>Harness</h4><div class="rts">${rts}</div>${model}${level}<div class="acts">${acts}</div>${setupMsg ? `<div class="msg${setupBad ? ' bad' : ''}">${esc(setupMsg)}</div>` : ''}`;
+  }
+  async function applySetup(restart) {
+    const p = setupPick, name = target; if (!p || !name) return;
+    setupState = 'busy'; setupMsg = restart ? 'Ending their session and starting the new one (up to a minute)…' : ''; setupBad = false; paintSetup();
+    let r; try { r = await api('/api/chat/harness', { name, runtime: p.key, model: p.model, effort: p.effort, restart }); } catch (e) { r = { error: e.message }; }
+    if (name !== target) return;
+    setupState = r && r.ok ? 'done' : ''; setupBad = !(r && r.ok);
+    setupMsg = r && r.ok ? (restart ? `${r.said || 'Started.'}` : 'Saved: they start on it next time.') : (r && r.error) || 'It did not work';
+    if (r && r.ok && restart) { file = ''; pos = 0; } // a new session: the chat reads it from the start
+    await loadSetup();
+  }
+  setupEl.addEventListener('click', (e) => {
+    const t = e.target.closest('button'); if (!t || !setupInfo) return;
+    const p = setupPick || (setupPick = pickOf(setupInfo, setupInfo.runtime));
+    if (t.dataset.rt !== undefined) { setupPick = pickOf(setupInfo, t.dataset.rt); if (!setupBase) setupBase = JSON.stringify(pickOf(setupInfo, setupInfo.runtime)); setupState = ''; setupMsg = ''; }
+    else if (t.dataset.ef !== undefined) { p.effort = t.dataset.ef; setupState = ''; }
+    else if (t.hasAttribute('data-apply')) { if (setupInfo.running) setupState = 'ask'; else return applySetup(true); }
+    else if (t.hasAttribute('data-go')) return applySetup(true);
+    else if (t.hasAttribute('data-save')) return applySetup(false);
+    else if (t.hasAttribute('data-cancel')) setupState = '';
+    else return;
+    paintSetup();
+  });
+  setupEl.addEventListener('change', (e) => { // a model typed or picked: the levels follow it (Codex lists them per model)
+    if (!e.target.matches('[data-model]') || !setupPick) return;
+    setupPick.model = e.target.value.trim(); setupState = '';
+    const rt = setupInfo.runtimes.find((x) => x.key === setupPick.key), ok = rt && rt.effortsBy && rt.effortsBy[setupPick.model];
+    if (ok && setupPick.effort && !ok.includes(setupPick.effort)) setupPick.effort = '';
+    paintSetup();
+  });
+  setupEl.addEventListener('input', (e) => { if (e.target.matches('[data-model]') && setupPick) { setupPick.model = e.target.value.trim(); const b = $('[data-save]', setupEl); if (b) b.disabled = false; const a = $('[data-apply]', setupEl); if (a) a.disabled = false; } });
+
   function paintArts() {
     const name = target || who, list = name ? mineOf(name) : [];
     artsB.querySelector('i').textContent = list.length || ''; artsB.querySelector('i').style.fontStyle = 'normal'; artsB.classList.toggle('none', !list.length);
