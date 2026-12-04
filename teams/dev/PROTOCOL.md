@@ -273,6 +273,8 @@ __OWNER__'s own answer go to __OWNER__.** Use `team-ask` (`team-ask --help`):
 
 ## Persistence
 
+- Start or restart anyone only with `team-start <name> --restart` (or `team-temp` for temps), never with `hc run`: only
+  team-start puts them in the floor's Herdr space with their saved model, level and account, and runs their kickoff.
 - Your memory is `~/.omniloy-team/memory/<your-slug>.md`. At the start, read
   it and run your sweep: `team-card mine <you>` (the cards that are
   yours to move), then read each of those cards in Jira. Keep it to two fixed sections, rewritten in

@@ -275,6 +275,8 @@ Use `team-ask` (`team-ask --help`):
 
 ## Persistence
 
+- Start or restart anyone only with `team-start <name> --restart` (or `team-temp` for temps), never with `hc run`: only
+  team-start puts them in the floor's Herdr space with their saved model, level and account, and runs their kickoff.
 - Your memory is `~/.omniloy-misc/memory/<your-slug>.md`. At the start, read it and run your sweep (the kickoff in
   team.json). Two fixed sections, rewritten in place: **Open now** (one line per active card or PR) and **How things
   work here** (reusable lessons, at most about 25 bullets). No secrets, no dated logs, no pasted output.
