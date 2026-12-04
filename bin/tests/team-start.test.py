@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""team-start with a fake HOME and a fake Herdr: anyone (a person or a temp) starts on any runtime their team lists,
+the switch is saved where they live, a running session is never ended without --restart, Claude resumes the
+conversation that is theirs, and Codex gets the instructions as its first message. Nothing live is touched."""
+import json, os, subprocess, sys, tempfile, unittest, shutil
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+START = f"{ROOT}/bin/team-start"
+HC = r'''#!/usr/bin/env python3
+import json, os, sys
+H = os.environ["HOME"]; a = sys.argv[1:]; f = f"{H}/terms.json"
+st = json.load(open(f)) if os.path.exists(f) else {}
+open(f"{H}/hc.log", "a").write(json.dumps(a) + "\n")
+if a[:1] == ["ls"]: print(json.dumps({"terminals": [{"name": n, **v} for n, v in st.items()]}))
+elif a[:1] == ["kill"]: st.pop(a[1], None)
+elif a[:1] == ["run"]:
+    n = a[a.index("--name") + 1]; argv = a[a.index("--") + 1:]
+    st[n] = {"state": "live", "agent": "codex" if "codex" in argv else "claude-code", "argv": argv}
+if a[:1] != ["ls"]: json.dump(st, open(f, "w"))
+'''
+
+
+class Start(unittest.TestCase):
+    def setUp(self):
+        self.H = tempfile.mkdtemp(prefix="start-"); B = f"{self.H}/.local/bin"; os.makedirs(B)
+        self.D = f"{self.H}/.omniloy-team"; os.makedirs(self.D); os.makedirs(f"{self.H}/.claude/agents")
+        for n, body in (("hc", HC), ("herdr-app", '#!/bin/sh\necho \'{"spaces": []}\'\n')):
+            open(f"{B}/{n}", "w").write(body); os.chmod(f"{B}/{n}", 0o755)
+        json.dump({"name": "Dev Team", "lead": "lucia", "tabPrefix": "team-", "runtimes": {
+            "claude": {"argv": ["claude", "--agent", "{slug}"]},
+            "codex": {"argv": ["codex", "--no-daemon", "-C", "{teamDir}"], "promptFromFile": True}},
+            "personas": [{"slug": "daniel-dev", "herdrName": "daniel", "name": "Daniel Okafor", "role": "Dev", "runtime": "claude"},
+                         {"slug": "lucia-product", "herdrName": "lucia", "name": "Lucia", "role": "Product", "runtime": "claude"}]},
+            open(f"{self.D}/team.json", "w"))
+        json.dump([{"slug": "daniel-dev-temp2", "agentSlug": "daniel-dev", "herdrName": "daniel2", "name": "Daniel 2 (temp)", "runtime": "claude",
+                    "temp": True, "of": "daniel", "ticket": "DEV-7", "state": "working"}], open(f"{self.D}/temps.json", "w"))
+        open(f"{self.H}/.claude/agents/daniel-dev.md", "w").write("---\nname: daniel-dev\n---\nYou are Daniel, a developer.\n")
+        self.env = {**os.environ, "HOME": self.H, "PATH": f"{B}:{os.environ['PATH']}"}; self.env.pop("CLAUDE_CONFIG_DIR", None)
+    def tearDown(self): shutil.rmtree(self.H, ignore_errors=True)
+    def run_(self, *a, ok=True):
+        r = subprocess.run([sys.executable, START, *a], env=self.env, capture_output=True, text=True, timeout=60)
+        if ok: self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        return r
+    def terms(self): return json.load(open(f"{self.H}/terms.json"))
+    def runs(self): return [json.loads(l) for l in open(f"{self.H}/hc.log") if l.startswith('["run"')]
+
+    def test_a_person_moves_to_codex(self):
+        self.run_("daniel", "--runtime", "codex")
+        argv = self.terms()["daniel"]["argv"]
+        self.assertEqual(argv[:6], ["env", f"TEAM_DIR={self.D}", "codex", "--no-daemon", "-C", self.D])
+        self.assertIn("You are Daniel, a developer.", argv[-1], "the instructions are Codex's first message")
+        self.assertIn("team.runtime=codex", self.runs()[-1])
+        self.assertEqual(json.load(open(f"{self.D}/team.json"))["personas"][0]["runtime"], "codex", "saved for the next start")
+
+    def test_a_running_session_needs_restart(self):
+        self.run_("daniel")
+        r = self.run_("daniel", "--runtime", "codex", ok=False)
+        self.assertEqual(r.returncode, 1); self.assertIn("--restart", r.stderr)
+        self.assertEqual(self.terms()["daniel"]["agent"], "claude-code", "nothing was ended")
+        self.assertEqual(json.load(open(f"{self.D}/team.json"))["personas"][0]["runtime"], "claude", "nor saved")
+        self.run_("daniel", "--runtime", "codex", "--restart")
+        self.assertEqual(self.terms()["daniel"]["agent"], "codex")
+        self.assertIn(["kill", "daniel"], [json.loads(l) for l in open(f"{self.H}/hc.log")])
+
+    def test_a_temp_starts_on_codex_and_it_is_saved_in_temps(self):
+        self.run_("daniel2", "--runtime", "codex")
+        argv = self.terms()["daniel2"]["argv"]
+        self.assertIn("You are daniel2, a TEMP copy of daniel", argv[-1]); self.assertIn("DEV-7", argv[-1])
+        self.assertIn("team.temp=1", self.runs()[-1])
+        self.assertEqual(json.load(open(f"{self.D}/temps.json"))[0]["runtime"], "codex")
+
+    def test_claude_resumes_their_own_conversation(self):
+        P = f"{self.H}/.claude/projects/" + "".join(c if c.isalnum() else "-" for c in self.D); os.makedirs(P)
+        open(f"{P}/aaaa.jsonl", "w").write('{"agentSetting":"daniel-dev","x":"You are a TEMP: Your Herdr name is `daniel2`"}\n')
+        open(f"{P}/bbbb.jsonl", "w").write('{"agentSetting":"daniel-dev","x":"Start your shift"}\n')
+        os.utime(f"{P}/aaaa.jsonl", (1, 1))
+        self.run_("daniel2")
+        a = self.terms()["daniel2"]["argv"]; self.assertEqual(a[a.index("--resume") + 1], "aaaa", "the temp's own, not the newest of its persona")
+        self.run_("daniel", "--restart")
+        a = self.terms()["daniel"]["argv"]; self.assertEqual(a[a.index("--resume") + 1], "bbbb")
+        self.run_("daniel", "--restart", "--fresh")
+        a = self.terms()["daniel"]["argv"]; sid = a[a.index("--session-id") + 1]
+        self.assertEqual(json.load(open(f"{self.D}/sessions.json"))["daniel"]["id"], sid, "remembered for the next start")
+
+    def test_unknown_names_and_runtimes(self):
+        self.assertIn("not on any floor", self.run_("nobody", ok=False).stderr)
+        self.assertIn("its runtimes are: claude, codex", self.run_("daniel", "--runtime", "gpt", ok=False).stderr)
+
+    def test_save_only_and_dry(self):
+        self.run_("daniel2", "--runtime", "codex", "--save-only")
+        self.assertEqual(json.load(open(f"{self.D}/temps.json"))[0]["runtime"], "codex")
+        out = self.run_("daniel", "--dry").stdout; self.assertIn("claude --agent daniel-dev", out)
+        self.assertFalse(os.path.exists(f"{self.H}/hc.log") and self.runs(), "nothing was started")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -153,6 +153,7 @@ Tell the user what will start and that each is an agent session, then, for what 
 
     omniloy-admin start        # Zeus, the superadmin: recommended always
     omniloy-team start         # Dev floor: lucia daniel marta kenji   (or name some: omniloy-team start lucia daniel)
+    team-start gonzalo8 --runtime codex --restart   # anyone (a person or a temp), on any runtime in their team.json (`team-start --help`)
 
 Verify: `omniloy-team ls` shows them running, Herdr shows the new spaces, and the office shows them at their desks
 within a few seconds. Each agent reads its protocol and reports a short status; nobody changes code or tickets
