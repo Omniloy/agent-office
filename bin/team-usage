@@ -2,7 +2,8 @@
 """team-usage: what the office spends and how it waits, in numbers only, for the office's Usage panel.
   team-usage [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]     default window: the last 7 days (today included)
 Reads, never writes: the floors' team.json, ~/.omniloy-team/cards-log.jsonl, requests.json + requests-archive-*.jsonl,
-and the Claude Code transcripts of the floors' people (~/.claude/projects). Message text is never printed: prompts are
+and the Claude Code transcripts of the floors' people (<config>/projects of ~/.claude, CLAUDE_CONFIG_DIR and every
+claude account's configDir in the floors' team.json). The floors are the floor registry's (office-floors). Message text is never printed: prompts are
 only classified by their template prefix, as in the lab baseline.
   cost      API-price equivalent per floor and person, today and for the window (list prices below; the office runs on
             a subscription: this is NOT a bill). A session in a floor folder with no persona shows as "(no --agent)".
@@ -19,10 +20,7 @@ import argparse, collections, datetime as dt, glob, json, os, re, statistics as 
 
 HOME = os.path.expanduser("~")
 BUILDING = os.path.join(HOME, ".omniloy-team")
-PROJECTS = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude"), "projects")
-FLOOR_DIR_PREFIX = re.sub(r"[^A-Za-z0-9]", "-", HOME) + "--omniloy-"   # how Claude Code names a project dir under ~/.omniloy-<floor>
 OWNER = "__OWNER_ID__"
-RETIRED = {"biz"}
 LABEL = "API-price equivalent, not a bill"
 
 
@@ -81,15 +79,45 @@ def base_name(n):
 
 
 # ---------- floors ----------
+def registry():
+    """The floors this computer runs: the floor registry (office-floors, next to this tool; ~/.omniloy-team/floors.json),
+    else every ~/.omniloy-*/team.json."""
+    try:
+        import importlib.machinery, importlib.util
+        f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "office-floors")
+        l = importlib.machinery.SourceFileLoader("office_floors", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m)
+        return [(f["id"], os.path.join(HOME, f["dir"])) for f in m.load()]
+    except Exception:
+        return [(re.search(r"\.omniloy-([^/]+)/", p).group(1), os.path.dirname(p)) for p in sorted(glob.glob(os.path.join(HOME, ".omniloy-*", "team.json")))]
+
+
+FLOOR_DIRS = {}       # floor id -> its team folder
+CLAUDE_DIRS = []      # every Claude Code config dir a floor runs on
+
+
+def claude_dirs(accounts):
+    """~/.claude, CLAUDE_CONFIG_DIR and each claude account's configDir in the floors' team.json (e.g. a personal
+    account's ~/.claude-personal): sessions on any of them are the office's."""
+    out = [os.path.join(HOME, ".claude")] + ([os.environ["CLAUDE_CONFIG_DIR"]] if os.environ.get("CLAUDE_CONFIG_DIR") else [])
+    out += [os.path.expanduser(a["configDir"]) for a in accounts if isinstance(a, dict) and a.get("kind") == "claude" and a.get("configDir")]
+    seen, res = set(), []
+    for d in out:
+        r = os.path.realpath(d)
+        if r not in seen and os.path.isdir(os.path.join(d, "projects")): seen.add(r); res.append(d)
+    return res
+
+
 def load_floors():
     floors, who, prefix, roles = {}, {}, {}, {}
-    for path in sorted(glob.glob(os.path.join(HOME, ".omniloy-*", "team.json"))):
-        fid = re.search(r"\.omniloy-([a-z0-9]+)/", path).group(1)
+    accounts = []
+    for fid, d in registry():
         try:
-            t = json.load(open(path))
+            t = json.load(open(os.path.join(d, "team.json")))
         except Exception:
             continue
-        floors[fid] = {"name": t.get("name", fid), "retired": fid in RETIRED, "personas": []}
+        FLOOR_DIRS[fid] = d
+        accounts += t.get("accounts") or []
+        floors[fid] = {"name": t.get("name", fid), "retired": False, "personas": []}
         for p in t.get("personas", []):
             floors[fid]["personas"].append(p.get("herdrName"))
             roles[p.get("herdrName")] = p.get("role")
@@ -102,6 +130,7 @@ def load_floors():
                 prefix[pr["jiraProject"]] = fid
         if t.get("lead") and fid == "lab":
             prefix.setdefault("LAB", "lab")
+    CLAUDE_DIRS[:] = claude_dirs(accounts)
     return floors, who, prefix, roles
 
 
@@ -315,13 +344,21 @@ def scan(since, until, today, who):
     cost = collections.defaultdict(lambda: {"window": 0.0, "today": 0.0, "calls": 0, "unpriced": 0})   # (floor, persona)
     caps = collections.Counter()      # (floor, persona)
     hc = collections.Counter()        # (from floor, to floor or "?")
-    floor_dirs = sorted(glob.glob(os.path.join(PROJECTS, FLOOR_DIR_PREFIX + "*")))
-    cands = [(d[len(os.path.join(PROJECTS, FLOOR_DIR_PREFIX)):], p) for d in floor_dirs for p in glob.glob(os.path.join(d, "*.jsonl"))]
+    # a floor's folders: <config>/projects/<its team folder as Claude Code names it>[-<subfolder>]; the longest match
+    # wins, so a floor whose folder starts like another's is not counted twice
+    munged = sorted(((fid, re.sub(r"[^A-Za-z0-9]", "-", d)) for fid, d in FLOOR_DIRS.items()), key=lambda x: -len(x[1]))
+    def floor_of_dir(name):
+        return next((fid for fid, m in munged if name == m or name.startswith(m + "-")), None)
+    cands = []
+    for root in CLAUDE_DIRS:
+        for d in sorted(glob.glob(os.path.join(root, "projects", "*"))):
+            fid = floor_of_dir(os.path.basename(d))
+            if fid: cands += [(fid, p) for p in glob.glob(os.path.join(d, "*.jsonl"))]
     slugs = sorted(k for k in slug2herdr if k)
     if slugs:   # persona sessions started from another cwd: found by their agentSetting (only files touched in the window)
         pat = re.compile(r'"agentSetting":"(' + "|".join(map(re.escape, slugs)) + ')"')
         seen = {p for _, p in cands}
-        for p in glob.glob(os.path.join(PROJECTS, "*", "*.jsonl")):
+        for p in (p for root in CLAUDE_DIRS for p in glob.glob(os.path.join(root, "projects", "*", "*.jsonl"))):
             if p in seen or os.path.getmtime(p) < since: continue
             try:
                 with open(p, errors="replace") as f:

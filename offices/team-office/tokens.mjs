@@ -90,7 +90,7 @@ export function sum(calls) {
 
 // ---------------------------------------------------------------- the readers
 const ts = (v) => (typeof v === 'number' ? (v > 1e11 ? v : v * 1000) : Date.parse(v) || 0);
-const PARSE = {
+export const PARSE = {
   // Claude Code: per answer (message id) the last line written wins; '<synthetic>' answers are the CLI's own notes.
   claude(line, st) {
     if (!line.includes('"usage"')) return;
@@ -155,7 +155,7 @@ async function readCalls(kind, file) {
   fileState.delete(key); fileState.set(key, st); if (fileState.size > 200) fileState.delete(fileState.keys().next().value);
   return st;
 }
-async function helperFiles(main) { // Claude Code's sub-agents and workflow agents of this session
+export async function helperFiles(main) { // Claude Code's sub-agents and workflow agents of this session
   const root = path.join(main.replace(/\.jsonl$/, ''), 'subagents'), out = [];
   for (const n of await fs.readdir(root).catch(() => [])) if (/^agent-.*\.jsonl$/.test(n)) out.push(path.join(root, n));
   for (const d of await fs.readdir(path.join(root, 'workflows')).catch(() => [])) for (const n of await fs.readdir(path.join(root, 'workflows', d)).catch(() => [])) if (/^agent-.*\.jsonl$/.test(n)) out.push(path.join(root, 'workflows', d, n));
@@ -171,7 +171,7 @@ async function withDb(file, fn) {
   try { return fn(db); } catch { return null; } finally { try { db.close(); } catch { /* closed */ } }
 }
 const splitId = (x) => { const i = x.lastIndexOf('@'); return [x.slice(0, i), x.slice(i + 1)]; };
-const opencodeCalls = (dbFile, id) => withDb(dbFile, (db) => {
+export const opencodeCalls = (dbFile, id) => withDb(dbFile, (db) => {
   const rows = db.prepare(`WITH RECURSIVE s(id) AS (SELECT ? UNION SELECT session.id FROM session JOIN s ON session.parent_id = s.id)
     SELECT m.session_id AS sid, m.data AS data FROM message m WHERE m.session_id IN (SELECT id FROM s) AND json_extract(m.data, '$.role') = 'assistant' ORDER BY m.id`).all(id);
   const main = [], helpers = [];
@@ -184,7 +184,7 @@ const opencodeCalls = (dbFile, id) => withDb(dbFile, (db) => {
   }
   return { main, helpers };
 });
-const hermesCalls = (dbFile, id) => withDb(dbFile, (db) => {
+export const hermesCalls = (dbFile, id) => withDb(dbFile, (db) => {
   const rows = db.prepare(`WITH RECURSIVE s(id) AS (SELECT ? UNION SELECT sessions.id FROM sessions JOIN s ON sessions.parent_session_id = s.id)
     SELECT * FROM sessions WHERE id IN (SELECT id FROM s)`).all(id);
   const main = [], helpers = [];
@@ -197,7 +197,7 @@ const hermesCalls = (dbFile, id) => withDb(dbFile, (db) => {
 });
 
 // What the cost line says about where the money figure comes from.
-const COST_FROM = {
+export const COST_FROM = {
   claude: 'Estimated at API list prices. Claude Code on a Claude plan pays a flat fee: this is what it would cost at API prices, not a bill.',
   codex: 'Estimated at API list prices.',
   agy: 'Estimated at Gemini API list prices. Antigravity signed in with a Google account is not billed per token: this is what it would cost at API prices.',
