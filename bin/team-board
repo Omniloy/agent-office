@@ -241,7 +241,7 @@ if "--override" in a:
     i = a.index("--override"); OVERRIDE = a[i + 1] if i + 1 < len(a) else ""; del a[i:i + 2]
 if not a or a[0] in ("-h", "--help"): print(__doc__); sys.exit()
 c = a[0]
-def comment_text(args):
+def comment_argument(args):
     """The comment's text from its arguments: 'comment KEY "text"' or 'comment KEY --file PATH' (the file's text)."""
     usage = "usage: team-board comment KEY 'text'  or  team-board comment KEY --file PATH"
     if len(args) == 2 and args[0] == "--file":
@@ -253,7 +253,7 @@ def comment_text(args):
     return args[0]
 if c == "comment":
     if len(a) < 2: sys.exit("usage: team-board comment KEY 'text'  or  team-board comment KEY --file PATH")
-    TEXT = comment_text(a[2:]); _clean(TEXT); _names(TEXT)
+    TEXT = comment_argument(a[2:]); _clean(TEXT); _names(TEXT)
 if c == "create" and len(a) > 5: _labels(a[5].split(","))
 if c == "create" and len(a) > 3: _names(*a[3:5])
 if c == "label": _labels(a[2:])

@@ -1,7 +1,6 @@
 #!/bin/bash
 # team-board comment: 'comment KEY "text"' and 'comment KEY --file PATH' are the two forms. The file's text is the
 # comment and gets the same checks; anything else starting with '--' is refused and adds nothing.
-# Runs in a temporary TEAM_DIR only (never the live boards).
 #   bash bin/tests/team-board-comment.test.sh [path to the team-board under test]
 set -u
 BIN="$(cd "$(dirname "$0")/.." && pwd)"; TB="${1:-$BIN/team-board}"
