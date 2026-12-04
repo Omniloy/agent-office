@@ -155,6 +155,15 @@ Tell the user what will start and that each is an agent session, then, for what 
     omniloy-team start         # Dev floor: lucia daniel marta kenji   (or name some: omniloy-team start lucia daniel)
     team-start gonzalo8 --runtime codex --restart   # anyone (a person or a temp), on any runtime in their team.json (`team-start --help`)
 
+Every floor's team.json lists these runtimes: claude, codex, opencode, pi and hermes. Each CLI other than Claude Code
+needs its own install and sign-in, which the user does in their own terminal. Ask before installing any of them:
+- opencode: `npm i -g opencode-ai`, then `opencode auth login`. So that it does not stop to ask for permission, allow
+  its tools in `~/.config/opencode/opencode.json` (`"permission": {"bash": "allow", "edit": "allow"}`).
+- pi: `npm i -g @mariozechner/pi-coding-agent`, then `/login` inside pi, or a provider key.
+- Hermes: `uv tool install --python 3.12 hermes-agent`, then `hermes setup` to choose the model.
+The office reads each one's conversation (the SQLite stores of opencode and Hermes, the session files of pi and Codex),
+so its chat shows the conversation for every runtime, not a copy of their terminal.
+
 Verify: `omniloy-team ls` shows them running, Herdr shows the new spaces, and the office shows them at their desks
 within a few seconds. Each agent reads its protocol and reports a short status; nobody changes code or tickets
 until the user gives a task.

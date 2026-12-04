@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { createPeers } from './peers.mjs';
 import { menuInstance, parseMenu } from './menu.mjs';
 import { draftsRoute } from './drafts-api.mjs';
+import { busyFrom, cliOf, conversation, findSession, herdrKnows } from './convo.mjs';
 
 const APP = path.dirname(fileURLToPath(import.meta.url)); // this office app's folder
 const HOME = os.homedir(), SHARED = path.join(HOME, '.omniloy-team'), PUSH = path.join(SHARED, 'push');
@@ -110,7 +111,7 @@ async function readFrom(file, pos) {
   try { const { size } = await fh.stat(), buf = Buffer.alloc(Math.max(0, size - pos)); await fh.read(buf, 0, buf.length, pos); return buf; } finally { await fh.close(); }
 }
 async function voiceReply(name, since, key) {
-  let t = {}; try { t = JSON.parse(await hcOut(['get', name, '--json'])); } catch { /* not running */ }
+  const t = await termOf(name);
   const working = !!(t.status && t.status.state === 'working'), id = `${name}:${key}`;
   let at = replyAt.get(id);
   if (!at && key && t.cwd) {
@@ -173,10 +174,45 @@ const logAt = new Map(); // herdrName -> { file, at }
 async function logOf(name) {
   const hit = logAt.get(name);
   if (hit && Date.now() - hit.at < 20_000) return hit.file;
-  let t = {}; try { t = JSON.parse(await hcOut(['get', name, '--json'])); } catch { /* not running */ }
+  const t = await termOf(name);
   const file = t.state === 'live' ? await sessionLog(t) : '';
   logAt.set(name, { file, at: Date.now() });
   return file;
+}
+// What was written to someone, as the chat shows it: you, or a teammate (a message sent with hc arrives as
+// <hc from="tNN name">…</hc>). Reminders, commands and notifications the CLI adds are left out (null).
+function userMessage(raw, ts, who, name) {
+  let text = String(raw || '').trim(); if (!text) return null;
+  let from = '';
+  const paste = /^<pasted_content id="[^"]*">\s*([\s\S]*?)\s*<\/pasted_content[^>]*>$/.exec(text); if (paste) text = paste[1]; // a long message arrives wrapped as a paste: without this it was skipped and its bubble stayed last forever
+  const m = /^<hc from="([^"]*)">([\s\S]*?)(<\/hc>)?\s*$/.exec(text);
+  if (m) { from = m[1].split(' ').pop(); text = m[2].trim(); } else if (text.startsWith('<')) return null; // reminders, commands, notifications
+  const mate = from && who[from] && from !== name ? who[from] : null;
+  const SPOKEN = '(spoken by __OWNER__, transcribed)', spoken = text.startsWith(SPOKEN); if (spoken) text = text.slice(SPOKEN.length).trim(); // the prefix's length depends on the owner's name
+  return mate ? { role: 'peer', from: mate.name, color: mate.color, text: clipLong(text), ts } : { role: 'you', text: clipLong(text), ts, spoken };
+}
+// Herdr keeps a finished terminal (--keep) under its name: when a new one was started with the same name, the live one
+// is the person.
+async function termOf(name) {
+  let t = {}; try { t = JSON.parse(await hcOut(['get', name, '--json'])); } catch { /* not running */ }
+  if (t.state === 'live') return t;
+  try { const x = (JSON.parse(await hcOut(['ls', '--json'])).terminals || []).find((y) => y.name === name && y.state === 'live'); if (x) return JSON.parse(await hcOut(['get', x.address, '--json'])); } catch { /* no Herdr */ }
+  return t;
+}
+// Someone running another CLI (Codex...): its own session file, read by convo.mjs. pos counts messages.
+async function cliLog(t, name, pos, known, kind, live, working, blocked, menu) {
+  const file = await findSession(kind, t, name), items = file ? await conversation(kind, file) : null;
+  if (!items) return null;
+  if (live && !working && !herdrKnows(t)) working = busyFrom(items); // Herdr does not know this CLI's turns
+  const id = `${kind}:${path.basename(file)}`, first = id !== known || !pos || pos > items.length;
+  const who = await whoIsWho(), out = [];
+  let now;
+  for (const x of first ? items.slice(-120) : items.slice(pos)) {
+    if (x.role === 'user') { const m = userMessage(x.text, x.ts, who, name); if (m) out.push(m); }
+    else if (x.role === 'assistant') { out.push({ role: 'them', text: clipLong(x.text), ts: x.ts }); now = ''; }
+    else { out.push({ role: 'step', text: x.tool || 'tool', ts: x.ts }); now = x.text; }
+  }
+  return { file: id, pos: items.length, reset: first, messages: first ? out.slice(-60) : out, live, working, blocked, workers: [], ...(now !== undefined ? { now } : {}), menu, cli: kind };
 }
 const endedAt = new Map(); // log -> { key, done }
 async function endedLog(file, st) { // no "finished" mark: it is over when its last word is a closed answer
@@ -221,7 +257,7 @@ const doingOf = (x) => { // what a tool call is about, in a few words
   return `${String(x.name || '').replace(/^mcp__/, '').replace(/__/g, ' · ')}${hint ? `: ${String(hint).replace(/\s+/g, ' ').slice(0, 90)}` : ''}`;
 };
 async function chatLog(name, pos, known, worker) {
-  let t = {}; try { t = JSON.parse(await hcOut(['get', name, '--json'])); } catch { /* not running */ }
+  const t = await termOf(name);
   const live = t.state === 'live', working = !!(t.status && t.status.state === 'working'), blocked = !!(t.status && ['blocked', 'error'].includes(t.status.state));
   const main = live ? await sessionLog(t) : '', helpers = await workersOf(main), side = worker ? helpers.find((x) => x.id === worker) : null, workers = publicWorkers(helpers);
   if (worker && !side) return { file: '', pos: 0, messages: [], live, working: false, blocked: false, workers, gone: true }; // that helper is no longer listed
@@ -230,8 +266,11 @@ async function chatLog(name, pos, known, worker) {
   const screen = live && !side && (blocked || !file) ? (await hcOut(['read', name, '--lines', file ? '40' : '80'])).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/[ \t]+$/gm, '').trim() : '';
   const parsed = blocked && !side ? parseMenu(screen) : null;
   const menu = parsed ? menuInstance(t, parsed) : null;
-  if (!file) { // not Claude Code (or not running): the screen is all there is
-    return { file: '', pos: 0, messages: [], live, working, blocked, screen, workers, menu };
+  if (!file) { // not Claude Code: its own session file when convo.mjs knows the CLI, else the screen is all there is
+    const kind = live && !side ? cliOf(t) : '';
+    const other = kind && kind !== 'claude' ? await cliLog(t, name, pos, known, kind, live, working, blocked, menu).catch(() => null) : null;
+    if (other) return other;
+    return { file: '', pos: 0, messages: [], live, working, blocked, screen, workers, menu, cli: kind };
   }
   const id = path.basename(file), first = id !== known || !pos;
   const size = (await fs.stat(file)).size, from = first ? Math.max(0, size - 700_000) : Math.min(pos, size);
@@ -246,16 +285,9 @@ async function chatLog(name, pos, known, worker) {
     const queued = o.type === 'attachment' && o.attachment && o.attachment.type === 'queued_command' ? o.attachment.prompt : null; // a message written while they were busy joins the turn as an attachment, not as a message
     if (queued != null) c = queued;
     if (o.type === 'user' || queued != null) {
-      let text = typeof c === 'string' ? c : Array.isArray(c) && !c.some((x) => x.type === 'tool_result') ? c.filter((x) => x.type === 'text').map((x) => x.text).join('\n') : '';
-      text = text.trim(); if (!text) continue;
-      let from = '';
-      const paste = /^<pasted_content id="[^"]*">\s*([\s\S]*?)\s*<\/pasted_content[^>]*>$/.exec(text); if (paste) text = paste[1]; // a long message arrives wrapped as a paste: without this it was skipped and its bubble stayed last forever
-      const m = /^<hc from="([^"]*)">([\s\S]*?)(<\/hc>)?\s*$/.exec(text);
-      if (m) { from = m[1].split(' ').pop(); text = m[2].trim(); } else if (text.startsWith('<')) continue; // reminders, commands, notifications
-      const mate = from && who[from] && from !== name ? who[from] : null;
-      const SPOKEN = '(spoken by __OWNER__, transcribed)', spoken = text.startsWith(SPOKEN); if (spoken) text = text.slice(SPOKEN.length).trim(); // the prefix's length depends on the owner's name
-      if (side) out.push({ role: 'peer', from: 'Brief', color: '#9aa4bd', text: clipLong(text), ts }); // what a helper was asked to do
-      else out.push(mate ? { role: 'peer', from: mate.name, color: mate.color, text: clipLong(text), ts } : { role: 'you', text: clipLong(text), ts, spoken });
+      const text = typeof c === 'string' ? c : Array.isArray(c) && !c.some((x) => x.type === 'tool_result') ? c.filter((x) => x.type === 'text').map((x) => x.text).join('\n') : '';
+      const msg = userMessage(text, ts, who, name);
+      if (msg) out.push(side ? { role: 'peer', from: 'Brief', color: '#9aa4bd', text: msg.text, ts } : msg); // a helper's first message is what it was asked to do
     } else if (o.type === 'assistant' && Array.isArray(c)) {
       for (const x of c) { if (x.type === 'text' && x.text.trim()) { out.push({ role: 'them', text: clipLong(x.text.trim()), ts }); now = ''; } else if (x.type === 'tool_use') { out.push({ role: 'step', text: String(x.name || ''), ts }); now = doingOf(x); } }
     }
@@ -645,7 +677,7 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
       if (p === '/api/chat') {
         json(res, 200, { ...(await chatLog(me.herdrName, Number(q.get('pos')) || 0, q.get('file') || '', String(q.get('worker') || '').replace(/[^A-Za-z0-9]/g, ''))), person });
       } else if (p === '/api/chat/status') {
-        let t = {}; try { t = JSON.parse(await hcOut(['get', me.herdrName, '--json'])); } catch { /* not running */ }
+        const t = await termOf(me.herdrName);
         json(res, 200, { person, live: t.state === 'live', working: !!(t.status && t.status.state === 'working') });
       } else if (req.method !== 'POST') json(res, 405, { error: 'post' });
       else if (p === '/api/chat/send') {
@@ -655,7 +687,7 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
           const r = await hcTry(['send', '--json', me.herdrName, '--', text]);
           if (r.ok) json(res, 200, { ok: true });
           else { // "not running" only when that is true: waiting on a menu is the usual reason
-            let t = {}; try { t = JSON.parse(await hcOut(['get', me.herdrName, '--json'])); } catch { /* not running */ }
+            const t = await termOf(me.herdrName);
             const stopped = !!(t.status && ['blocked', 'error'].includes(t.status.state));
             if (t.state === 'live' && t.status && t.status.state === 'blocked') { // on a menu: kept in the outbox and typed in once it is answered, like a request answer
               const q = await new Promise((resolve) => execFile(path.join(HOME, '.local', 'bin', 'team-deliver'), [me.herdrName, text, '--source', 'chat'], { timeout: 30_000 }, (err, out) => resolve(err ? '' : String(out).trim())));

@@ -52,6 +52,22 @@
       "name": "Codex",
       "kind": "codex",
       "home": "~/.codex"
+    },
+    {
+      "id": "opencode",
+      "name": "opencode",
+      "kind": "opencode"
+    },
+    {
+      "id": "pi",
+      "name": "pi",
+      "kind": "pi"
+    },
+    {
+      "id": "hermes",
+      "name": "Hermes",
+      "kind": "hermes",
+      "home": "~/.hermes"
     }
   ],
   "runtimes": {
@@ -72,6 +88,30 @@
       ],
       "promptFromFile": true,
       "notes": "Codex CLI; the person's instructions are sent as the first message."
+    },
+    "opencode": {
+      "argv": [
+        "opencode"
+      ],
+      "promptFromFile": true,
+      "promptFlag": "--prompt",
+      "notes": "opencode (npm opencode-ai). Sign in once with `opencode auth login`. The person's instructions go in as the first message (--prompt). Allow its tools in ~/.config/opencode/opencode.json (\"permission\") or it stops to ask."
+    },
+    "pi": {
+      "argv": [
+        "pi"
+      ],
+      "promptFromFile": true,
+      "notes": "pi (npm @mariozechner/pi-coding-agent). Sign in once inside pi with /login, or set a provider key. The person's instructions go in as the first message."
+    },
+    "hermes": {
+      "argv": [
+        "hermes",
+        "--yolo"
+      ],
+      "promptFromFile": true,
+      "firstMessage": "type",
+      "notes": "Hermes Agent (Nous Research, `uv tool install hermes-agent`). Set the model once with `hermes setup`. It takes no first message on its command line: team-start types the instructions in once it is up. --yolo: no approval prompts."
     }
   },
   "gmailAccount": ""

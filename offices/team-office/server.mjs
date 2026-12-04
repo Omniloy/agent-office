@@ -3,6 +3,7 @@
 // embedded in the page, so no other site or machine can read screens or send text.
 import http from 'node:http';
 import { createTerm } from './term.mjs';
+import { busyFrom, cliOf, codexCommands, conversation, findSession, herdrKnows, READERS } from './convo.mjs';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { existsSync, createReadStream, constants as fsc } from 'node:fs';
@@ -205,12 +206,10 @@ function parseCodex(lines, names) {
       }
     } else if (p.type === 'custom_tool_call' || p.type === 'function_call' || p.type === 'local_shell_call') {
       const src = String(p.input || p.arguments || '');
-      const cmds = [...src.matchAll(/cmd"?:\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => {
-        try { return JSON.parse(`"${m[1]}"`); } catch { return m[1]; }
-      });
+      const cmds = codexCommands(src);
       if (!cmds.length) { items.push({ ts, kind: 'tool', tool: p.name || 'tool', text: p.name || 'Using a tool' }); continue; }
       for (const cmd of cmds) {
-        items.push({ ts, kind: 'tool', tool: 'shell', text: `Running ${clip(oneLine(cmd), 80)}`, nudges: findNudges(cmd, names), jiraKey: findJiraComment(cmd) });
+        items.push({ ts, kind: 'tool', tool: 'shell', text: `Running ${clip(oneLine(String(cmd).trim().split('\n')[0]), 80)}`, nudges: findNudges(cmd, names), jiraKey: findJiraComment(cmd) });
       }
     }
   }
@@ -249,38 +248,11 @@ async function claudeTranscript(account, term) {
   return existsSync(file) ? file : null;
 }
 
-const codexMeta = new Map(); // file -> cwd
-async function codexTranscript(account, term) {
-  const rootDir = path.join(expand(account.home || '~/.codex'), 'sessions');
-  let best = null;
-  for (let back = 0; back < 3; back++) {
-    const d = new Date(Date.now() - back * 86400000);
-    const dir = path.join(rootDir, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
-    let names = [];
-    try { names = await fs.readdir(dir); } catch { continue; }
-    for (const n of names) {
-      if (!n.endsWith('.jsonl')) continue;
-      const f = path.join(dir, n);
-      const st = await fs.stat(f);
-      if (st.mtimeMs < (term.created_ms || 0) - 60_000) continue;
-      if (!codexMeta.has(f)) {
-        let cwd = '';
-        try {
-          const fh = await fs.open(f, 'r');
-          const buf = Buffer.alloc(4096);
-          const { bytesRead } = await fh.read(buf, 0, 4096, 0);
-          await fh.close();
-          const m = /"cwd"\s*:\s*"([^"]*)"/.exec(buf.toString('utf8', 0, bytesRead));
-          if (m) cwd = m[1];
-        } catch {}
-        codexMeta.set(f, cwd); capMap(codexMeta, 500);
-      }
-      if (codexMeta.get(f) === term.cwd && (!best || st.mtimeMs > best.m)) best = { f, m: st.mtimeMs };
-    }
-  }
-  return best && best.f;
+function claudeAccountOf(term, accounts) { // the runtime says another CLI, the terminal runs Claude Code: the account whose sessions/ has this pid
+  const pid = (term.foreground && term.foreground.pid) || term.pid;
+  const acc = (accounts || []).filter((a) => a.kind === 'claude');
+  return acc.find((a) => existsSync(path.join(expand(a.configDir || '~/.claude'), 'sessions', `${pid}.json`))) || { configDir: '~/.claude' };
 }
-
 // ---------------------------------------------------------------- memory, jira, trace
 function parseMemory(raw) {
   const section = (title) => {
@@ -517,9 +489,11 @@ async function buildAgent(p, team, names, shared) {
   if (!agent.online) return agent;
   withDoing(agent);
 
+  const cli = cliOf(term); // what the terminal really runs (Herdr knows), whatever team.json says
+  agent.cli = cli;
   const [scr, file] = await Promise.all([
     run(HC, ['read', hn, '--lines', '40']),
-    (account.kind === 'codex' ? codexTranscript(account, term) : claudeTranscript(account, term)).catch(() => null),
+    (READERS[cli] ? findSession(cli, term, hn) : claudeTranscript(account.kind === 'claude' ? account : claudeAccountOf(term, team.accounts), term)).catch(() => null),
   ]);
   if (scr.ok) {
     agent.screen = screenLines(scr.stdout);
@@ -527,7 +501,15 @@ async function buildAgent(p, team, names, shared) {
     agent.menu = parsed ? menuInstance(term, parsed) : null;
   }
   let items = [];
-  if (file) { try { items = await parsedTranscript(file, account.kind, names); } catch {} }
+  if (file) {
+    try {
+      if (READERS[cli] && cli !== 'codex') {
+        const conv = (await conversation(cli, file)) || [];
+        if (agent.status === 'idle' && !herdrKnows(term) && busyFrom(conv)) { agent.status = 'working'; agent.work = 'thinking'; }
+        items = conv.map((x) => ({ ts: x.ts, kind: x.role === 'assistant' ? 'say' : x.role === 'user' ? 'inbox' : 'tool', tool: x.tool, text: x.role === 'user' ? cleanInbox(x.text) : x.text }));
+      } else items = await parsedTranscript(file, cli === 'codex' ? 'codex' : 'claude', names);
+    } catch {}
+  }
   // An id must not depend on where the item sits in the part of the file that was read: that part slides as the
   // file grows, and the page would take a message it has already shown for a new one and play it again.
   { const nth = new Map(); for (const it of items) { const n = nth.get(it.ts) || 0; nth.set(it.ts, n + 1); it.id = `${p.slug}:${it.ts}:${n}`; } }

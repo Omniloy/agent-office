@@ -117,7 +117,9 @@ html:not(.phone).chat-person #panel { visibility: hidden; pointer-events: none; 
 #chat .log .typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted, #8d97b0); animation: chat-dot 1.1s ease-in-out infinite; }
 #chat .log .typing i:nth-child(2) { animation-delay: .15s; } #chat .log .typing i:nth-child(3) { animation-delay: .3s; }
 @keyframes chat-dot { 0%, 100% { opacity: .25; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-3px); } }
-#chat .log .scr { font: 11px/1.4 ui-monospace, Menlo, monospace; white-space: pre; overflow-x: auto; color: var(--muted, #aab3c9); }
+#chat .log .scr { align-self: stretch; border: 1px solid var(--line, #2a3142); border-radius: 10px; background: rgba(0, 0, 0, .35); overflow: hidden; }
+#chat .log .scr .sh { padding: 6px 10px; font-size: 12px; color: var(--muted, #aab3c9); border-bottom: 1px solid var(--line, #2a3142); }
+#chat .log .scr pre { margin: 0; padding: 8px 10px; max-height: 55vh; overflow: auto; font: 11px/1.4 ui-monospace, Menlo, monospace; white-space: pre; color: #d1d5db; }
 #chat .log .note { align-self: center; font-size: 13px; color: var(--muted, #8d97b0); text-align: center; padding: 20px; }
 #chat form { display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line, rgba(255,255,255,.1)); flex: none; }
 #chat textarea { flex: 1; min-height: 44px; max-height: 40vh; box-sizing: border-box; resize: none; padding: 11px 13px; border-radius: 14px; border: 1px solid var(--line, rgba(255,255,255,.16)); background: rgba(255, 255, 255, .05); color: inherit; font: 16px/1.4 var(--sans, system-ui, sans-serif); outline: none; }
@@ -328,12 +330,16 @@ body.embed #chat { display: none !important; }`;
         const typing = $('.typing', log), nowEl = $('.dng', log);
         for (const m of r.messages) { add(m, !fresh); }
         { const all = r.workers || [], t0 = Math.min(...all.filter((x) => !x.done).map((x) => x.started)); workers = all.filter((x) => !x.done || x.ended >= t0 || x.id === wk); } /* only this round: the ones working now and the ones that finished while they ran, not helpers from earlier tasks */ box.style.setProperty('--wc', r.person.color); paintWorkers();
-        if (r.screen !== undefined) { // no session log to read: show the screen as it is
-          let s = $('.scr', log); if (!s) { s = document.createElement('div'); s.className = 'm them scr'; log.append(s); }
-          s.textContent = r.screen || ''; if (!r.live) s.remove();
-        }
+        if (r.screen !== undefined) { // a CLI whose conversation the office cannot read: its terminal, labelled as such
+          let s = $('.scr', log);
+          if (!s) { s = document.createElement('div'); s.className = 'scr'; s.innerHTML = '<div class="sh"></div><pre></pre>'; log.append(s); }
+          $('.sh', s).textContent = `${r.cli ? `${r.cli}: ` : ''}the office cannot read this conversation, so this is their terminal as it is now`;
+          const pre = $('pre', s); if (pre.textContent !== (r.screen || '')) { pre.textContent = r.screen || ''; pre.scrollTop = pre.scrollHeight; }
+          if (!r.live) s.remove();
+        } else $('.scr', log)?.remove();
         paintMenu(r.menu || null);
-        if (!r.live && !$('.note', log)) { const n = document.createElement('div'); n.className = 'note'; n.textContent = `${r.person.name} is not running in Herdr right now.${r.person.admin ? ' Start him on the computer with: omniloy-admin start' : ''}`; log.append(n); }
+        if (r.live) $('.note', log)?.remove(); // started again: the note no longer holds
+        else if (!$('.note', log)) { const n = document.createElement('div'); n.className = 'note'; n.textContent = `${r.person.name} is not running in Herdr right now.${r.person.admin ? ' Start him on the computer with: omniloy-admin start' : ''}`; log.append(n); }
         if (nowEl) { // what they are doing right now: the tool in use, or the line the room shows over their head
           if (fresh) doing = ''; if ('now' in r) doing = r.now || '';
           const ag = wk ? null : (office().agents ? office().agents() : []).find((x) => x.herdrName === who), said = (ag && ag.nowDoing) || '', line = !r.working ? '' : said && doing.includes(said.replace(/…$/, '').slice(0, 30)) ? doing : [said, doing].filter(Boolean).join(' · ');
@@ -341,7 +347,7 @@ body.embed #chat { display: none !important; }`;
         }
         if (typing) log.append(typing);
         box.classList.toggle('working', !!r.working);
-        { let last = null; const fin = new Set(); for (const el of log.children) { if (el.classList.contains('you') || el.classList.contains('peer')) { if (last) fin.add(last); last = null; } else if (el.classList.contains('them') && !el.classList.contains('scr')) last = el; } if (last && !r.working) fin.add(last); for (const el of log.querySelectorAll('.m.them')) el.classList.toggle('fin', fin.has(el)); } // the answer that closes each turn stands out; what they said on the way there is quieter
+        { let last = null; const fin = new Set(); for (const el of log.children) { if (el.classList.contains('you') || el.classList.contains('peer')) { if (last) fin.add(last); last = null; } else if (el.classList.contains('them')) last = el; } if (last && !r.working) fin.add(last); for (const el of log.querySelectorAll('.m.them')) el.classList.toggle('fin', fin.has(el)); } // the answer that closes each turn stands out; what they said on the way there is quieter
         status = !r.live ? 'offline' : r.working ? 'working…' : r.blocked ? 'waiting for you' : PHONE ? '' : roleOf(r.person.role); sub.textContent = sec ? SEC[sec] : status; sub.classList.toggle('work', !!r.working && !sec);
         need.classList.toggle('on', !!target && !!$('#asks.show')); // they asked something: the question and its answers are in Overview
         if (stick || r.reset) log.scrollTop = log.scrollHeight;

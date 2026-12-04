@@ -1,0 +1,110 @@
+// convo.mjs: each CLI's conversation found for the right terminal and read as one list (user, assistant, tool), from
+// small session files and databases made here in the shapes each CLI writes (checked against real runs).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const H = fs.mkdtempSync(path.join(os.tmpdir(), 'convo-'));
+process.env.CODEX_HOME = path.join(H, 'codex'); process.env.PI_CODING_AGENT_DIR = path.join(H, 'pi');
+process.env.HERMES_HOME = path.join(H, 'hermes'); process.env.XDG_DATA_HOME = path.join(H, 'share');
+const { busyFrom, cliOf, findSession, conversation } = await import('./convo.mjs');
+const { DatabaseSync } = await import('node:sqlite');
+const T0 = Date.now(), cwd = path.join(H, 'team'); fs.mkdirSync(cwd);
+const term = { cwd, created_ms: T0 - 5000 };
+const jl = (rows) => rows.map((r) => JSON.stringify(r)).join('\n') + '\n';
+const iso = (ms) => new Date(ms).toISOString();
+
+test('which CLI a terminal runs', () => {
+  assert.equal(cliOf({ status: { app: 'codex' } }), 'codex');
+  assert.equal(cliOf({ argv: ['env', 'TEAM_DIR=/x', 'opencode', '--prompt', 'hi'] }), 'opencode');
+  assert.equal(cliOf({ argv: 'pi hello' }), 'pi');
+  assert.equal(cliOf({ argv: ['hermes', '--yolo'] }), 'hermes');
+  assert.equal(cliOf({ argv: ['claude-personal', '--agent', 'x'] }), 'claude');
+});
+
+test('Codex: the session that names them, read as user, assistant and commands', async () => {
+  const d = new Date(), dir = path.join(H, 'codex', 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
+  fs.mkdirSync(dir, { recursive: true });
+  const meta = (id, first) => [
+    { timestamp: iso(T0), type: 'session_meta', payload: { id, cwd, originator: 'codex-tui', timestamp: iso(T0) } },
+    { timestamp: iso(T0), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '# AGENTS.md instructions for x' }] } },
+    { timestamp: iso(T0 + 1), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: first }] } },
+  ];
+  fs.writeFileSync(path.join(dir, 'rollout-a.jsonl'), jl(meta('a', 'Your Herdr name is `bob`. Work.')));
+  fs.writeFileSync(path.join(dir, 'rollout-b.jsonl'), jl([...meta('b', 'Your Herdr name is `ana`.\n\nStart your shift'),
+    { timestamp: iso(T0 + 2), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Reading the rules.' }] } },
+    { timestamp: iso(T0 + 3), type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', input: 'text(await tools.exec_command({cmd:"cargo test -q",max_output_tokens:1}));' } },
+    { timestamp: iso(T0 + 4), type: 'response_item', payload: { type: 'function_call', name: 'shell', arguments: JSON.stringify({ command: ['bash', '-lc', 'ls'] }) } },
+    { timestamp: iso(T0 + 5), type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', input: '*** Begin Patch\n*** Update File: src/main.rs\n@@' } },
+    { timestamp: iso(T0 + 5), type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', input: 'text(await tools.exec_command({cmd:`cd x\nmake`}));' } },
+    { timestamp: iso(T0 + 5), type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', input: 'const cmds=[\n["tables","ls -la"],\n["watch","tail -f log"]];' } },
+    { timestamp: iso(T0 + 6), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<hc from="t1 lucia">ship it</hc>' }] } },
+  ]));
+  fs.writeFileSync(path.join(dir, 'rollout-c.jsonl'), jl([{ timestamp: iso(T0), type: 'session_meta', payload: { id: 'c', cwd, originator: 'codex_exec' } }]));
+  const f = await findSession('codex', term, 'ana');
+  assert.equal(path.basename(f), 'rollout-b.jsonl', 'the one naming ana, not bob, and never a codex exec reviewer');
+  const items = await conversation('codex', f);
+  assert.deepEqual(items.map((x) => [x.role, x.text]), [
+    ['user', 'Your Herdr name is `ana`.\n\nStart your shift'], ['assistant', 'Reading the rules.'],
+    ['tool', 'Running cargo test -q'], ['tool', 'Running bash -lc ls'], ['tool', 'Editing main.rs'], ['tool', 'Running cd x (+1 more lines)'], ['tool', 'Running 2 commands: tables, watch'], ['user', '<hc from="t1 lucia">ship it</hc>'],
+  ]);
+  fs.appendFileSync(f, jl([{ timestamp: iso(T0 + 7), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] } }]));
+  assert.equal((await conversation('codex', f)).at(-1).text, 'Done.', 'what was added since is read');
+});
+
+test('pi: the branch in use, from the last entry back', async () => {
+  const dir = path.join(H, 'pi', 'sessions', `--${cwd.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`); fs.mkdirSync(dir, { recursive: true });
+  const m = (id, parentId, message) => ({ type: 'message', id, parentId, timestamp: iso(T0), message });
+  fs.writeFileSync(path.join(dir, `${iso(T0).replace(/[:.]/g, '-')}_x.jsonl`), jl([
+    { type: 'session', version: 3, id: 's', timestamp: iso(T0), cwd },
+    m('u1', null, { role: 'user', content: [{ type: 'text', text: 'Your Herdr name is `ana`. go' }] }),
+    m('a1', 'u1', { role: 'assistant', content: [{ type: 'toolCall', name: 'bash', arguments: { command: 'echo hi' } }], stopReason: 'toolUse' }),
+    m('r1', 'a1', { role: 'toolResult', toolCallId: 'c', content: [{ type: 'text', text: 'hi' }] }),
+    m('a2', 'r1', { role: 'assistant', content: [{ type: 'text', text: 'old branch' }] }),
+    m('a3', 'r1', { role: 'assistant', content: [{ type: 'text', text: 'All done' }], stopReason: 'stop' }),
+  ]));
+  const f = await findSession('pi', term, 'ana'); assert.ok(f);
+  assert.deepEqual((await conversation('pi', f)).map((x) => x.text), ['Your Herdr name is `ana`. go', 'Running echo hi', 'All done']);
+});
+
+test('Hermes: its state.db, only the active messages', async () => {
+  fs.mkdirSync(path.join(H, 'hermes')); const db = new DatabaseSync(path.join(H, 'hermes', 'state.db'));
+  db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, cwd TEXT, started_at REAL); CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, tool_calls TEXT, timestamp REAL, active INTEGER DEFAULT 1)");
+  db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run('h1', 'cli', fs.realpathSync(cwd), T0 / 1000);
+  const add = db.prepare('INSERT INTO messages (session_id, role, content, tool_calls, timestamp, active) VALUES (?, ?, ?, ?, ?, ?)');
+  add.run('h1', 'user', 'Your Herdr name is `ana`. go', null, T0 / 1000, 1);
+  add.run('h1', 'assistant', null, JSON.stringify([{ function: { name: 'terminal', arguments: '{"command": "echo hi"}' } }]), T0 / 1000, 1);
+  add.run('h1', 'tool', '{"output":"hi"}', null, T0 / 1000, 1);
+  add.run('h1', 'assistant', 'rewound', null, T0 / 1000, 0);
+  add.run('h1', 'assistant', 'All done', null, T0 / 1000, 1);
+  db.close();
+  const f = await findSession('hermes', term, 'ana'); assert.match(f, /@h1$/);
+  assert.deepEqual((await conversation('hermes', f)).map((x) => [x.role, x.text]), [['user', 'Your Herdr name is `ana`. go'], ['tool', 'Running echo hi'], ['assistant', 'All done']]);
+});
+
+test('opencode: its opencode.db, parts in order', async () => {
+  fs.mkdirSync(path.join(H, 'share', 'opencode'), { recursive: true }); const db = new DatabaseSync(path.join(H, 'share', 'opencode', 'opencode.db'));
+  db.exec('CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, parent_id TEXT, time_updated INTEGER); CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT); CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT)');
+  db.prepare('INSERT INTO session VALUES (?, ?, NULL, ?)').run('ses_1', fs.realpathSync(cwd), T0);
+  const msg = db.prepare('INSERT INTO message VALUES (?, ?, ?)'), part = db.prepare('INSERT INTO part VALUES (?, ?, ?, ?, ?)');
+  msg.run('msg_1', 'ses_1', '{"role":"user"}'); part.run('prt_1', 'msg_1', 'ses_1', T0, JSON.stringify({ type: 'text', text: 'Your Herdr name is `ana`. go' }));
+  msg.run('msg_2', 'ses_1', '{"role":"assistant"}'); part.run('prt_2', 'msg_2', 'ses_1', T0, '{"type":"step-start"}');
+  part.run('prt_3', 'msg_2', 'ses_1', T0, JSON.stringify({ type: 'tool', tool: 'bash', state: { status: 'completed', input: { command: 'echo hi' } } }));
+  msg.run('msg_3', 'ses_1', '{"role":"assistant"}'); part.run('prt_4', 'msg_3', 'ses_1', T0, JSON.stringify({ type: 'text', text: 'All done' }));
+  db.close();
+  const f = await findSession('opencode', term, 'ana'); assert.match(f, /@ses_1$/);
+  assert.deepEqual((await conversation('opencode', f)).map((x) => [x.role, x.text]), [['user', 'Your Herdr name is `ana`. go'], ['tool', 'Running echo hi'], ['assistant', 'All done']]);
+});
+
+test('in a turn or not, for a CLI Herdr does not know', () => {
+  const now = 10 * 3600_000;
+  assert.equal(busyFrom([{ role: 'user', ts: now - 60_000 }, { role: 'assistant', ts: now }], now), false, 'answered: idle');
+  assert.equal(busyFrom([{ role: 'assistant', ts: 0 }, { role: 'tool', ts: 0 }], now), true, 'a command is running, however long');
+  assert.equal(busyFrom([{ role: 'user', ts: now - 60_000 }], now), true, 'just asked: on it');
+  assert.equal(busyFrom([{ role: 'user', ts: now - 3600_000 }], now), false, 'asked an hour ago with no answer: it stopped');
+  assert.equal(busyFrom([], now), false);
+});
+
+test.after(() => fs.rmSync(H, { recursive: true, force: true }));
