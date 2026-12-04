@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""team-worktree: a developer's own checkout for a card, on its own branch, ready for a pull request.
+It lives in the team folder (<team>/work/trees/<person>/<KEY>-<slug>), never in ~/Omniloy (the owner's) and never in
+someone else's checkout. Lanes (team-lanes) stay what they are: detached copies for helpers and verification runs.
+
+  team-worktree new KEY --as PERSON --repo OWNER/NAME [--slug SLUG] [--base BRANCH] [--source URL|PATH] [--json] [--dry-run]
+        clone into <team>/work/<name> if missing (gh repo clone, or git clone --source), fetch, then
+        git worktree add <team>/work/trees/<PERSON>/<KEY>-<SLUG> -b <KEY>-<SLUG> origin/<BASE> (default: the remote's
+        default branch). Prints the path, the branch, its own port and browser profile folder.
+  team-worktree ls [--as PERSON] [--json]
+  team-worktree rm KEY --as PERSON [--force] [--dry-run]
+        removes only a worktree this tool made for that person and card. Refused while it has uncommitted changes or
+        commits that are on no remote branch, unless --force. The local branch is kept (it may have an open PR).
+
+Limits (team.json "worktrees", all optional): maxPerPerson (2) worktrees per person, cap (6) on the floor; refused when
+free disk is under diskAlarmGiB (verification.diskAlarmGiB, 20). One worktree per person and card.
+Port = 43000 + crc32(path) mod 2000 (lanes use 41000-42999). Profile = work/trees/.profiles/<PERSON>-<KEY>.
+Exit codes: 0 ok, 1 usage or refused, 2 git or clone failed. The team is TEAM_DIR, else the team folder it runs in.
+Origin: the team folder lookup, the store with its lock, the disk check, the ~/Omniloy refusal (here also for the
+clone's source and origin, so a push never lands in the owner's checkout) and the port formula
+are copied from bin/team-lanes; the branch-per-card `worktree add -b` from bin/team-temp (its kickoff, step 3)."""
+import sys, os, json, re, subprocess, argparse, zlib, fcntl, datetime
+
+HOME = os.path.expanduser("~")
+def team_dir():   # from team-lanes
+    if os.environ.get("TEAM_DIR"): return os.environ["TEAM_DIR"]
+    def up(d):
+        while d and d != "/":
+            if os.path.basename(d).startswith(".omniloy-") and os.path.exists(f"{d}/team.json"): return d
+            d = os.path.dirname(d)
+    found, pid = up(os.getcwd()), os.getppid()
+    for _ in range(12):
+        if found or pid <= 1: break
+        try:
+            o = subprocess.run(["/usr/sbin/lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=3).stdout
+            found = up(next((l[1:] for l in o.splitlines() if l.startswith("n")), ""))
+            pid = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=3).stdout.strip() or 0)
+        except Exception: break
+    return found
+TD = team_dir()
+if not TD and not (len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help")): sys.exit("team-worktree: no team folder (set TEAM_DIR, or run it inside ~/.omniloy-<floor>)")
+TD = os.path.realpath(TD) if TD else ""
+def team():
+    try: return json.load(open(f"{TD}/team.json"))
+    except Exception: return {}
+T = team(); W = T.get("worktrees") or {}
+PER, CAP = int(W.get("maxPerPerson", 2)), int(W.get("cap", 6))
+ALARM = float(W.get("diskAlarmGiB", (T.get("verification") or {}).get("diskAlarmGiB", 20)))
+WD = os.path.join(TD, "work", "trees"); STORE = f"{WD}/trees.json"
+PROTECTED = os.path.realpath(f"{HOME}/Omniloy")
+def die(m, c=1): print(m, file=sys.stderr); sys.exit(c)
+def port(path): return 43000 + (zlib.crc32(os.path.realpath(path).encode()) % 2000)
+def git(*a, cwd=None):
+    r = subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True); return r.returncode, r.stdout.strip(), r.stderr.strip()
+class Store:   # from team-lanes: one writer at a time
+    def __init__(self, write=False): self.write = write
+    def __enter__(self):
+        os.makedirs(WD, exist_ok=True); self.lock = open(STORE + ".lock", "w"); fcntl.flock(self.lock, fcntl.LOCK_EX)
+        try: self.d = json.load(open(STORE))
+        except FileNotFoundError: self.d = {"trees": []}
+        return self.d
+    def __exit__(self, et, *_):
+        if et is None and self.write: tmp = STORE + ".tmp"; json.dump(self.d, open(tmp, "w"), indent=1); os.replace(tmp, STORE)
+        fcntl.flock(self.lock, fcntl.LOCK_UN)
+def under(p, root): p = os.path.realpath(p); return p == root or p.startswith(root + os.sep)
+def free_gib(p): st = os.statvfs(p); return st.f_bavail * st.f_frsize / 2**30
+def people():
+    return {p.get("herdrName") for p in T.get("personas", [])} | {p.get("slug") for p in T.get("personas", [])}
+
+def c_new(a, d):
+    key, who = a.key, a.who
+    if not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", key): die("KEY must be a card key, e.g. DEV-12")
+    if who not in people(): die(f"{who} is not on this floor (team.json personas)")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.repo): die("--repo must be OWNER/NAME")
+    slug = (a.slug or "work").lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", slug): die("--slug: a short slug (a-z 0-9 -)")
+    if under(WD, PROTECTED): die(f"refused: {WD} is under {PROTECTED}; agent checkouts live in the team folder's work/, never in ~/Omniloy")
+    trees = d["trees"]
+    if any(t["key"] == key and t["who"] == who for t in trees): die(f"refused: {who} already has a worktree for {key} (team-worktree ls)")
+    mine = [t for t in trees if t["who"] == who]
+    if len(mine) >= PER: die(f"refused: {who} already has {len(mine)} worktree(s) (maxPerPerson {PER}): {', '.join(t['key'] for t in mine)}; remove one first (team-worktree rm KEY --as {who})")
+    if len(trees) >= CAP: die(f"refused: {len(trees)} worktrees on this floor (cap {CAP}); remove some first (team-worktree ls)")
+    os.makedirs(WD, exist_ok=True)
+    g = free_gib(WD)
+    if g < ALARM: die(f"refused: {g:.1f} GiB free, under the {ALARM:g} GiB alarm; ask the infrastructure person to prune (team-evidence prune) first")
+    name = a.repo.split("/")[-1]; clone = os.path.join(TD, "work", name)
+    # the clone's origin must not be the owner's checkout either: a push would land there
+    def local(u): u = re.sub(r"^file://", "", u or ""); return os.path.expanduser(u) if u.startswith(("/", "~", ".")) else None
+    src = local(a.source)
+    if src and under(src, PROTECTED): die(f"refused: --source {a.source} is under {PROTECTED} (the owner's checkouts); clone from the remote (OWNER/NAME) instead")
+    if os.path.isdir(f"{clone}/.git"):
+        _, url, _ = git("remote", "get-url", "origin", cwd=clone)
+        if local(url) and under(local(url), PROTECTED): die(f"refused: {clone} has origin {url}, under {PROTECTED}; re-clone it from the remote")
+    path = os.path.join(WD, who, f"{key}-{slug}"); branch = f"{key}-{slug}"
+    if os.path.exists(path): die(f"refused: {path} already exists")
+    prof = f"{WD}/.profiles/{who}-{key}"
+    if a.dry_run: print(json.dumps({"ok": True, "dryRun": True, "clone": clone, "path": path, "branch": branch, "port": port(path), "profileDir": prof})); return
+    if not os.path.isdir(f"{clone}/.git"):
+        os.makedirs(os.path.dirname(clone), exist_ok=True)
+        cmd = ["git", "clone", "-q", a.source, clone] if a.source else ["gh", "repo", "clone", a.repo, clone, "--", "-q"]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode: die(f"clone failed ({' '.join(cmd[:3])}): {r.stderr.strip()[:300]}", 2)
+    git("fetch", "-q", "origin", cwd=clone)
+    base = a.base
+    if not base:
+        c, o, _ = git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", cwd=clone)
+        base = o.split("/", 1)[1] if c == 0 and "/" in o else "main"
+    c, sha, _ = git("rev-parse", "--verify", "-q", f"origin/{base}^{{commit}}", cwd=clone)
+    if c: die(f"base origin/{base} not found in {clone} (fetched origin)", 2)
+    c, _, _ = git("rev-parse", "--verify", "-q", f"refs/heads/{branch}", cwd=clone)
+    if c == 0: die(f"refused: branch {branch} already exists in {clone}; pick another --slug, or remove the old worktree first")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    c, o, e = git("worktree", "add", "-q", "--no-track", "-b", branch, path, sha, cwd=clone)
+    if c: die(f"git worktree add failed: {e}", 2)
+    os.makedirs(prof, exist_ok=True)
+    t = {"key": key, "who": who, "repo": a.repo, "clone": clone, "path": path, "branch": branch, "base": base, "sha": sha,
+         "port": port(path), "profileDir": prof, "created": datetime.datetime.now().isoformat(timespec="seconds")}
+    trees.append(t)
+    out = {"ok": True, **{k: t[k] for k in ("path", "branch", "base", "sha", "port", "profileDir")}}
+    print(json.dumps(out) if a.json else f"{path}\n  branch {branch} from origin/{base} ({sha[:12]}), port {t['port']}, profile {prof}\n  push it with: git -C {path} push -u origin {branch}")
+
+def c_ls(a, d):
+    ts = [t for t in d["trees"] if not a.who or t["who"] == a.who]
+    if a.json: print(json.dumps({"trees": ts, "maxPerPerson": PER, "cap": CAP})); return
+    if not ts: print("no worktrees"); return
+    for t in ts: print(f"{t['who']}\t{t['key']}\t{t['branch']}\t{t['path']}\tport {t['port']}")
+
+def c_rm(a, d):
+    t = next((t for t in d["trees"] if t["key"] == a.key and t["who"] == a.who), None)
+    if not t: die(f"no worktree made by team-worktree for {a.who} on {a.key} (team-worktree ls); nothing else is ever removed")
+    if not under(t["path"], WD): die(f"refused: {t['path']} is outside {WD}")
+    if os.path.isdir(t["path"]) and not a.force:
+        c, st, _ = git("status", "--porcelain", cwd=t["path"])
+        if c == 0 and st: die(f"refused: {t['path']} has uncommitted changes; commit and push them, or pass --force to throw them away")
+        c, o, _ = git("rev-list", "--count", "HEAD", "--not", "--remotes", cwd=t["path"])
+        if c == 0 and o not in ("", "0"): die(f"refused: {o} commit(s) on {t['branch']} are on no remote branch; push them (git push -u origin {t['branch']}), or pass --force")
+    if a.dry_run: print("would remove", t["path"]); return
+    c, o, e = git("worktree", "remove", "--force", t["path"], cwd=t["clone"])
+    if c and os.path.exists(t["path"]): die(f"git worktree remove failed for {t['path']}: {e}", 2)
+    git("worktree", "prune", cwd=t["clone"])
+    import shutil; shutil.rmtree(t["profileDir"], ignore_errors=True)
+    d["trees"] = [x for x in d["trees"] if x is not t]
+    print(f"removed {t['path']} (branch {t['branch']} kept in {t['clone']})")
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"): print(__doc__); sys.exit(0 if len(sys.argv) > 1 else 1)
+    ap = argparse.ArgumentParser(prog="team-worktree"); sp = ap.add_subparsers(dest="c")
+    p = sp.add_parser("new"); p.add_argument("key"); p.add_argument("--as", dest="who", required=True); p.add_argument("--repo", required=True)
+    p.add_argument("--slug"); p.add_argument("--base"); p.add_argument("--source"); p.add_argument("--json", action="store_true"); p.add_argument("--dry-run", action="store_true")
+    p = sp.add_parser("ls"); p.add_argument("--as", dest="who"); p.add_argument("--json", action="store_true")
+    p = sp.add_parser("rm"); p.add_argument("key"); p.add_argument("--as", dest="who", required=True); p.add_argument("--force", action="store_true"); p.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    with Store(write=a.c in ("new", "rm") and not getattr(a, "dry_run", False)) as d: {"new": c_new, "ls": c_ls, "rm": c_rm}[a.c](a, d)
+
+if __name__ == "__main__": main()

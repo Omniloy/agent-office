@@ -71,9 +71,10 @@ elif cmd == "start":
             sid = resume_id(p, argv) if want else None
             if sid: argv += ["--resume", sid, RESUMED.format(name=n)]; how = f"resumed {sid[:8]}"
             else: sid = str(uuid.uuid4()); argv += ["--session-id", sid, p.get("kickoff", KICKOFF)]
+        cenv, argv = L.context_env_argv(t, p, argv)   # the floor's and the person's context settings, if any
         res = sh(L.HC,"run","--bg","--keep","--no-parent","--name",n,"--cwd",TEAM,
                  *(["--label",f"herdr.space={space}"] if space else []),"--label",f"herdr.tab={PREFIX}{n}",
-                 "--label",f'team.persona={p["slug"]}',"--label",f'team.runtime={p["runtime"]}',"--","env",f"TEAM_DIR={TEAM}",*argv)
+                 "--label",f'team.persona={p["slug"]}',"--label",f'team.runtime={p["runtime"]}',"--","env",f"TEAM_DIR={TEAM}",*cenv,*argv)
         print(f'{n} ({p["name"]}, {p["runtime"]}, {how}):', "started" if res.returncode == 0 else "FAILED " + res.stderr.strip()[:200])
         if res.returncode == 0 and not rt.get("promptFromFile"): remember(n, sid, p["runtime"])
         if res.returncode == 0 and p.get("tabName"):

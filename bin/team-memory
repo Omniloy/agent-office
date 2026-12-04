@@ -11,7 +11,9 @@ every start and the 3D office shows it under Notes, so a file used as a diary co
 Nothing is ever deleted here: the copy goes to memory/archive/<slug>-<date>-<time>.md and the person rewrites
 their own file. Sizes are in tokens, estimated as characters / charsPerToken.
 Config ~/.omniloy-team/memory-config.json (all optional): {"limitTokens": 20000, "targetTokens": 10000,
-"charsPerToken": 4, "repeatAfter": 21600 (seconds between reminders to the same person), "off": false}.
+"charsPerToken": 4, "repeatAfter": 21600 (seconds between reminders to the same person), "off": false,
+"floors": {"team": {"limitTokens": 15000, "targetTokens": 8000}}} — "floors" (optional) gives one floor (the
+id after ~/.omniloy-) its own limit and target; the others keep the top-level values.
 State ~/.omniloy-team/memory-watch.json. Local reads only."""
 import json, os, sys, subprocess, time, datetime, hashlib, shutil
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -23,6 +25,8 @@ def rj(p, d):
     try: return json.load(open(p))
     except Exception: return d
 def cfg(): return {**DEF, **rj(f"{T}/memory-config.json", {})}
+def cfg_for(d):   # a floor's own limit and target, if memory-config.json "floors" has one for it
+    c = cfg(); return {**c, **((c.get("floors") or {}).get(os.path.basename(d).replace(".omniloy-", "", 1)) or {})}
 def people():
     out = {}
     for d in DIRS:
@@ -56,15 +60,15 @@ def check(dry=False):
 def _check(dry=False):
     c = cfg(); now = time.time(); P = people(); st = rj(STATE, {})
     if c.get("off"): return []
-    over = {n: p for n, p in P.items() if p["size"] > c["limitTokens"]}
+    over = {n: p for n, p in P.items() if p["size"] > cfg_for(p["dir"])["limitTokens"]}
     for p in P.values():   # back under the limit: forget the reminders
-        if p["size"] <= c["limitTokens"] and p["slug"] in st: st[p["slug"]].pop("last", None); st[p["slug"]].pop("pings", None)
+        if p["size"] <= cfg_for(p["dir"])["limitTokens"] and p["slug"] in st: st[p["slug"]].pop("last", None); st[p["slug"]].pop("pings", None)
     if over:
         try: terms = {t["name"]: t for t in json.loads(subprocess.run([HC, "ls", "--json"], capture_output=True, text=True, timeout=20).stdout)["terminals"] if t.get("name") and t.get("state") == "live"}
         except Exception as e: print("hc ls failed:", e); return []
     told = []
     for n, p in over.items():
-        s = st.setdefault(p["slug"], {})
+        s = st.setdefault(p["slug"], {}); c = cfg_for(p["dir"])
         if n not in terms or terms[n].get("status") == "working": continue      # not running, or busy: next time
         if now - s.get("last", 0) < c["repeatAfter"]: continue
         told.append(n)
@@ -87,7 +91,8 @@ if a[0] == "status":
     c = cfg(); st = rj(STATE, {})
     for n, p in sorted(people().items(), key=lambda x: -x[1]["size"]):
         s = st.get(p["slug"], {})
-        print(f'  {n:9} {kb(p["size"]):>14}  {"OVER the limit" if p["size"] > c["limitTokens"] else "ok"}' + (f', reminded {s["pings"]}x, last {datetime.datetime.fromtimestamp(s["last"]):%d %b %H:%M}' if s.get("last") else ""))
+        fc = cfg_for(p["dir"])
+        print(f'  {n:9} {kb(p["size"]):>14}  {"OVER the limit" if p["size"] > fc["limitTokens"] else "ok"}' + (f' (floor limit {kb(fc["limitTokens"])})' if fc["limitTokens"] != c["limitTokens"] else "") + (f', reminded {s["pings"]}x, last {datetime.datetime.fromtimestamp(s["last"]):%d %b %H:%M}' if s.get("last") else ""))
     print(f'limit {kb(c["limitTokens"])}, target {kb(c["targetTokens"])}' + (" (reminders off)" if c.get("off") else ""))
 elif a[0] == "check": print("told:", ", ".join(check(dry="--dry" in a)) or "nobody")
 elif a[0] == "archive" and len(a) > 1:

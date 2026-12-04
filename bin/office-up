@@ -146,7 +146,8 @@ for team, t, _ in L.teams(admin=True):   # the floors and the admin
         sh(HC, "kill", name); time.sleep(0.5)
         labels = sum([["--label", l] for l in ([f"herdr.space={sp[0]}"] if sp else []) +
                       [f"herdr.tab={prefix}{name}", f"team.persona={p['slug']}", f"team.runtime={rk}"]], [])
-        r = sh(HC, "run", "--bg", "--keep", "--no-parent", "--name", name, "--cwd", team, *labels, "--", *argv)
+        cenv, argv = L.context_env_argv(t, p, argv)   # the floor's and the person's context settings, if any
+        r = sh(HC, "run", "--bg", "--keep", "--no-parent", "--name", name, "--cwd", team, *labels, "--", *(["env", *cenv] if cenv else []), *argv)
         if r.returncode: print(f"  FAILED: {r.stderr.strip()[:200]}"); continue
         if p.get("tabName"):
             time.sleep(1.5)

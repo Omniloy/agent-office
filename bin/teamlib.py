@@ -273,3 +273,21 @@ def flush(terms=None):
                 done[name] = f"delivered {len(items) - len(left)}" + (f", {len(left)} left ({why or 'unreadable'})" if left else "")
         except BlockingIOError: continue
     return done
+
+
+# ---- context settings: what a floor's team.json "context" block and a person's own "context" change at launch.
+# Nothing set = the launch is exactly as before.
+#   floor  "context": {"claudeaiConnectors": false}       -> ENABLE_CLAUDEAI_MCP_SERVERS=false in the person's environment
+#                                                            (the process env: settings.json env is not read for this)
+#   person "context": {"autoCompactWindow": 200000}       -> claude --settings '{"autoCompactWindow":200000}' (flag
+#                                                            settings, for that person only; Claude runtimes only)
+# The floor's project settings (hidden skills, bashOutputMaxChars) are written by `team-context apply`, not here.
+def context_env_argv(team, persona, argv):
+    env, argv = [], list(argv)
+    fc, pc = (team or {}).get("context") or {}, (persona or {}).get("context") or {}
+    if fc.get("claudeaiConnectors") is False: env.append("ENABLE_CLAUDEAI_MCP_SERVERS=false")
+    w = pc.get("autoCompactWindow")
+    if w and argv and os.path.basename(argv[0]).startswith("claude"):
+        argv[1:1] = ["--settings", json.dumps({"autoCompactWindow": int(w)})]
+    return env, argv
+
