@@ -8,7 +8,7 @@ import path from 'node:path';
 
 const H = fs.mkdtempSync(path.join(os.tmpdir(), 'convo-'));
 process.env.CODEX_HOME = path.join(H, 'codex'); process.env.PI_CODING_AGENT_DIR = path.join(H, 'pi');
-process.env.HERMES_HOME = path.join(H, 'hermes'); process.env.XDG_DATA_HOME = path.join(H, 'share');
+process.env.HERMES_HOME = path.join(H, 'hermes'); process.env.AGY_HOME = path.join(H, 'agy'); process.env.XDG_DATA_HOME = path.join(H, 'share');
 const { busyFrom, cliOf, findSession, conversation, harnessOf } = await import('./convo.mjs');
 const { DatabaseSync } = await import('node:sqlite');
 const T0 = Date.now(), cwd = path.join(H, 'team'); fs.mkdirSync(cwd);
@@ -67,6 +67,21 @@ test('pi: the branch in use, from the last entry back', async () => {
   ]));
   const f = await findSession('pi', term, 'ana'); assert.ok(f);
   assert.deepEqual((await conversation('pi', f)).map((x) => x.text), ['Your Herdr name is `ana`. go', 'Running echo hi', 'All done']);
+});
+
+test('Antigravity: the conversation whose first message names them; the level comes out of the model id', async () => {
+  const at = (id, rows) => { const d = path.join(H, 'agy', 'brain', id, '.system_generated', 'logs'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'transcript_full.jsonl'), jl(rows)); return path.join(d, 'transcript_full.jsonl'); };
+  const u = (text) => ({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: iso(T0), content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>` });
+  at('other', [u('Your Herdr name is `bea`. go')]);
+  const mine = at('mine', [u('Your Herdr name is `ana`. go'),
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: iso(T0), model: 'gemini-4-neon-xhigh', thinking: 'hm', tool_calls: [{ name: 'run_command', args: { CommandLine: 'ls -la' } }, { name: 'read_file', args: { Path: '/a/b/AGENTS.md' } }] },
+    { step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: iso(T0), content: 'tool output' },
+    { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: iso(T0), model: 'gemini-4-neon-xhigh', content: 'Done' }]);
+  assert.equal(cliOf({ argv: ['env', 'TEAM_DIR=x', '/h/.local/bin/agy', '--dangerously-skip-permissions'] }), 'agy');
+  assert.equal(await findSession('agy', term, 'ana'), mine);
+  assert.equal(await findSession('agy', term, 'cai'), '', 'one shared folder: never somebody else\'s');
+  assert.deepEqual((await conversation('agy', mine)).map((x) => x.text), ['Your Herdr name is `ana`. go', 'Running ls -la', 'Reading AGENTS.md', 'Done']);
+  assert.deepEqual(await harnessOf('agy', mine), { model: 'gemini-4-neon', effort: 'xhigh', provider: '' });
 });
 
 test('Hermes: its state.db, only the active messages', async () => {

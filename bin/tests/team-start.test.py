@@ -194,6 +194,22 @@ class Start(unittest.TestCase):
         self.run_("daniel", "--runtime", "codex", "--model", "gpt-big", "--effort", "ultra")
         self.assertIn('model_reasoning_effort="ultra"', self.terms()["daniel"]["argv"])
 
+    def test_antigravity_model_level_and_environment(self):
+        B = f"{self.H}/.local/bin"
+        open(f"{B}/agy", "w").write('#!/bin/sh\n[ "$1" = models ] && [ "$AGY_ADC_AUTH" = true ] && printf "Fetching available models...\\ngemini-4-neon-high\\tGemini 4 Neon (High)\\ngemini-4-neon-xhigh\\tGemini 4 Neon (XHigh)\\ngemini-4-neon-low\\tGemini 4 Neon (Low)\\ngemini-3.5-flash\\tGemini 3.5 Flash (High)\\ngemini-3.1-flash-lite\\tGemini 3.1 Flash Lite\\n"\nexit 0\n'); os.chmod(f"{B}/agy", 0o755)
+        t = json.load(open(f"{self.D}/team.json"))
+        t["runtimes"]["antigravity"] = {"argv": ["agy", "--dangerously-skip-permissions"], "promptFromFile": True, "promptFlag": "-i", "env": {"AGY_ADC_AUTH": "true", "BAD;": "x"}}
+        json.dump(t, open(f"{self.D}/team.json", "w"))
+        by = {r["key"]: r for r in json.loads(self.run_("daniel", "--info").stdout)["runtimes"]}["antigravity"]
+        self.assertEqual(by["models"], ["gemini-4-neon", "gemini-3.5-flash", "gemini-3.1-flash-lite"], "one entry per model, the level is not part of it")
+        self.assertEqual(by["effortsBy"]["gemini-4-neon"], ["low", "high", "xhigh"]); self.assertEqual(by["effortsBy"]["gemini-3.1-flash-lite"], [])
+        self.assertIn("levels", self.run_("daniel", "--runtime", "antigravity", "--model", "gemini-4-neon", "--effort", "max", ok=False).stderr)
+        self.run_("daniel", "--runtime", "antigravity", "--model", "gemini-4-neon", "--effort", "xhigh")
+        a = self.terms()["daniel"]["argv"]
+        self.assertEqual(a[2:4], ["AGY_ADC_AUTH=true", "agy"], "its own environment, and only names that are safe"); self.assertNotIn("BAD;=x", a)
+        self.assertEqual(a[4:9], ["--effort", "xhigh", "--model", "gemini-4-neon", "--dangerously-skip-permissions"])
+        self.assertEqual(a[-2], "-i"); self.assertIn("You are Daniel, a developer.", a[-1])
+
 
 if __name__ == "__main__":
     unittest.main()

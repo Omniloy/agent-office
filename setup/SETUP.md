@@ -167,7 +167,10 @@ needs its own install and sign-in, which the user does in their own terminal. As
   `compat.openRouterRouting: {"sort": "throughput"}` for the fastest provider.
 - Antigravity (`agy`): `curl -fsSL https://antigravity.google/cli/install.sh | bash`. To bill a Google Cloud project:
   `gcloud auth application-default login --project <id>` with Vertex AI enabled there; the runtime sets
-  `AGY_ADC_AUTH=true` (`runtimes.antigravity.env`). `agy models` lists the models it can use.
+  `AGY_ADC_AUTH=true` (`runtimes.antigravity.env`). `agy models` lists the models it can use; agy names each one
+  once per level (gemini-4-neon-high), and team-start offers it as one model with those levels (`--effort`).
+  Its first interactive run shows a one-time setup (theme, then Google's terms): the user runs `agy` once in their own
+  terminal and finishes it, or every session started by team-start waits on that screen.
 - Hermes: `uv tool install --python 3.12 hermes-agent`, then `hermes setup` to choose the model.
 The office reads each one's conversation (the SQLite stores of opencode and Hermes, the session files of pi and Codex),
 so its chat shows the conversation for every runtime, not a copy of their terminal.
