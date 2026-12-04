@@ -18,6 +18,7 @@ import { createPeers } from './peers.mjs';
 import { menuInstance, parseMenu } from './menu.mjs';
 import { draftsRoute } from './drafts-api.mjs';
 import { busyFrom, cliOf, conversation, findSession, harnessOf, herdrKnows } from './convo.mjs';
+import { sessionTokens } from './tokens.mjs';
 const CHAT_TAG = '[__OWNER__ · chat] '; // what the office puts before a message typed in a person's chat tab
 
 const APP = path.dirname(fileURLToPath(import.meta.url)); // this office app's folder
@@ -304,6 +305,20 @@ async function chatLog(name, pos, known, worker) {
   }
   const harness = side ? null : { cli: 'claude', ...((await harnessOf('claude', main)) || {}) }; // the model and level it runs on, for the header
   return { file: id, pos: from + end, reset: first, messages: first ? out.slice(-60) : out, live, working: side ? !side.done : working, blocked: side ? false : blocked, workers, ...(now !== undefined ? { now } : {}), menu, ...(harness ? { harness } : {}) };
+}
+// Tokens and cost of the session someone is on now (tokens.mjs): Claude Code's file from its pid, any other CLI's from
+// convo.mjs. Kept 15 s: the Overview asks again every 30 s while it is open.
+const tokensAt = new Map(); // herdrName -> { at, out }
+export async function tokensOf(name) {
+  const hit = tokensAt.get(name); if (hit && Date.now() - hit.at < 15_000) return hit.out;
+  const t = await termOf(name), live = t.state === 'live';
+  let out = { live, usage: null };
+  if (live) {
+    const main = await sessionLog(t), kind = main ? 'claude' : cliOf(t), file = main || (kind && kind !== 'claude' ? await findSession(kind, t, name) : '');
+    out = { live, cli: kind, usage: file ? await sessionTokens(kind, file).catch(() => null) : null };
+  }
+  tokensAt.set(name, { at: Date.now(), out }); if (tokensAt.size > 200) tokensAt.delete(tokensAt.keys().next().value);
+  return out;
 }
 const clipLong = (s) => (s.length > 12000 ? `${s.slice(0, 12000)}\n…` : s);
 
@@ -775,6 +790,8 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
         if (typeof body.active !== 'boolean') { json(res, 400, { error: 'active is true or false' }); return true; }
         const r = await sk([body.active ? '--on' : '--off', skill], 60_000);
         json(res, r.ok ? 200 : 502, r.ok ? { ok: true, said: clip(r.out.trim(), 400) } : { error: clip(r.err || r.out, 400) || 'team-skills failed' });
+      } else if (p === '/api/chat/tokens') { // the Overview's tokens and cost: the session they are on now, whatever CLI it runs on (tokens.mjs)
+        json(res, 200, { person, ...(await tokensOf(me.herdrName)) });
       } else if (p === '/api/chat/status') {
         const t = await termOf(me.herdrName);
         json(res, 200, { person, live: t.state === 'live', working: !!(t.status && t.status.state === 'working') });

@@ -1,5 +1,6 @@
 // Page logic: live state from the local server, roster, detail panel, messaging.
 import { createWorld } from './world.js';
+import { tokensSec } from './tokens.js';
 import { openWatchdog } from './watchdog.js';
 import { openQueue } from './queue.js';
 import { THEMES, themeById, isTheme, DEFAULT_THEME } from './themes/index.js';
@@ -275,6 +276,7 @@ function overview(a) {
     <div class="sec"><h3>Waiting on</h3>${list(m && m.waiting, 'Not waiting on anyone.')}</div>
     <div class="sec"><h3>Open Jira cards</h3><div style="display:flex;flex-direction:column;gap:6px">${tickets}</div></div>
     ${(a.prs || []).length ? `<div class="sec"><h3>Pull requests</h3><div style="display:flex;flex-direction:column;gap:6px">${a.prs.map((x) => `<a class="pr" href="${esc(x.url)}" target="_blank" rel="noopener"><b>${esc(x.repo)} #${x.number}</b><i class="prs ${x.state}">${PR_TEXT[x.state] || x.state}</i><span>${esc(x.title)}</span></a>`).join('')}</div></div>` : ''}
+    ${tokensSec(a.herdrName)}
     <div class="sec"><h3>Setup</h3><div class="kv">
       <div><span>Runs on</span><b>${esc(a.runtimeName)}</b></div>
       <div><span>Herdr tab</span><b>${esc(a.where || 'not open')}</b></div>

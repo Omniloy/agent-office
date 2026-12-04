@@ -1,5 +1,6 @@
 // Page logic: live state from the local server, roster, detail panel, messaging.
 import { createWorld } from './world.js';
+import { tokensSec } from './tokens.js';
 
 const TOKEN = window.__TOKEN__;
 const $ = (s) => document.querySelector(s);
@@ -230,6 +231,7 @@ function overview(a) {
     <div class="sec"><h3>Waiting on</h3>${list(m && m.waiting, 'Nothing noted.')}</div>
     <div class="sec"><h3>Last activity</h3><div class="muted">${a.lastActivityMs ? `${hhmm(a.lastActivityMs)} (${since(a.lastActivityMs)}${since(a.lastActivityMs) === 'just now' ? '' : ' ago'})${a.lastActivity ? ` · ${esc(a.lastActivity)}` : ''}` : 'Nothing recorded yet.'}</div></div>
     ${mine.length ? `<div class="sec"><h3>Their clients</h3><div style="display:flex;flex-direction:column;gap:6px">${mine.map((x) => `<a class="ticket" data-client="${esc(x.id)}"><b>${esc(x.name)}</b><i>${esc(STATE_NAME[x.state])}</i><span>last contact ${agoDays(daysSince(x))}${x.nextStep ? ` · next: ${esc(x.nextStep)}` : ''}</span></a>`).join('')}</div></div>` : ''}
+    ${tokensSec(a.herdrName)}
     <div class="sec"><h3>Setup</h3><div class="kv">
       <div><span>Runs on</span><b>${esc(a.runtimeName)}</b></div>
       <div><span>Herdr tab</span><b>${esc(a.where || 'not open')}</b></div>
