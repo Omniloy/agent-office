@@ -31,6 +31,7 @@ step "team-queue: turns in order, N at a time, only the people on it, builds ref
 step "team-start: anyone on any runtime their team lists, saved where they live, never ending a session without --restart, resuming their own conversation" python3 -W ignore bin/tests/team-start.test.py
 step "team-skills: what each CLI loads for one person, one skill off or on for them only, team-start passes each CLI's own switch" python3 -W ignore bin/tests/team-skills.test.py
 step "the office reads every CLI's conversation (Codex, opencode, pi, Hermes), finds the one that is theirs and tells working from idle where Herdr cannot" node --no-warnings --test offices/team-office/convo.test.mjs
+step "Overview tokens and cost: every CLI's counts (Claude Code, Codex, pi, Antigravity, opencode, Hermes), list prices, not recorded stays not recorded" node --no-warnings --test offices/team-office/tokens.test.mjs
 step "team-activity: the command as typed out of the runtime's wrapper shell, a log's last lines as a terminal shows them" python3 bin/tests/team-activity.test.py
 step "watchdog settings popup API: values, defaults and limits; only known fields within limits; on/off per office" bash bin/tests/watchdog-config.test.sh
 if [ "${MSTACK_LIVE_CODEX:-}" = 1 ]; then
