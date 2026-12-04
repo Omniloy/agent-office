@@ -169,6 +169,33 @@ def pi_models():
         by = dict(custom); got = [(k, by.get(k, lv)) for k, lv in got]
     gd = dict(got); first = [k for k, _ in custom if k in gd]
     return [(k, gd[k]) for k in first] + [(k, lv) for k, lv in gd.items() if k not in first]
+AGY_LEVEL = re.compile(r"^(.+)-(minimal|low|medium|high|xhigh|max)$")
+def agy_models(rt):
+    """[(model, levels)] from `agy models` (run with the runtime's own environment: with AGY_ADC_AUTH it lists what the
+    Google Cloud project can use). agy names a model once per level (gemini-4-neon-high); `--model gemini-4-neon
+    --effort high` picks the same one, so each model is offered once with its levels. Cached for an hour."""
+    exe = program("agy")
+    if not exe: return []
+    env = env_of(rt); key = [os.path.realpath(exe), env]
+    cf = f"{HOME}/.cache/agent-office/agy-models.json"
+    try:
+        x = json.load(open(cf))
+        if x.get("key") == key and time.time() - x.get("at", 0) < 3600: return [tuple(r) for r in x["models"]]
+    except Exception: pass
+    r = sh("env", *env, exe, "models", timeout=90, stdin=subprocess.DEVNULL)
+    by = {}
+    for line in (r.stdout or "").splitlines() if r.returncode == 0 else []:
+        mid, _, shown = line.partition("\t")
+        if not shown or not re.fullmatch(r"[A-Za-z0-9._:/@+-]{1,100}", mid): continue
+        m = AGY_LEVEL.match(mid); lv = re.search(r"\((\w+)\)\s*$", shown)
+        base, level = (m.group(1), m.group(2)) if m else (mid, (lv.group(1).lower() if lv else ""))
+        by.setdefault(base, [])
+        if level in KNOWN["agy"]["efforts"] and level not in by[base]: by[base].append(level)
+    got = [(k, [lv for lv in KNOWN["agy"]["efforts"] if lv in v]) for k, v in by.items()]
+    if got:
+        try: os.makedirs(os.path.dirname(cf), exist_ok=True); L.save(cf, {"key": key, "at": time.time(), "models": got})
+        except Exception: pass
+    return got
 def caps(rt):
     """What a runtime offers: its CLI, how a model and a level go in, and the choices to show. Codex and pi say which
     levels each of their models takes (effortsBy); "efforts" is then every level any of them takes."""
@@ -183,6 +210,9 @@ def caps(rt):
             by = {m["slug"]: [x.get("effort") for x in m.get("supported_reasoning_levels") or [] if isinstance(x, dict) and x.get("effort")] for m in ms}
     elif c["cli"] == "pi" and not rt.get("models"):
         ms = pi_models()
+        if ms: c["models"] = [k for k, _ in ms]; by = dict(ms)
+    elif c["cli"] == "agy" and not rt.get("models"):
+        ms = agy_models(rt)
         if ms: c["models"] = [k for k, _ in ms]; by = dict(ms)
     if by:
         c["effortsBy"] = by

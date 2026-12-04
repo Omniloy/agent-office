@@ -150,6 +150,47 @@ const pi = {
 };
 const piCache = new Map();
 
+// ---------------------------------------------------------------- Antigravity (agy): ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl
+// One growing file per conversation, every step a line: USER_INPUT (the message inside <USER_REQUEST>), PLANNER_RESPONSE
+// (model, thinking, content, tool_calls) and the tools' own steps. Conversations of every folder share one directory,
+// so only a conversation whose first message names the person is theirs.
+const AGY_LEVEL = /^(.+)-(minimal|low|medium|high|xhigh|max)$/;
+const agyCall = (c) => {
+  const a = (c && c.args) || {}, n = String((c && c.name) || 'tool');
+  const what = a.CommandLine || a.Command || a.command || a.AbsolutePath || a.Path || a.TargetFile || a.File || a.Query || a.Url || Object.values(a).find((v) => typeof v === 'string') || '';
+  if (/command|shell|terminal/i.test(n)) return { role: 'tool', tool: 'bash', text: `Running ${clip(oneLine(what), 90)}` };
+  const word = /read|view/i.test(n) ? 'Reading' : /write|edit|replace|create/i.test(n) ? 'Editing' : /search|grep|find/i.test(n) ? 'Searching' : /list/i.test(n) ? 'Listing' : n.replace(/_/g, ' ');
+  return { role: 'tool', tool: n, text: `${word} ${clip(oneLine(/^\//.test(what) ? path.basename(what) : what), 60)}`.trim() };
+};
+const agy = {
+  async find(t, name) {
+    const brain = path.join(process.env.AGY_HOME || path.join(HOME, '.gemini', 'antigravity-cli'), 'brain'), since = (t.created_ms || 0) - 120_000, cands = [];
+    for (const id of await fs.readdir(brain).catch(() => [])) {
+      const f = path.join(brain, id, '.system_generated', 'logs', 'transcript_full.jsonl'), st = await fs.stat(f).catch(() => null);
+      if (st && st.mtimeMs >= since) cands.push({ f, m: st.mtimeMs });
+    }
+    cands.sort((a, b) => b.m - a.m);
+    for (const c of cands.slice(0, 40)) if (namesThem(await headOf(c.f, 200_000).catch(() => ''), name)) return c.f;
+    return '';
+  },
+  parse(text) {
+    const out = [];
+    for (const line of text.split('\n')) {
+      if (!line) continue;
+      let o; try { o = JSON.parse(line); } catch { continue; }
+      const ts = Date.parse(o.created_at) || 0;
+      if (o.type === 'USER_INPUT' && /^USER/.test(o.source || '')) {
+        const m = /<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/.exec(o.content || ''), said = String(m ? m[1] : o.content || '').trim();
+        if (said) out.push({ role: 'user', text: said, ts });
+      } else if (o.type === 'PLANNER_RESPONSE') {
+        if (o.content && String(o.content).trim()) out.push({ role: 'assistant', text: String(o.content).trim(), ts });
+        for (const c of Array.isArray(o.tool_calls) ? o.tool_calls : []) out.push({ ...agyCall(c), ts });
+      }
+    }
+    return out;
+  },
+};
+
 // ---------------------------------------------------------------- SQLite stores (Hermes, opencode)
 // Both keep every conversation in one database in WAL mode: while it runs only the -wal file changes. Opened read-only
 // with Node's own SQLite (node:sqlite), and read again only when the database or its -wal changed.
@@ -256,7 +297,7 @@ export function busyFrom(items, now = Date.now()) {
 }
 export const herdrKnows = (t) => !!(t && t.status && t.status.app);
 
-export const READERS = { codex, pi, hermes, opencode };
+export const READERS = { codex, pi, hermes, opencode, agy };
 
 // The whole conversation, cached per file and grown from where the last read stopped (a session only grows).
 const cache = new Map(); // file -> { pos, items }
@@ -281,6 +322,7 @@ export async function conversation(kind, file) {
 //   Claude Code: each request it sent (api-request: params.model, params.output_config.effort)
 //   Codex: each turn's turn_context (model, effort)        pi: model_change, thinking_level_change, assistant .model
 //   opencode: its last answer (modelID, variant)           Hermes: the session's model and model_config
+//   Antigravity: each answer's model, whose last part is the level (gemini-4-neon-xhigh)
 // A growing file is read from where the last look stopped; the first look reads its end, and before it if that did not say.
 const SEEN = {
   claude: (o, h) => {
@@ -294,8 +336,12 @@ const SEEN = {
     else if (o.type === 'thinking_level_change') h.effort = o.thinkingLevel;
     else if (o.type === 'message' && o.message && o.message.role === 'assistant' && o.message.model) { h.model = o.message.model; h.provider = o.message.provider; }
   },
+  agy: (o, h) => { // the level is part of agy's model id: gemini-4-neon-xhigh
+    if (o.type !== 'PLANNER_RESPONSE' || !o.model) return;
+    const m = AGY_LEVEL.exec(o.model); h.model = m ? m[1] : o.model; h.effort = m ? m[2] : '';
+  },
 };
-const MARK = { claude: /"(api-request|assistant)"/, codex: /"turn_context"/, pi: /"(model_change|thinking_level_change|assistant)"/ };
+const MARK = { claude: /"(api-request|assistant)"/, codex: /"turn_context"/, pi: /"(model_change|thinking_level_change|assistant)"/, agy: /"PLANNER_RESPONSE"/ };
 const harnessCache = new Map(); // file -> { pos, h }
 async function readRange(file, from, to) {
   const fh = await fs.open(file, 'r');
