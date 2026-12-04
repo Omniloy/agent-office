@@ -59,6 +59,7 @@ html.phone #usage .pp { width: 100vw; height: 100dvh; max-height: none; border-r
       parts.push(`<p class="note">From Herdr's Limits tab, ${L.ageMin == null ? '' : L.ageMin < 2 ? 'just now' : `${span(L.ageMin * 60000)} ago`}${L.ageMin > 30 ? ' — open that tab to refresh' : ''}.</p>`);
       for (const a of L.accounts || []) {
         parts.push(`<div class="acc"><div class="nm">${esc(a.name)}<small>${esc(a.plan || '')}${a.state !== 'ok' ? ` · ${esc(a.state)}` : ''}${a.stale ? ' · from its last session' : ''}</small></div>`);
+        if (a.note) parts.push(`<p class="note">${esc(a.note)}</p>`); // e.g. Antigravity on Google Cloud ADC: billed per token, no plan quota
         for (const r of a.rows || []) {
           const p = Math.max(0, Math.min(100, r.pct ?? 0)), pc = r.pace, cls = p >= 90 || (pc && pc.state === 'at cap') ? 'r' : p >= 70 || (pc && pc.state === 'runs out') ? 'w' : ''; // the bar warns when the pace does
           const pt = !pc ? (r.reset ? `resets in ${span(r.reset - Date.now())}` : '')

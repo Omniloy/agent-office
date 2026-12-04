@@ -24,7 +24,7 @@ export async function readLimits(file, now = Date.now()) {
   let d; try { d = JSON.parse(await fs.readFile(file, 'utf8')); } catch { return { missing: true }; }
   return {
     asOf: d.asOf || null, ageMin: d.asOf ? Math.round((now - d.asOf) / 60000) : null,
-    accounts: (d.accounts || []).map((a) => ({ id: a.id, name: a.name, kind: a.kind, state: a.state, plan: a.plan, stale: !!a.stale,
+    accounts: (d.accounts || []).map((a) => ({ id: a.id, name: a.name, kind: a.kind, state: a.state, plan: a.plan, stale: !!a.stale, note: a.note || '',
       rows: (a.rows || []).map((r) => ({ label: r.label, pct: r.pct, reset: r.reset, pace: pace(r, now) })) })),
   };
 }
