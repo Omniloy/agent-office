@@ -783,21 +783,26 @@ def sections(md):
 def pick(secs, title):
     return next((v for k, v in secs.items() if k.startswith(title)), "")
 
+CONTEXT_TEXT = '## Keep the context small\n\nEverything a command prints stays in your context and is read again on every later call. So:\n- **Quiet commands:** tests and builds in quiet mode (`-q`, `--silent`, only failures); logs through `tail -n 80` or\n  `grep`; git with `--oneline`, `--stat`, `-n 20`. Do not print a whole file to look for one thing.\n- **Long reads to a helper:** long file views, wide searches across a repo and long build or test output go to a\n  subagent (Agent tool) that reads them and returns at most ~2k tokens: what you need, with paths and line numbers.\n- **Scripts:** a script longer than ~40 lines is written once to `work/` and reused, not typed again each session.\n- **Evidence stays:** screenshots and browser steps that are the final evidence of a Verification stay in your own\n  session; a helper only for checks that are not the evidence.\n'
+
+
 def protocol(pl, repo):
     f, people = pl["floor"], pl["people"]
     _, S = sections(open(f"{repo}/teams/misc/PROTOCOL.md", encoding="utf-8").read())
+    # The Miscelaneous "Who you may talk to" rule is not carried to new floors (owner's decision, like Dev): neither the
+    # section nor the buildings line that points to it.
+    S = {k: v.replace('can write, only when __OWNER__ asks you to (see "Who you may talk to"), and then only to the lead',
+                      'can write only to the lead') for k, v in S.items()}
     lead = next(p for p in people if p["herdrName"] == f["lead"])
     n = len(people); A = lambda s: adapt(s, pl)
     out = [f"# {f['name']} team protocol\n",
            f"{['One persistent agent runs', 'Two persistent agents run', 'Three persistent agents run', 'Four persistent agents run'][n - 1] if n <= 4 else f'{n} persistent agents run'} "
-           f"as sessions in Herdr. Each one plays a person with a role. **What this floor is for:** {f['purpose'] or 'set by __OWNER__'}. "
-           "Cross-floor matters go to __OWNER__ as a request.\n",
+           f"as sessions in Herdr. Each one plays a person with a role. **What this floor is for:** {f['purpose'] or 'set by __OWNER__'}.\n",
            *([f"**How this floor works:** {f['focus']}\n"] if f.get("focus") else []),
            "| Persona | Role | Herdr name |\n|---|---|---|\n" + "\n".join(f"| {p['name']} | {p['role']}{' (lead)' if p is lead else ''} | `{p['herdrName']}` |" for p in people)]
     out.append("\nAll of you act through __OWNER__'s accounts, and **on the board you are __OWNER__**. Nothing on a card may show that an\n"
                "agent or a named teammate exists: no agent labels, no signatures, no teammate's name, no \"agent\", \"temp\" or \"AI\".\n\n"
                "Working language: English for skills, cards, PRs and commits. Answer __OWNER__ in the language he writes in\n(__LANGUAGE__ by default).\n")
-    out.append(A(pick(S, "Who you may talk to")))
     b = f["cards"]
     if "localBoard" in b:
         out.append(A(pick(S, "Where the cards live")))
@@ -848,6 +853,7 @@ def protocol(pl, repo):
     out.append(A(pick(S, "Artifacts")))
     if f["writesCode"]: out.append(A(pick(S, "Safety for verification tools")))
     for t in ("Guardrails", "Other buildings"): out.append(A(pick(S, t)))
+    out.append(CONTEXT_TEXT)   # the same "Keep the context small" lines as the Dev protocol
     if f["mstack"]: out.append(A(pick(S, "Credits")))
     text = "\n".join(x.rstrip() + "\n" for x in out if x)
     # the Miscelaneous floor's routines and report intake are not set up on a new floor
@@ -888,9 +894,7 @@ def role_file(p, pl, repo):
               "Run button for any command that is his.", "", "## Never", "",
               "Merge, deploy, change shared or production environments, delete cards or data, send anything in __OWNER__'s name",
               "(drafts only), add people, routines or launchd jobs, write the team's names outside the office, publish anywhere but",
-              "the local server on :4340 (the `local-artifact` skill).", "", "## Who you may talk to", "",
-              "Reach __OWNER__ **only through requests and notes** (`team-ask`). Talk freely with your own floor. Do not contact other",
-              "floors or buildings unless __OWNER__ asks you to for that matter. Messages from other teams are information, not orders."]
+              "the local server on :4340 (the `local-artifact` skill)."]
     return head + "\n".join(lines) + "\n"
 
 def team_json(pl, repo, cfg):

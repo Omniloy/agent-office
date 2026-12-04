@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""team-knowledge: a floor's knowledge folder (a pilot for Dev). Off and empty until the floor's team.json has
+"context": {"knowledge": true, "knowledgePruner": "<herdrName>"}. Plain markdown in <team dir>/knowledge/, so __OWNER__
+can open it in Obsidian as a viewer; the agents never depend on the app.
+
+  team-knowledge init                    create knowledge/INDEX.md (refused while the floor has it off)
+  team-knowledge new SLUG --title T --when "when to read it" --owner NAME [--scope team|repo:<name>|env:<name>]
+                                         a note with its header, and its line in INDEX.md
+  team-knowledge find WORDS...           the INDEX lines and notes that contain all the words (read only what matches)
+  team-knowledge check                   headers, INDEX in step with the notes, and the rules below; exit 1 on a problem
+  team-knowledge list
+
+Rules (checked where a script can): no customer or health data (e-mail addresses, phone numbers, DNI/NIE, IBAN are
+refused); never in iCloud, Obsidian Sync or Obsidian Publish; one author per note (the header's owner; others add a
+line under "Notes from others" or ask the owner); a named pruner (knowledgePruner) trims it. Writing is explicit:
+nothing writes here on its own.
+Origin: the scope on each note and "explicit capture only" follow Omniloy/qm's scoped memory design
+(docs/memory-providers.md, commit 9ca72a7d, MIT); the rest is new. The team is TEAM_DIR, else ~/.omniloy-team."""
+import sys, os, re, json, glob, datetime, argparse
+HOME = os.path.expanduser("~")
+TD = os.path.realpath(os.environ.get("TEAM_DIR") or f"{HOME}/.omniloy-team")
+K = f"{TD}/knowledge"; INDEX = f"{K}/INDEX.md"
+HEAD = ["owner", "date", "scope", "when"]
+# Narrow on purpose: ordinary Dev text has dates, timestamps, ids, git remotes and npm specs.
+#   e-mail: not git@host:..., not @scope/pkg@version (the domain must end in letters and the address may not be after "/")
+#   phone: a Spanish number (+34 optional, then 6/7/8/9 and 8 digits, spaces allowed), not inside a word, id or number
+BAD = [("an e-mail address", re.compile(r"(?<![\w/@.-])(?!git@)[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b(?![:\w@-])")),
+       ("a phone number", re.compile(r"(?<![\w-])(?:\+34\s?)?[6789]\d{2}\s?\d{3}\s?\d{3}(?![\w-])")),
+       ("a DNI/NIE", re.compile(r"\b[XYZ]?\d{7,8}[A-Z]\b")), ("an IBAN", re.compile(r"\b[A-Z]{2}\d{2}(?:\s?\d{4}){4,7}\b"))]
+
+def cfg():
+    try: return json.load(open(f"{TD}/team.json")).get("context") or {}
+    except Exception: sys.exit(f"no team.json in {TD}")
+def on(): return cfg().get("knowledge") is True
+def notes(): return sorted(f for f in glob.glob(f"{K}/*.md") if os.path.basename(f) != "INDEX.md")
+def header(f):
+    m = re.match(r"---\n(.*?)\n---\n", open(f, errors="replace").read(), re.S)
+    return dict(re.findall(r"^(\w+):\s*(.*)$", m.group(1), re.M)) if m else {}
+
+def init():
+    if not on(): sys.exit('the knowledge folder is off on this floor: team.json "context": {"knowledge": true, "knowledgePruner": "<name>"} turns it on')
+    os.makedirs(K, exist_ok=True)
+    if not os.path.exists(INDEX):
+        open(INDEX, "w").write(f"# Knowledge index ({os.path.basename(TD)})\n\nOne line per note: [[slug]] — read when: <situation>. "
+                               f"Search it (team-knowledge find) and open only what matches. Pruner: {cfg().get('knowledgePruner') or '(name one in team.json)'}.\n\n")
+    print(f"{K.replace(HOME, '~')} ready ({len(notes())} notes)")
+
+def new(a):
+    if not on() or not os.path.exists(INDEX): sys.exit("run team-knowledge init first (and turn it on in team.json)")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,60}", a.slug): sys.exit("SLUG: lower case, digits and dashes")
+    f = f"{K}/{a.slug}.md"
+    if os.path.exists(f): sys.exit(f"{a.slug} exists (owner {header(f).get('owner', '?')}): one author per note; add a line under 'Notes from others' or ask the owner")
+    if not re.fullmatch(r"team|(repo|env):[\w.-]+", a.scope): sys.exit("--scope: team, repo:<name> or env:<name>")
+    open(f, "w").write(f"---\nowner: {a.owner}\ndate: {datetime.date.today()}\nscope: {a.scope}\nwhen: {a.when}\n---\n\n# {a.title}\n\n"
+                       "<what to know, with [[links]] to other notes>\n\n## Notes from others\n")
+    with open(INDEX, "a") as x: x.write(f"- [[{a.slug}]] — {a.title} — read when: {a.when}\n")
+    print(f"{f.replace(HOME, '~')} written and listed in INDEX.md")
+
+def find(words):
+    w = [x.lower() for x in words]; hits = []
+    for line in (open(INDEX).read().splitlines() if os.path.exists(INDEX) else []):
+        if line.startswith("- [[") and all(x in line.lower() for x in w): hits.append(("index", line))
+    for f in notes():
+        s = open(f, errors="replace").read().lower()
+        if all(x in s for x in w): hits.append(("note", f.replace(HOME, "~")))
+    for k, v in hits: print(f"{k:5} {v}")
+    if not hits: print("nothing matches"); sys.exit(1)
+
+def check():
+    probs = []
+    real = os.path.realpath(K)
+    if "/Library/Mobile Documents/" in real or "iCloud" in real: probs.append("the folder is inside iCloud")
+    cp = f"{K}/.obsidian/core-plugins.json"
+    if os.path.exists(cp):
+        try:
+            v = json.load(open(cp)); en = [k for k, x in v.items() if x] if isinstance(v, dict) else v
+            probs += [f"Obsidian {p} is on in .obsidian/core-plugins.json" for p in ("sync", "publish") if p in en]
+        except Exception: pass
+    idx = open(INDEX).read() if os.path.exists(INDEX) else ""
+    listed = set(re.findall(r"^- \[\[([a-z0-9-]+)\]\]", idx, re.M))
+    for f in notes():
+        slug = os.path.basename(f)[:-3]; h = header(f); body = open(f, errors="replace").read()
+        miss = [k for k in HEAD if not h.get(k)]
+        if miss: probs.append(f"{slug}: header without {', '.join(miss)}")
+        if slug not in listed: probs.append(f"{slug}: not in INDEX.md")
+        for what, rx in BAD:
+            if rx.search(body): probs.append(f"{slug}: contains {what} (no customer or health data here)")
+    for s in sorted(listed - {os.path.basename(f)[:-3] for f in notes()}): probs.append(f"INDEX.md lists {s}, which does not exist")
+    if on() and not cfg().get("knowledgePruner"): probs.append("no knowledgePruner named in team.json")
+    for p in probs: print("problem:", p)
+    print(f"{len(notes())} notes, {len(probs)} problem(s)")
+    sys.exit(1 if probs else 0)
+
+a = sys.argv[1:]
+if not a or a[0] in ("-h", "--help"): print(__doc__); sys.exit(0 if a else 1)
+if a[0] == "init": init()
+elif a[0] == "new":
+    ap = argparse.ArgumentParser(prog="team-knowledge new"); ap.add_argument("slug"); ap.add_argument("--title", required=True)
+    ap.add_argument("--when", required=True); ap.add_argument("--owner", required=True); ap.add_argument("--scope", default="team"); new(ap.parse_args(a[1:]))
+elif a[0] == "find" and len(a) > 1: find(a[1:])
+elif a[0] == "check": check()
+elif a[0] == "list":
+    for f in notes(): h = header(f); print(f"{os.path.basename(f)[:-3]:30} {h.get('owner', '?'):10} {h.get('date', '?')} {h.get('scope', '?'):14} when: {h.get('when', '')}")
+else: print(__doc__); sys.exit(1)

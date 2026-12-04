@@ -37,6 +37,22 @@ try {
   assert.ok(!JSON.stringify(cat).includes('SECRET'));
   assert.deepEqual(await readCatalogue({ skillsDir: path.join(tmp, 'missing') }), []);
 
+  // ---- the floor's own skills (win over a same-named user skill) and enabled plugins' skills as <plugin>:<skill>
+  const fl = path.join(tmp, 'floor-skills'), pl = path.join(tmp, 'plug'), off = path.join(tmp, 'plug-off');
+  await fs.mkdir(path.join(fl, 'mx-tdd'), { recursive: true }); await fs.writeFile(path.join(fl, 'mx-tdd', 'SKILL.md'), '---\ndescription: Floor TDD.\n---\n');
+  await fs.mkdir(path.join(fl, 'plain'), { recursive: true }); await fs.writeFile(path.join(fl, 'plain', 'SKILL.md'), '---\ndescription: The floor one.\n---\n');
+  await fs.mkdir(path.join(pl, 'skills', 'brainstorm'), { recursive: true }); await fs.writeFile(path.join(pl, 'skills', 'brainstorm', 'SKILL.md'), '---\ndescription: Plugin skill.\n---\n');
+  await fs.mkdir(path.join(off, 'skills', 'nope'), { recursive: true }); await fs.writeFile(path.join(off, 'skills', 'nope', 'SKILL.md'), '---\ndescription: Disabled.\n---\n');
+  const pf = path.join(tmp, 'installed_plugins.json'), sf = path.join(tmp, 'settings.json');
+  await fs.writeFile(pf, JSON.stringify({ version: 2, plugins: { 'sp@market': [{ installPath: pl }], 'dis@market': [{ installPath: off }] } }));
+  await fs.writeFile(sf, JSON.stringify({ enabledPlugins: { 'sp@market': true, 'dis@market': false } }));
+  const cat2 = await readCatalogue({ skillsDir: sk, floorSkillsDir: fl, pluginsFile: pf, settingsFile: sf });
+  assert.deepEqual(cat2.map((x) => x.id), ['linked', 'mx-tdd', 'plain', 'sp:brainstorm']);
+  assert.equal(cat2.find((x) => x.id === 'plain').description, 'The floor one.');
+  assert.ok(validateFocus({ skills: [{ id: 'sp:brainstorm' }, 'mx-tdd'] }, cat2).skills);
+  assert.ok(validateFocus({ skills: ['dis:nope'] }, cat2).error);
+  assert.deepEqual((await readCatalogue({ skillsDir: sk, pluginsFile: pf })).map((x) => x.id), ['linked', 'plain', 'dis:nope', 'sp:brainstorm']); // no settings: every installed plugin
+
   // ---- validation
   assert.deepEqual(validateFocus({ skills: [{ id: 'plain', note: '  before\n asking  ' }, { id: 'linked' }] }, cat), { skills: [{ id: 'plain', note: 'before asking' }, { id: 'linked' }] });
   assert.deepEqual(validateFocus({ skills: ['linked'] }, cat), { skills: [{ id: 'linked' }] });

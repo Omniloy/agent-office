@@ -258,8 +258,16 @@ if c == "create" and len(a) > 5: _labels(a[5].split(","))
 if c == "create" and len(a) > 3: _names(*a[3:5])
 if c == "label": _labels(a[2:])
 if c == "search":
-    with Box() as d: hits = search(d, a[1] if len(a) > 1 else "")
-    for k, x in hits[:int(a[2]) if len(a) > 2 else 50]: print(f'{k}\t{x["status"]}\t{x["type"]}\t{",".join(x["labels"])}\t{x["summary"]}')
+    links = "--links" in a; a = [x for x in a if x != "--links"]   # --links: as team-jira, linked cards as JSON after the summary
+    with Box() as d:
+        hits = search(d, a[1] if len(a) > 1 else "")
+        for k, x in hits[:int(a[2]) if len(a) > 2 else 50]:
+            line = f'{k}\t{x["status"]}\t{x["type"]}\t{",".join(x["labels"])}\t{x["summary"]}'
+            if links:
+                ls = [(l["key"], l["type"]) for l in x["links"]] + [(k2, l["type"]) for k2, y in d["cards"].items() for l in y["links"] if l["key"] == k]
+                ls = [{"key": lk, "type": (d["cards"].get(lk) or {}).get("type", ""), "status": (d["cards"].get(lk) or {}).get("status", ""), "link": lt} for lk, lt in dict.fromkeys(ls)]
+                line = f'{k}\t{x["status"]}\t{x["type"]}\t{",".join(x["labels"])}\t{x["summary"].replace(chr(9), " ")}\t{json.dumps(ls, ensure_ascii=False)}'
+            print(line)
 elif c == "get":
     with Box() as d:
         x = card(d, a[1]); key = a[1].upper()
