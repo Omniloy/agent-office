@@ -249,7 +249,7 @@ def comment_argument(args):
         except (OSError, UnicodeDecodeError) as e: sys.exit(f"refused: cannot read {args[1]}: {e}\n{usage}")
         if not text.strip(): sys.exit(f"refused: {args[1]} is empty\n{usage}")
         return text.rstrip("\n")
-    if len(args) != 1 or re.fullmatch(r"--?[A-Za-z][\w-]*", args[0]): sys.exit(f"refused: {' '.join(args) or 'no text'}\n{usage}")
+    if len(args) != 1 or re.fullmatch(r"--?[A-Za-z][\w-]*", args[0]): sys.exit(f"refused: {' '.join(args) or 'no text'} (a one-word comment that starts with a dash reads as an option: add words to it)\n{usage}")
     return args[0]
 if c == "comment":
     if len(a) < 2: sys.exit("usage: team-board comment KEY 'text'  or  team-board comment KEY --file PATH")
