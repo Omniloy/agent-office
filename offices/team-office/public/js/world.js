@@ -32,8 +32,9 @@ const FALLBACK_LOOKS = [
 // How someone looks: their own look from team.json (`look`, saved from the chat's Setup tab) over the built-in one above,
 // else one picked from their name. A temp looks like the person it copies.
 const STYLES = ['short', 'long', 'bun', 'fringe'];
+let personIdx = () => undefined; // slug -> their desk number in the room (createWorld sets it)
 function lookFor(a, idx = 0) {
-  const lk = a.lookSlug || a.slug, base = LOOKS[a.herdrName] || LOOKS[lk] || FALLBACK_LOOKS[(hashOf(lk) + idx) % FALLBACK_LOOKS.length];
+  const lk = a.lookSlug || a.slug, base = LOOKS[a.herdrName] || LOOKS[lk] || FALLBACK_LOOKS[(hashOf(lk) + (lk !== a.slug && personIdx(lk) !== undefined ? personIdx(lk) : idx)) % FALLBACK_LOOKS.length];
   const o = a.look && typeof a.look === 'object' ? a.look : {}, col = (v, d) => (/^#[0-9a-f]{6}$/i.test(v || '') ? parseInt(v.slice(1), 16) : d);
   return { skin: col(o.skin, base.skin), hair: col(o.hair, base.hair), style: STYLES.includes(o.style) ? o.style : base.style, glasses: typeof o.glasses === 'boolean' ? o.glasses : !!base.glasses };
 }
@@ -427,6 +428,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     return mesh;
   }
   const stations = new Map();
+  personIdx = (slug) => { const s = stations.get(slug); return s ? s.idx : undefined; };
   const pickables = [], zaps = [], ZAP_WARN = 2.4;
   // The wall board and the whiteboard are clickable too: they zoom the camera in.
   boardMesh.userData.slug = '@board'; traceMesh.userData.slug = '@trace';
@@ -1808,18 +1810,22 @@ html.phone .holo { font-size: 11px; max-width: 170px; padding: 4px 9px 5px; }
     if (!trips.length && !visitors.size && !fxs.length) return;
     try { tickTrips(t); tickVisitors(dt, t); tickFx(dt); } catch (e) { console.warn('travel', e); }
   }
-  // A saved name or look shows at once: the name on their tag and the colours (a new hair style or glasses: next load).
-  function restyle(st) {
-    const a = st.agent, sig = `${a.name}|${a.color}|${JSON.stringify(a.look || null)}`;
-    if (st.lookSig === sig) return;
-    const first = st.lookSig === undefined; st.lookSig = sig;
-    if (first) return;
+  // What a reload draws someone from: their name, colour and look (saved from the chat's Setup tab). When it changes,
+  // their desk and character are built again by the code a reload runs (rebuilt below, from setAgents), so all of it
+  // follows at once: hair style, glasses, skin, hair, shirt, and their colour on the desk (name plate, laptop light,
+  // lamp shade, chair, wall screen edge). Their helpers and page count come back with the next poll.
+  const lookSig = (a) => `${a.name}|${a.color}|${JSON.stringify(a.look || null)}`;
+  function restyle(st) { st.lookSig = lookSig(st.agent); }
+  function rebuilt(st, a, i) {
+    if (st.lookSig === undefined || st.lookSig === lookSig(a)) return st;
     try {
-      const L = lookFor(a, st.idx || 0), m = st.ch.mats;
-      m.skin.color.set(L.skin); m.skinDark.color.set(L.skin).multiplyScalar(0.84); m.hair.color.set(L.hair);
-      if (a.color) { m.shirt.color.set(a.color); m.shirtDark.color.set(a.color).multiplyScalar(0.7); }
-      const b = st.tag && st.tag.querySelector('.chip b'); if (b && !a.temp && a.name) b.textContent = a.name.split(' ')[0];
+      const parts = [st.group, st.ch.root, st.wall, ...st.glyphs, ...st.zs, st.alert, st.ask, st.note, st.draft].filter(Boolean);
+      parts.forEach((o) => scene.remove(o)); st.tag.remove(); if (st.art) st.art.element.remove();
+      for (let k = pickables.length - 1; k >= 0; k--) if (pickables[k].userData.slug === st.slug) pickables.splice(k, 1);
+      if (typeof freeUnused === 'function') freeUnused(parts);
     } catch (e) { console.warn('restyle', e); }
+    stations.delete(st.slug);
+    return createStation(a, i);
   }
   return {
     lookOf(slug, base) { // how the room draws them, for the Setup tab (base: leaving out their saved look)
@@ -1887,7 +1893,7 @@ html.phone .holo { font-size: 11px; max-width: 170px; padding: 4px 9px 5px; }
       Object.assign(COFFEE, coffeeFor(rows)); Object.assign(k.spots.coffee, COFFEE); // the theme's coffee spot may follow the rows
       plan.rowX = Array.from({ length: rows }, () => []);
       agents.forEach((a, i) => {
-        const st = stations.get(a.slug) || createStation(a, i);
+        const st = stations.has(a.slug) ? rebuilt(stations.get(a.slug), a, i) : createStation(a, i);
         st.agent = a; st.status = a.status; st.online = a.online; restyle(st);
         const row = Math.floor(i / per), inRow = Math.min(per, n - row * per), z = row * ROW_D;
         const x = (i % per - (inRow - 1) / 2) * gap + cx;

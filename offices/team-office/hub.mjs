@@ -319,15 +319,23 @@ const PERSONA_SET = [
   '    if "name" in s:',
   '        p["name"] = s["name"]',
   '        if p.get("tabName"): p["tabName"] = p["name"].split(" ")[0] + " · " + p.get("role", "")',
-  '    if "color" in s: p["color"] = s["color"]',
+  '    if "color" in s:',
+  '        if "colorDefault" not in p and s["color"] != p.get("color"): p["colorDefault"] = p.get("color", "")',
+  '        p["color"] = s["color"]',
+  '        if p.get("colorDefault") == p["color"]: p.pop("colorDefault", None)',
   '    if "look" in s:',
   '        if s["look"]: p["look"] = s["look"]',
-  '        else: p.pop("look", None)',
+  '        else:',
+  '            p.pop("look", None)',
+  '            if "colorDefault" in p and "color" not in s:',
+  '                if p["colorDefault"]: p["color"] = p["colorDefault"]',
+  '                else: p.pop("color", None)',
+  '                p.pop("colorDefault", None)',
   '    now = datetime.datetime.now(); os.makedirs(os.path.join(d, "history"), exist_ok=True)',
   '    open(os.path.join(d, "history", now.strftime("%Y%m%d-%H%M%S") + "-team.json"), "w").write(raw)',
   '    tmp = f + ".tmp" + str(os.getpid()); open(tmp, "w").write(json.dumps(t, indent=2, ensure_ascii=False) + "\\n"); os.replace(tmp, f)',
   '    open(os.path.join(d, "people-log.jsonl"), "a").write(json.dumps({"at": now.isoformat(timespec="seconds"), "what": "look", "who": b["who"], "fields": sorted(s)}, ensure_ascii=False) + "\\n")',
-  '    print(json.dumps({"ok": True, "person": {"name": p.get("name", ""), "color": p.get("color", ""), "look": p.get("look")}}))',
+  '    print(json.dumps({"ok": True, "person": {"name": p.get("name", ""), "color": p.get("color", ""), "look": p.get("look"), "colorDefault": p.get("colorDefault")}}))',
 ].join('\n');
 
 // hc tags what a program in a Herdr terminal types with that terminal's id; the office speaks for the owner, never as one
@@ -726,7 +734,7 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
           return true;
         }
         if (!pr) { json(res, 404, { error: `${person.name} has no entry of their own in this floor's team.json` }); return true; }
-        if (req.method !== 'POST') { json(res, 200, { name: pr.name || '', color: pr.color || '', look: pr.look || null }); return true; }
+        if (req.method !== 'POST') { json(res, 200, { name: pr.name || '', color: pr.color || '', look: pr.look || null, colorDefault: pr.colorDefault || null }); return true; }
         const s = body.set && typeof body.set === 'object' && !Array.isArray(body.set) ? body.set : {}, set = {}, HEXC = /^#[0-9a-f]{6}$/i;
         let bad = !Object.keys(s).length || Object.keys(s).some((k) => !['name', 'color', 'look'].includes(k)) ? 'Send set with name, color or look, and nothing else.' : '';
         if ('name' in s) { const n = typeof s.name === 'string' ? s.name.replace(/\s+/g, ' ').trim() : ''; if (!n || n.length > 60 || /[<>"`\\\u0000-\u001f\u007f]/.test(n)) bad = 'A name is 1 to 60 characters, without < > or quotes.'; else set.name = n; }

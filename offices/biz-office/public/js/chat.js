@@ -724,7 +724,7 @@ body.embed #chat { display: none !important; }`;
         <div class="lkr"><span>Hair</span><div class="sws">${sw('hair')}</div></div>
         <div class="lkr"><span>Style</span><div class="lv">${chips('style', LK.style)}</div></div>
         <div class="lkr"><span>Glasses</span><div class="lv">${chips('glasses', [['false', 'No'], ['true', 'Yes']])}</div></div>
-        <div class="acts"><button type="button" class="pri" data-lk-save ${same || lkBusy ? 'disabled' : ''}>${lkBusy ? 'Saving…' : 'Save look'}</button>${lkInfo.look && !lkBusy ? '<button type="button" data-lk-reset>Default look</button>' : ''}</div>
+        <div class="acts"><button type="button" class="pri" data-lk-save ${same || lkBusy ? 'disabled' : ''}>${lkBusy ? 'Saving…' : 'Save look'}</button>${(lkInfo.look || lkInfo.colorDefault) && !lkBusy ? '<button type="button" data-lk-reset>Default look</button>' : ''}</div>
       </div></div>
       ${lkMsg ? `<div class="msg${lkBad ? ' bad' : ''}">${esc(lkMsg)}</div>` : ''}`;
   }
@@ -739,7 +739,7 @@ body.embed #chat { display: none !important; }`;
       if (!('look' in set) && !('color' in set) && was) lkPick = was; // a name saved: picks not saved yet stay picked
       lkName = 'name' in set ? lkInfo.name : keep;
       if (set.name) { nm.textContent = lkInfo.name.split(' ')[0]; av.textContent = lkInfo.name.slice(0, 1); }
-      if (set.color) av.style.background = lkInfo.color;
+      if (('color' in set || 'look' in set) && lkInfo.color) av.style.background = lkInfo.color; // a new colour, or the first one back
       lkMsg = said; lkBad = false;
     } else { lkMsg = (r && r.error) || 'It did not save'; lkBad = true; }
     paintLook();
@@ -748,8 +748,8 @@ body.embed #chat { display: none !important; }`;
     const t = e.target.closest('button'); if (!t || !lkPick || lkBusy) return;
     if (t.dataset.lk) { const k = t.dataset.lk; lkPick = { ...lkPick, [k]: k === 'glasses' ? t.dataset.v === 'true' : t.dataset.v }; lkMsg = ''; paintLook(); }
     else if (t.hasAttribute('data-lk-savename')) saveLook({ name: lkName.trim() }, 'Saved. Their instructions still call them by the old name: People edits those.');
-    else if (t.hasAttribute('data-lk-save')) { const p = lkPick, set = { look: { skin: p.skin, hair: p.hair, style: p.style, glasses: p.glasses } }; if (p.color !== String(lkInfo.color || '').toLowerCase()) set.color = p.color; saveLook(set, 'Saved. The colours change in the room now; a new hair style or glasses show the next time the office loads.'); }
-    else if (t.hasAttribute('data-lk-reset')) saveLook({ look: null }, 'Back to the look the room picks for them (it shows the next time the office loads).');
+    else if (t.hasAttribute('data-lk-save')) { const p = lkPick, set = { look: { skin: p.skin, hair: p.hair, style: p.style, glasses: p.glasses } }; if (p.color !== String(lkInfo.color || '').toLowerCase()) set.color = p.color; saveLook(set, 'Saved. It shows in the room in a moment.'); }
+    else if (t.hasAttribute('data-lk-reset')) saveLook({ look: null }, 'Back to their default look and colour.');
   });
   lkEl.addEventListener('click', (e) => { const t = e.target.closest('[data-lk-of]'); if (!t) return; const o = office(), a = (o.agents ? o.agents() : []).find((x) => x.herdrName === t.dataset.lkOf); if (PHONE && a && o.select) o.select(a.slug); show(t.dataset.lkOf); section('setup'); }); // the person the temp copies, on their Setup
   lkEl.addEventListener('input', (e) => { if (!e.target.matches('[data-lk-name]') || !lkInfo) return; lkName = e.target.value; const b = $('[data-lk-savename]', lkEl); if (b) b.disabled = lkBusy || !lkName.trim() || lkName.trim() === lkInfo.name; });
