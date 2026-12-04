@@ -194,6 +194,16 @@ class Skills(unittest.TestCase):
         self.run_(START, "daniel", "--dry")
         out = self.run_(START, "daniel", "--dry").stdout; self.assertIn('{"skillOverrides":{"ok-one":"off"}}', out, "a bad saved name never reaches a command line")
 
+    def test_one_tool_answers_both_kinds_of_command(self):
+        """team-skills is both the per-person skills list and the featured-skills note: a person's name and the
+        note/hook/status words each reach their own half."""
+        os.makedirs(f"{self.D}/.claude/skills/fix-it"); open(f"{self.D}/.claude/skills/fix-it/SKILL.md", "w").write("---\nname: fix-it\ndescription: Fix one thing.\n---\n")
+        json.dump({"skills": [{"id": "fix-it", "note": "use it for bugs"}]}, open(f"{self.D}/skill-focus.json", "w"))
+        self.assertIn("`fix-it`: use it for bugs", self.run_(SKILLS, "note", self.D).stdout)
+        r = subprocess.run([sys.executable, SKILLS, "hook"], input=json.dumps({"agent_type": "daniel-dev"}), env={**self.env, "TEAM_DIR": self.D}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["hookEventName"], "SessionStart")
+        self.assertIn("OFF", self.run_(SKILLS, "status").stdout)
+        self.assertEqual(self.js()["who"], "daniel", "a person's name still lists their skills")
 
 if __name__ == "__main__":
     unittest.main()

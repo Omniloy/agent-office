@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url';
 import { createHub, OFFICES, withFloors } from './hub.mjs';
 import { menuInstance, parseMenu, terminalId, maskSecrets } from './menu.mjs';
 import { catalogueCache, readFocus, validateFocus, saveFocus } from './skills.mjs';
+import { stepOf, verifyOf } from './steps.mjs';
+import { readLimits, usageRunner } from './usage.mjs';
 
 const HOME = os.homedir();
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -272,6 +274,7 @@ async function loadMemory(slug) {
 }
 
 let jira = { updatedMs: 0, error: null, byLabel: {} };
+const usageNow = usageRunner(bin('team-usage'), process.env); // bin/team-usage, in the background, at most every 10 min
 async function refreshJira(team) {
   // who holds each card is in ~/.omniloy-team/cards.json (team-card); Jira only gives status and title
   let cards = {}; try { cards = await readJson(path.join(HOME, '.omniloy-team', 'cards.json')); } catch {}
@@ -281,15 +284,16 @@ async function refreshJira(team) {
   if (!held.length) { jira = { updatedMs: Date.now(), error: null, byLabel: Object.fromEntries(labels.map((l) => [l, []])) }; return; }
   const jql = (ks) => `key in (${ks.slice(0, 90).join(', ')}) ORDER BY updated DESC`;
   const inJira = held.map(([k]) => k).filter((k) => !localKey(team, k)), inLocal = held.map(([k]) => k).filter((k) => localKey(team, k));
-  const r = inJira.length ? await run(TEAM_JIRA, ['search', jql(inJira), '100'], { timeout: 25000 }) : { ok: true, stdout: '' };
-  const rl = inLocal.length ? await run(TEAM_BOARD, ['search', jql(inLocal), '100'], { timeout: 8000, env: { ...process.env, TEAM_DIR } }) : { ok: true, stdout: '' };
+  const r = inJira.length ? await run(TEAM_JIRA, ['search', jql(inJira), '100', '--links'], { timeout: 25000 }) : { ok: true, stdout: '' };
+  const rl = inLocal.length ? await run(TEAM_BOARD, ['search', jql(inLocal), '100', '--links'], { timeout: 8000, env: { ...process.env, TEAM_DIR } }) : { ok: true, stdout: '' };
   if (!rl.ok) { jira = { ...jira, error: clip(oneLine(rl.stderr) || 'local board search failed', 200), updatedMs: Date.now() }; return; }
   if (!r.ok) { jira = { ...jira, error: clip(oneLine(r.stderr) || 'Jira search failed', 200), updatedMs: Date.now() }; return; }
   const byLabel = Object.fromEntries(labels.map((l) => [l, []]));
   for (const line of `${r.stdout}\n${rl.stdout}`.split('\n')) {
-    const [key, status, type, labs, ...rest] = line.split('\t');
+    const [key, status, type, labs, summary, linksJson] = line.split('\t');
     if (!key || !/^[A-Z][A-Z0-9]+-\d+$/.test(key)) continue;
-    const t = { key, status, type, summary: rest.join(' '), url: cardUrl(team, key) };
+    let links = []; try { links = JSON.parse(linksJson || '[]'); } catch { /* an older tool without --links: no ✓ */ }
+    const t = { key, status, type, summary: summary || '', url: cardUrl(team, key), step: stepOf(status), verify: verifyOf(links, (k) => cardUrl(team, k)) };
     const c = cards[key]; if (c && c.waiting) t.status = `${t.status} · waiting`;
     if (c && byLabel[c.owner]) byLabel[c.owner].push(t);
   }
@@ -671,6 +675,7 @@ async function cardList(team) {
   const caught = new Set(Object.entries(watch.agents || {}).flatMap(([, a]) => (a.stall && a.stall.cards) || []));
   const open = Object.entries(cards).filter(([, c]) => mine.has(c.owner)).map(([key, c]) => ({
     key, title: (known.get(key) || {}).summary || c.title || '', status: ((known.get(key) || {}).status || '').replace(/ · waiting$/, ''),
+    step: (known.get(key) || {}).step || null, verify: (known.get(key) || {}).verify || null,
     owner: c.owner, since: c.since, waiting: c.waiting ? c.waiting.on : '', waitingSince: c.waiting ? c.waiting.since : '', approval: !!(c.waiting && c.waiting.kind === 'approval'), caught: caught.has(key),
   })).sort((a, b) => String(b.since).localeCompare(String(a.since)));
   return { open, doneToday: done.today, doneWeek: done.week, doneAt: done.at };
@@ -868,7 +873,8 @@ for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));
 
 // ---------------------------------------------------------------- http
 // Every skill the agents can load (name and description only), read again at most every 5 minutes or on 'refresh'.
-const skillCatalogue = catalogueCache({ skillsDir: path.join(HOME, '.claude', 'skills'), codexDirs: [path.join(HOME, '.codex', 'skills'), path.join(HOME, '.agents', 'skills')] });
+const skillCatalogue = catalogueCache({ skillsDir: path.join(HOME, '.claude', 'skills'), floorSkillsDir: path.join(TEAM_DIR, '.claude', 'skills'), codexDirs: [path.join(HOME, '.codex', 'skills'), path.join(HOME, '.agents', 'skills')],
+  pluginsFile: path.join(HOME, '.claude', 'plugins', 'installed_plugins.json'), settingsFile: path.join(HOME, '.claude', 'settings.json') });
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
 const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
 
@@ -1231,6 +1237,13 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, at: prs.at, error: prs.error });
     }
     if (req.method === 'GET' && p === '/api/cards') return json(res, 200, await cardList(await loadTeam()));
+    if (req.method === 'GET' && p === '/api/usage') { // the Usage panel: numbers only (usage.mjs)
+      const u = usageNow(), team = await loadTeam(), mine = new Set(team.personas.map((x) => x.herdrName));
+      const open = Object.entries(jira.byLabel || {}).filter(([who]) => mine.has(who)).flatMap(([, l]) => l);
+      return json(res, 200, { usage: u.data, usageAt: u.at, computing: u.computing, error: u.error, limits: await readLimits(path.join(SHARED, 'limits.json')),
+        verified: { open: open.length, passed: open.filter((t) => t.verify && t.verify.state === 'passed').length, failed: open.filter((t) => t.verify && t.verify.state === 'failed').length },
+        floor: path.basename(TEAM_DIR).replace(/^\.omniloy-/, '') });
+    }
     if (req.method === 'GET' && (p === '/api/card' || p === '/api/card-tokens')) {
       const key = String(url.searchParams.get('key') || '');
       if (!/^[A-Z][A-Z0-9]+-\d+$/.test(key)) return json(res, 400, { error: 'bad card key' });

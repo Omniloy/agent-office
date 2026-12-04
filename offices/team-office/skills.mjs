@@ -1,6 +1,6 @@
 // Skills of the floor: the owner marks, out of every skill the agents have, the few that matter most on this floor.
-//   catalogue   ~/.claude/skills/*/SKILL.md (symlinks followed): the front matter's name and description only, never
-//               the rest of the file; "codex" when ~/.codex/skills/<id> or ~/.agents/skills/<id> exists too
+//   catalogue   <team dir>/.claude/skills and ~/.claude/skills (*/SKILL.md, symlinks followed), then the enabled plugins'
+//               skills as <plugin>:<skill>: the front matter's name and description only, never the rest of the file; "codex" when ~/.codex/skills/<id> or ~/.agents/skills/<id> exists too
 //   focus       <team dir>/skill-focus.json  {"version":1,"skills":[{"id","note"}],"updatedAt"}
 //   protocol    on save, <team dir>/PROTOCOL.md gets a generated section between the markers below (the rest of the file
 //               is kept byte for byte; the previous file is kept as PROTOCOL.md.bak-skills). Only this save writes it,
@@ -13,7 +13,7 @@ export const BEGIN = '<!-- skills:begin -->';
 export const END = '<!-- skills:end -->';
 export const MAX_SKILLS = 15;
 export const MAX_NOTE = 200;
-const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}(:[A-Za-z0-9][A-Za-z0-9._-]{0,79})?$/; // a plugin's skill is <plugin>:<skill>
 
 // ---------------------------------------------------------------- front matter (the small part of YAML a SKILL.md uses)
 const unquote = (v) => {
@@ -51,12 +51,35 @@ async function head(file, max = 32_768) { // the front matter sits at the top: n
   const fh = await fs.open(file, 'r');
   try { const b = Buffer.alloc(max); const { bytesRead } = await fh.read(b, 0, max, 0); return b.toString('utf8', 0, bytesRead); } finally { await fh.close(); }
 }
-export async function readCatalogue({ skillsDir, codexDirs = [] }) {
-  let names = []; try { names = await fs.readdir(skillsDir); } catch { return []; }
+// Plugin skills: every enabled plugin in Claude Code's installed_plugins.json ({plugins: {"<name>@<market>": [{installPath}]}},
+// enabled = settings.json enabledPlugins["<name>@<market>"], all of them when that key is missing), <installPath>/skills/<skill>.
+async function pluginSkillDirs(pluginsFile, settingsFile) {
+  if (!pluginsFile) return [];
+  let inst = {}, enabled = null;
+  try { inst = JSON.parse(await fs.readFile(pluginsFile, 'utf8')).plugins || {}; } catch { return []; }
+  try { enabled = JSON.parse(await fs.readFile(settingsFile, 'utf8')).enabledPlugins || null; } catch { /* no settings: all */ }
   const out = [];
-  for (const id of names.sort()) {
+  for (const [key, list] of Object.entries(inst)) {
+    if (enabled && enabled[key] !== true) continue;
+    const name = key.split('@')[0], dir = Array.isArray(list) && list[0] && list[0].installPath;
+    if (!dir) continue;
+    let subs = []; try { subs = await fs.readdir(path.join(dir, 'skills')); } catch { continue; }
+    for (const sub of subs) out.push({ id: `${name}:${sub}`, dir: path.join(dir, 'skills', sub) });
+  }
+  return out;
+}
+export async function readCatalogue({ skillsDir, floorSkillsDir, codexDirs = [], pluginsFile, settingsFile }) {
+  const ls = async (d) => { try { return (await fs.readdir(d)).sort(); } catch { return []; } };
+  const seen = new Set(), dirs = [];
+  // the floor's own skills (<team dir>/.claude/skills, the shared set the installer puts on every floor) win over a same-named user skill
+  for (const [d, list] of [[floorSkillsDir, floorSkillsDir ? await ls(floorSkillsDir) : []], [skillsDir, await ls(skillsDir)]])
+    for (const id of list) if (!seen.has(id)) { seen.add(id); dirs.push({ id, dir: path.join(d, id) }); }
+  dirs.sort((a, b) => a.id.localeCompare(b.id));
+  dirs.push(...(await pluginSkillDirs(pluginsFile, settingsFile)).sort((a, b) => a.id.localeCompare(b.id)));
+  const out = [];
+  for (const { id, dir } of dirs) {
     if (!ID.test(id)) continue;
-    const file = path.join(skillsDir, id, 'SKILL.md');
+    const file = path.join(dir, 'SKILL.md');
     try { if (!(await fs.stat(file)).isFile()) continue; } catch { continue; } // stat follows the symlinks
     let fm = {}; try { fm = parseFrontmatter(await head(file)); } catch { /* unreadable: the folder name only */ }
     const one = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s; };

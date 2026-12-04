@@ -346,10 +346,22 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
       if (M.selected === t.key) { g.strokeStyle = '#7c9cff'; g.lineWidth = 5; g.stroke(); }
       g.fillStyle = '#1f2433'; g.font = '700 21px Menlo, monospace'; g.fillText(t.key, x + 10, y + 22);
       const kw = g.measureText(t.key).width;
-      const tag = tone === 'approval' ? 'your approval' : tone === 'waiting' ? 'waiting' : tone === 'caught' ? '⚡ stopped' : tone === 'working' ? 'working' : (t.status || '');
+      const st = t.step && t.step.label ? t.step : null; // the coarse step from Jira (steps.mjs); an unknown status comes raw
+      const tag = tone === 'approval' ? 'your approval' : tone === 'waiting' ? 'waiting' : tone === 'caught' ? '⚡ stopped' : tone === 'working' ? 'working' : st ? st.label : (t.status || '');
       g.fillStyle = fg; g.font = '19px system-ui'; g.textAlign = 'right'; g.fillText(fit(tag, w - 36 - kw), x + w - 10, y + 22); g.textAlign = 'left';
       g.fillStyle = '#2b3142'; g.font = '21px system-ui';
-      wrap(g, t.summary || t.title || '', w - 22, 2).forEach((l, j) => g.fillText(l, x + 10, y + 54 + j * 26));
+      wrap(g, t.summary || t.title || '', w - 22, 2).forEach((l, j) => g.fillText(l, x + 10, y + 50 + j * 24));
+      if (st && st.i >= 0) { // five segments: plan · development · PR · verification · validation/done
+        for (let k = 0; k < 5; k++) { g.fillStyle = k <= st.i ? fg : 'rgba(31,36,51,.15)'; g.beginPath(); g.roundRect(x + 10 + k * 26, y + 90, 22, 5, 2.5); g.fill(); }
+      }
+      const v = t.verify; // ✓ from the linked Verification card; a tap opens that card
+      if (v && v.state !== 'open') {
+        const txt = `${v.state === 'passed' ? '✓' : '✗'} ${v.key}`;
+        g.font = '600 16px system-ui'; const vw = g.measureText(txt).width + 14;
+        g.fillStyle = v.state === 'passed' ? '#166534' : '#991b1b'; g.beginPath(); g.roundRect(x + w - 10 - vw, y + 82, vw, 18, 9); g.fill();
+        g.fillStyle = '#fff'; g.fillText(txt, x + w - 3 - vw, y + 91.5);
+        boardHits.unshift({ x: x + w - 10 - vw, y: y + 78, w: vw, h: 24, id: `card:${v.key}` }); // checked before the card under it
+      }
       boardHits.push({ x, y, w, h: 102, id: `card:${t.key}` });
     };
     if (M.flat) { // finished cards: no holder any more, so one plain grid

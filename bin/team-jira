@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """team-jira: tiny Jira CLI for the agent team (works from any runtime).
-  team-jira search '<JQL>' [max]        team-jira get KEY
+  team-jira search '<JQL>' [max] [--links]   team-jira get KEY
   team-jira comment KEY 'markdown-ish text'   team-jira create PROJECT Type 'Summary' 'Description' [label,label] [parentKey]
   team-jira label KEY +backend -frontend   team-jira transitions KEY   team-jira move KEY 'Status name'
   team-jira link KEY OTHERKEY [Relates]  team-jira attach KEY file...
@@ -96,13 +96,23 @@ def gate(key, to):
         if r.returncode: return "the kit rule: " + (r.stderr.strip() or r.stdout.strip())
     return None
 if c == "search":
+    # --links: one more column, after the summary: the linked issues as JSON [{key, type, status, link}], from the same
+    # search (Jira returns each linked issue's type and status inside issuelinks: no extra call)
+    links = "--links" in a; a = [x for x in a if x != "--links"]
     want = int(a[2]) if len(a)>2 else 50; got = 0; tok = None   # Jira gives at most 100 per page: ask for the next ones
     while got < want:
-        body = {"jql":a[1],"maxResults":min(100, want-got),"fields":["summary","status","labels","issuetype","assignee","updated"]}
+        body = {"jql":a[1],"maxResults":min(100, want-got),"fields":["summary","status","labels","issuetype","assignee","updated"] + (["issuelinks"] if links else [])}
         if tok: body["nextPageToken"] = tok
         r = req("POST","/rest/api/3/search/jql",body); page = r.get("issues",[])
         for i in page:
-            f=i["fields"]; print(f'{i["key"]}\t{f["status"]["name"]}\t{f["issuetype"]["name"]}\t{",".join(f["labels"])}\t{f["summary"]}')
+            f=i["fields"]; line = f'{i["key"]}\t{f["status"]["name"]}\t{f["issuetype"]["name"]}\t{",".join(f["labels"])}\t{f["summary"]}'
+            if links:
+                ls = []
+                for l in f.get("issuelinks") or []:
+                    o = l.get("outwardIssue") or l.get("inwardIssue") or {}; of = o.get("fields") or {}
+                    if o.get("key"): ls.append({"key": o["key"], "type": (of.get("issuetype") or {}).get("name", ""), "status": (of.get("status") or {}).get("name", ""), "link": (l.get("type") or {}).get("name", "")})
+                line = f'{i["key"]}\t{f["status"]["name"]}\t{f["issuetype"]["name"]}\t{",".join(f["labels"])}\t{f["summary"].replace(chr(9), " ")}\t{json.dumps(ls, ensure_ascii=False)}'
+            print(line)
         got += len(page); tok = r.get("nextPageToken")
         if not tok or not page: break
 elif c == "get":

@@ -18,6 +18,7 @@ import { createPeers } from './peers.mjs';
 import { menuInstance, parseMenu } from './menu.mjs';
 import { draftsRoute } from './drafts-api.mjs';
 import { busyFrom, cliOf, conversation, findSession, harnessOf, herdrKnows } from './convo.mjs';
+const CHAT_TAG = '[__OWNER__ · chat] '; // what the office puts before a message typed in a person's chat tab
 
 const APP = path.dirname(fileURLToPath(import.meta.url)); // this office app's folder
 const HOME = os.homedir(), SHARED = path.join(HOME, '.omniloy-team'), PUSH = path.join(SHARED, 'push');
@@ -779,8 +780,10 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
         json(res, 200, { person, live: t.state === 'live', working: !!(t.status && t.status.state === 'working') });
       } else if (req.method !== 'POST') json(res, 405, { error: 'post' });
       else if (p === '/api/chat/send') {
-        const text = String(body.text || '').trim();
-        if (!text || text.length > 6000) json(res, 400, { error: 'message is empty or too long' });
+        const typed = String(body.text || '').trim();
+        // Tagged so the person knows it is __OWNER__ in the chat tab (agents' `hc send` carries no sender), on both paths below
+        const text = /^[/$][A-Za-z]/.test(typed) ? typed : `${CHAT_TAG}${typed}`; // a /skill or $skill must stay first, or the CLI reads it as plain text
+        if (!typed || typed.length > 6000) json(res, 400, { error: 'message is empty or too long' });
         else {
           const r = await hcTry(['send', '--json', me.herdrName, '--', text]);
           if (r.ok) json(res, 200, { ok: true });

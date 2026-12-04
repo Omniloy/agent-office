@@ -30,7 +30,14 @@ What each CLI loads, and how one skill is turned off for one session (from each 
             skills, its built-ins. No per-skill setting.
 
 The choice is kept where the person lives, per runtime: "skillsOff": {"<runtime>": ["name", ...]}; team-start passes
-it to the CLI at the next start (nothing changes in a running session: applyOn "restart")."""
+it to the CLI at the next start (nothing changes in a running session: applyOn "restart").
+
+Featured skills (the floor's choice in the office's Skills panel, <team dir>/skill-focus.json), reminded to each
+persona at the start of a session, after a resume and after a compaction:
+  team-skills note [TEAM_DIR]   print the note a persona of that floor gets (default: $TEAM_DIR, else ~/.omniloy-team)
+  team-skills hook              the Claude Code SessionStart hook (reads its JSON on stdin; never fails the session)
+  team-skills install|status|uninstall   turn that hook on, check it, take it out, for every Claude Code account here
+"""
 import glob, json, os, re, sys
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import teamlib as L
@@ -438,4 +445,120 @@ def main(a):
     for s in lst:
         print(f"  {'on ' if s['active'] else 'off'} {s['name']:34} {s['source']:22} {L.short(s['path'])}" + (f"  ({s['why']})" if not s["active"] and s.get("why") else ""))
 
-if __name__ == "__main__": main(sys.argv[1:])
+
+# ---- featured skills (the floor's choice in the Skills panel), reminded at session start ----
+import datetime, shutil
+F_HOME = os.path.expanduser("~")
+F_MAX, F_MAX_CHARS, F_DESC = 5, 3000, 220
+F_CMD = 'python3 "$F_HOME/.local/bin/team-skills" hook'
+F_ENTRY = {"matcher": "startup|resume|compact", "hooks": [{"type": "command", "command": F_CMD, "timeout": 10}]}
+
+def focus_front(file):
+    """name/description from a SKILL.md front matter (first 32 kB, plain and quoted one-line values, folded > blocks)."""
+    try: t = open(file, encoding="utf-8", errors="replace").read(32768)
+    except Exception: return {}
+    m = re.match(r"﻿?---[ \t]*\n(.*?)\n(?:---|\.\.\.)[ \t]*(\n|$)", t, re.S)
+    out, lines = {}, (m.group(1).split("\n") if m else [])
+    for i, l in enumerate(lines):
+        k = re.match(r"([A-Za-z_][\w-]*):[ \t]*(.*)$", l)
+        if not k: continue
+        v = k.group(2).strip()
+        if re.fullmatch(r"[|>][-+0-9]*", v) or v == "":
+            more = []
+            for x in lines[i + 1:]:
+                if x.strip() and not x[:1].isspace(): break
+                more.append(x.strip())
+            v = " ".join(x for x in more if x)
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'": v = v[1:-1]
+        out[k.group(1)] = v
+    return out
+
+def focus_skill_file(sid, cfg, team_dir=None):
+    """SKILL.md of a skill id: the floor's <team dir>/.claude/skills/<id>, ~/.claude/skills/<id>, or <plugin>:<skill>."""
+    if ":" not in sid:
+        f = f"{team_dir}/.claude/skills/{sid}/SKILL.md" if team_dir else ""
+        return f if f and os.path.exists(f) else f"{cfg}/skills/{sid}/SKILL.md"
+    plugin, sub = sid.split(":", 1)
+    try: inst = json.load(open(f"{cfg}/plugins/installed_plugins.json")).get("plugins") or {}
+    except Exception: return None
+    for key, lst in inst.items():
+        if key.split("@")[0] == plugin and lst and lst[0].get("installPath"):
+            return f"{lst[0]['installPath']}/skills/{sub}/SKILL.md"
+    return None
+
+def focus_note(team_dir, cfg=None):
+    cfg = cfg or os.environ.get("CLAUDE_CONFIG_DIR") or f"{F_HOME}/.claude"
+    try: focus = json.load(open(f"{team_dir}/skill-focus.json", encoding="utf-8")).get("skills") or []
+    except Exception: return ""
+    lines = []
+    for x in focus[:F_MAX]:
+        sid = x.get("id") if isinstance(x, dict) else x
+        if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9][\w.-]{0,79}(:[A-Za-z0-9][\w.-]{0,79})?", sid): continue
+        why = (x.get("note") or "").strip() if isinstance(x, dict) else ""
+        if not why:
+            f = focus_skill_file(sid, cfg, team_dir); why = " ".join(str(focus_front(f).get("description", "")).split()) if f else ""
+        if len(why) > F_DESC: why = why[:F_DESC - 1].rstrip() + "…"
+        lines.append(f"- `{sid}`" + (f": {why}" if why else ""))
+    if not lines: return ""
+    more = f" ({len(focus) - F_MAX} more in PROTOCOL.md)" if len(focus) > F_MAX else ""
+    text = ("Featured skills on this floor, chosen by __OWNER__" + more + ". When a task fits one of them, load it before you "
+            "start (the Skill tool; mstack skills, which the Skill tool refuses, by reading their SKILL.md), instead of "
+            "working without it:\n" + "\n".join(lines))
+    return text[:F_MAX_CHARS]
+
+def focus_floor_of(hook):
+    td = os.environ.get("TEAM_DIR")
+    if td and os.path.isdir(td): return td
+    agent = str(hook.get("agent_type") or "")
+    if agent:
+        for f in sorted(glob.glob(f"{F_HOME}/.omniloy-*/team.json")):
+            try:
+                if any(p.get("slug") == agent for p in json.load(open(f)).get("personas", [])): return os.path.dirname(f)
+            except Exception: continue
+    return None
+
+def focus_hook():
+    try:
+        h = json.load(sys.stdin)
+        d = focus_floor_of(h); text = focus_note(d) if d else ""
+        if text: print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}))
+    except Exception: pass
+    sys.exit(0)
+
+def focus_accounts():
+    dirs = [f"{F_HOME}/.claude"]
+    for f in glob.glob(f"{F_HOME}/.omniloy-*/team.json"):
+        try:
+            for a in json.load(open(f)).get("accounts") or []:
+                if a.get("kind") == "claude" and a.get("configDir"): dirs.append(os.path.expanduser(a["configDir"]))
+        except Exception: pass
+    if os.environ.get("CLAUDE_CONFIG_DIR"): dirs.append(os.environ["CLAUDE_CONFIG_DIR"])
+    return [d for d in dict.fromkeys(dirs) if os.path.isdir(d)]
+def focus_is_on(s): return any("team-skills" in str(h.get("command", "")) for e in (s.get("hooks") or {}).get("SessionStart") or [] for h in e.get("hooks") or [])
+
+def focus_main(a):
+    cmd = a[0]
+    if cmd == "hook": focus_hook()
+    elif cmd == "note":
+        t = focus_note(a[1] if len(a) > 1 else os.environ.get("TEAM_DIR") or f"{F_HOME}/.omniloy-team")
+        print(t or "(no featured skills on this floor)")
+    elif cmd in ("install", "status", "uninstall"):
+        for d in focus_accounts():
+            f = d + "/settings.json"
+            try: s = json.load(open(f, encoding="utf-8"))
+            except FileNotFoundError: s = {}
+            on = focus_is_on(s)
+            if cmd == "status" or (cmd == "install" and on) or (cmd == "uninstall" and not on): print(f'{"on " if on else "OFF"} {f}'); continue
+            if os.path.exists(f): shutil.copy2(f, f + ".bak-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+            ss = s.setdefault("hooks", {}).setdefault("SessionStart", [])
+            if cmd == "install": ss.append(F_ENTRY)
+            else:
+                s["hooks"]["SessionStart"] = [e for e in ss if not any("team-skills" in str(h.get("command", "")) for h in e.get("hooks") or [])]
+            json.dump(s, open(f, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+            print(f"{'on ' if cmd == 'install' else 'OFF'} {f} (sessions started from now on; open ones need a restart)")
+    sys.exit(0)
+
+FOCUS_CMDS = ("note", "hook", "install", "status", "uninstall")
+if __name__ == "__main__":
+    if sys.argv[1:2] and sys.argv[1] in FOCUS_CMDS: focus_main(sys.argv[1:])
+    main(sys.argv[1:])
