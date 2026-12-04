@@ -10,6 +10,7 @@ step "T3 log.sh neutralizes formulas" bash -c 'f=$(mktemp); '"$S"'/mx-show-me-yo
 step "T4 team-evidence" python3 bin/tests/team-evidence.test.py
 step "T5 team-verify" python3 bin/tests/team-verify.test.py
 step "T6 team-board gate" bash bin/tests/team-board-gate.test.sh
+step "team-board comment: 'text' or --file PATH, anything else refused" bash bin/tests/team-board-comment.test.sh
 step "T7 team-lanes" bash bin/tests/team-lanes.test.sh
 step "T8 team-routine" python3 bin/tests/team-routine.test.py
 step "T9 smells" node --test "$S/mx-gardener/scripts/smells/smells.test.mjs"

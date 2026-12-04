@@ -24,6 +24,7 @@ printf 'Plan note.\n\nSecond paragraph with "quotes" and a $sign.\n' > "$T/note.
 "$TB" comment MSC-1 --file "$T/note.md" >/dev/null; expect 0 $? "comment --file PATH is stored"
 [ "$(last)" = "$(cat "$T/note.md")" ] && ok "its text is the file's text, not '--file'" || no "its text is the file's text, not '--file' (got '$(last)')"
 
+"$TB" comment MSC-1 "--- a rule, then text" >/dev/null; expect 0 $? "text that only starts with dashes is still a comment"
 n=$(count)
 "$TB" comment MSC-1 --bogus >/dev/null 2>"$T/err"; got=$?
 [ "$got" != 0 ] && ok "an unknown --option is refused" || no "an unknown --option is refused (exit 0)"
