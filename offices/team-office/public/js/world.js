@@ -445,6 +445,22 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
   // The wall board and the whiteboard are clickable too: they zoom the camera in.
   boardMesh.userData.slug = '@board'; traceMesh.userData.slug = '@trace';
   pickables.push(boardMesh, traceMesh);
+  // So is the wall clock: zoomed in, the page shows the floor's time and cost beside it (clockcost.js).
+  clockFace.userData.slug = '@clock'; clockRim.userData.slug = '@clock';
+  pickables.push(clockFace, clockRim);
+  // Where the camera stands for the clock: straight in front of it, at a distance that makes it a fixed share of the
+  // view, and off to one side so the panel (right on a wide screen, a sheet at the bottom on a tall one) leaves it seen.
+  function clockSpot() {
+    const c = clockFace.getWorldPosition(new THREE.Vector3()), n = new THREE.Vector3(0, 0, 1).applyQuaternion(clockFace.getWorldQuaternion(new THREE.Quaternion()));
+    const r = 0.62 * clockFace.getWorldScale(new THREE.Vector3()).x, wide = camera.aspect >= 1;
+    const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const share = wide ? 0.3 : Math.min(0.26, 0.5 * camera.aspect); // of the view's height; a narrow view: of its width
+    const halfH = r / share, d = halfH / t, halfW = halfH * camera.aspect;
+    const nx = wide ? -0.31 : 0, ny = wide ? 0 : 0.5; // where on the screen (-1..1) the clock's centre goes: between the roster and the panel; above the sheet
+    const right = new THREE.Vector3(0, 1, 0).cross(n).normalize();
+    const target = c.clone().addScaledVector(right, -nx * halfW).add(new THREE.Vector3(0, -ny * halfH, 0));
+    return [target.clone().addScaledVector(n, d), target];
+  }
   const SPOTS = {
     '@board': [new THREE.Vector3(-1.2, 4.7, -2.0), new THREE.Vector3(-12.9, 3.5, -2.0)], // off-centre: the roster and feed sit on the left
     '@trace': [new THREE.Vector3(4.87, 3.1, 9.86), new THREE.Vector3(8.95, 2.35, 5.2)], // pulled back and off-centre so the team list does not cover the title
@@ -1288,6 +1304,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
   // `centered` is for the Herdr view, which has no side panel to leave room for.
   let before = null; // the view the camera had before it went to a board
   function focus(slug, centered) {
+    if (slug === '@clock') SPOTS['@clock'] = clockSpot(); // worked out for the view's shape now
     if (!slug && tween && tween.back) { selected = null; return; } // already on the way back from a board
     const was = selected && SPOTS[selected];
     if (slug && SPOTS[slug] && !was) before = { pos: camera.position.clone(), target: controls.target.clone() };
@@ -1371,6 +1388,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
   // two fingers zoom, and a tap anywhere off the board goes back to the view from before.
   function spotMode(on) { if (TOUCH) controls.enabled = !on; }
   function spotClamp() {
+    if (selected === '@clock') return; // the clock's view does not slide
     const m = pickables.find((x) => x.userData.slug === selected); if (!m) return;
     const c = m.getWorldPosition(new THREE.Vector3()), g = m.geometry.parameters || {}, dir = controls.target.clone().sub(camera.position), dist = dir.length(); dir.normalize();
     const right = new THREE.Vector3().crossVectors(dir, camera.up).setY(0).normalize();
@@ -1388,7 +1406,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     el.addEventListener('pointermove', (e) => {
       const p = pts.get(e.pointerId); if (!p) return;
       const dx = e.clientX - p[0], dy = e.clientY - p[1]; p[0] = e.clientX; p[1] = e.clientY;
-      if (!TOUCH || !selected || !SPOTS[selected] || boardDrag) return; // a finger moving a column's cards does not slide the view too
+      if (!TOUCH || !selected || !SPOTS[selected] || selected === '@clock' || boardDrag) return; // a finger moving a column's cards does not slide the view too; at the clock nothing moves
       tween = null;
       const dir = controls.target.clone().sub(camera.position), dist = dir.length(); dir.normalize();
       if (pts.size === 1) {

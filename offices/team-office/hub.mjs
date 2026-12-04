@@ -18,7 +18,8 @@ import { createPeers } from './peers.mjs';
 import { menuInstance, parseMenu } from './menu.mjs';
 import { draftsRoute } from './drafts-api.mjs';
 import { busyFrom, cliOf, conversation, findSession, harnessOf, herdrKnows } from './convo.mjs';
-import { sessionTokens } from './tokens.mjs';
+import { sessionTokens, COST_FROM } from './tokens.mjs';
+import { roomCostRunner, API_EQUIV } from './roomcost.mjs';
 const CHAT_TAG = '[__OWNER__ · chat] '; // what the office puts before a message typed in a person's chat tab
 
 const APP = path.dirname(fileURLToPath(import.meta.url)); // this office app's folder
@@ -640,8 +641,30 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
     json(res, 200, { props: st && st.size < 400_000 ? await readJson(f, null) : null });
     return true;
   }
+  // The wall clock zoomed in (public/js/clockcost.js): everyone on this floor with how long they have been at it and what
+  // they cost (their session now, today, this week, this month) and the room's totals (roomcost.mjs). The month's
+  // count runs in the background (at most once a minute); this answers at once with the last one.
+  const roomScan = TEAM ? roomCostRunner({ teamDir: TEAM, otherFloors: OFFICES.map((o) => path.join(HOME, o.dir)).filter((d) => d !== TEAM) }) : null;
+  const sessionNow = (name) => Promise.race([tokensOf(name).catch(() => null), new Promise((r) => setTimeout(() => r(undefined), 1500))]); // not ready: the next ask has it
+  async function roomCost() {
+    const scan = roomScan ? roomScan() : { data: null, computing: false, error: 'no team folder' };
+    let all = []; try { all = (agents ? agents() : []) || []; } catch { all = []; }
+    const rows = new Map((scan.data ? scan.data.people : []).map((r) => [r.herdrName, r]));
+    const people = await Promise.all(all.filter((a) => a.herdrName).map(async (a) => {
+      const r = rows.get(a.herdrName) || null; rows.delete(a.herdrName);
+      const t = a.status !== 'offline' ? await sessionNow(a.herdrName) : null, u = t && t.usage;
+      return { herdrName: a.herdrName, slug: a.slug, name: a.name, role: a.role || '', color: a.color || '', temp: !!a.temp, of: a.of || '', status: a.status || '', online: a.status !== 'offline',
+        shiftSince: a.status !== 'offline' && a.startedMs ? a.startedMs : null, cli: (t && t.cli) || a.cli || '',
+        session: t === undefined ? { pending: true } : u ? { since: u.since, cost: u.total.cost, calls: u.total.calls, unpriced: u.total.unpriced, today: u.today ? u.today.cost : null, cli: u.cli, costFrom: u.costFrom } : null,
+        today: r && r.today, week: r && r.week, month: r && r.month, activeTodayMs: r ? r.activeTodayMs : null, clis: r ? r.clis : [], hermesTotals: !!(r && r.hermesTotals) };
+    }));
+    for (const r of rows.values()) people.push({ ...r, gone: true, online: false }); // released temps, and sessions in the floor's folder that name nobody ('')
+    return { computing: scan.computing, error: scan.error, asOf: scan.data ? scan.data.asOf : null, windows: scan.data ? scan.data.windows : null, room: scan.data ? scan.data.room : null,
+      clis: scan.data ? scan.data.clis : [], files: scan.data ? scan.data.files : 0, pricesAsOf: scan.data ? scan.data.pricesAsOf : null, apiEquiv: [...API_EQUIV], costFrom: COST_FROM, people };
+  }
   async function route(req, res, p) {
     if (p === '/api/look/props') return lookProps(req, res);
+    if (p === '/api/room/cost') { json(res, 200, await roomCost()); return true; }
     if (p.startsWith('/api/drafts')) return draftsRoute(req, res, p); // every floor opens and edits drafts (drafts-api.mjs)
     if (p === '/api/buildings' || p === '/api/visits' || p.startsWith('/api/peers/')) return peers.route(req, res, p);
     if (p === '/api/attention') {

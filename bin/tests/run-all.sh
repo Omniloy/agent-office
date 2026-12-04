@@ -33,6 +33,7 @@ step "team-skills: what each CLI loads for one person, one skill off or on for t
 step "the office reads every CLI's conversation (Codex, opencode, pi, Hermes), finds the one that is theirs and tells working from idle where Herdr cannot" node --no-warnings --test offices/team-office/convo.test.mjs
 step "Overview tokens and cost: every CLI's counts (Claude Code, Codex, pi, Antigravity, opencode, Hermes), list prices, not recorded stays not recorded" node --no-warnings --test offices/team-office/tokens.test.mjs
 step "Herdr Limits tab: Antigravity after Codex from agy usage (ADC: the billed GCP project), opencode/pi/Hermes billed per token (OpenRouter spend and credits, one read per 10 min), no Claude reader for them, 429 keeps the last numbers, no \"This week:\" line" node --no-warnings --test bin/tests/agent-limits-mod.test.mjs
+step "wall clock: the floor's time and cost by person and window (every Claude account and CLI, temps, released temps, the floor's folder), the panel never invents a number" node --no-warnings --test offices/team-office/roomcost.test.mjs
 step "team-activity: the command as typed out of the runtime's wrapper shell, a log's last lines as a terminal shows them" python3 bin/tests/team-activity.test.py
 step "watchdog settings popup API: values, defaults and limits; only known fields within limits; on/off per office" bash bin/tests/watchdog-config.test.sh
 if [ "${MSTACK_LIVE_CODEX:-}" = 1 ]; then

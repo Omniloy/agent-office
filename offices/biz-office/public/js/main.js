@@ -1,5 +1,6 @@
 // Page logic: live state from the local server, roster, detail panel, messaging.
 import { createWorld } from './world.js';
+import { createClockPanel } from './clockcost.js';
 import { tokensSec } from './tokens.js';
 
 const TOKEN = window.__TOKEN__;
@@ -339,13 +340,18 @@ tracePick.addEventListener('click', (e) => {
   world.setAgents(state.agents, { jira: state.jira, trace: pickTrace(state.trace) });
   showTracePick();
 });
+// The wall clock: clicked, the camera goes to it and the floor's time and cost open beside it (clockcost.js); clicked
+// again, Esc, the ✕ or a click anywhere else goes back to the view from before.
+const clockPanel = createClockPanel({ api, title: 'everyone on this floor', onClose: () => select(null) });
+const showClock = () => (atPlace === '@clock' ? clockPanel.show() : clockPanel.hide());
 function select(slug) {
+  if (slug === '@clock' && atPlace === '@clock') slug = null; // the clock again: back out
   if (slug && slug.startsWith('@client:')) { if (!EMBED) toggleClients(true, slug.slice(8), true); return; } // a card on the wall board
   if (slug && slug[0] === '@') { // a place in the room (the clients board, the whiteboard), not a person
     selected = null;
     $('#panel').classList.remove('open'); document.body.classList.remove('panel-open');
     clearTimeout(termTimer);
-    world.focus(slug); atPlace = slug; showTracePick();
+    world.focus(slug); atPlace = slug; showTracePick(); showClock();
     if (state) renderRoster();
     return;
   }
@@ -357,7 +363,7 @@ function select(slug) {
   $('#panel').classList.toggle('open', !!selected);
   document.body.classList.toggle('panel-open', !!selected);
   if (changed || atPlace) world.focus(selected); // clicking away from the board or whiteboard goes back to the whole office
-  atPlace = false; showTracePick();
+  atPlace = false; showTracePick(); showClock();
   clearTimeout(termTimer);
   if (state) { renderRoster(); renderPanel(changed); renderAsks(); }
 }
