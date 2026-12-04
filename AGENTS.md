@@ -14,3 +14,9 @@ Rules that hold for the whole setup:
   log or store them.
 - Never start the team's agents without the user's go-ahead: each one is a paid agent session.
 - Say plainly what you did, what you verified and what you could not verify.
+
+Rules and what enforces them (a rule here is either enforced by code or a test, or it is a judgment call):
+
+| Rule | Enforced by |
+|---|---|
+| A card comment's text is the argument, or a file's text with `--file PATH`; nothing else is taken as text | `team-board` refuses any other option and an empty or missing file; `bin/tests/team-board-comment.test.sh` |
