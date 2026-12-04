@@ -225,9 +225,9 @@ html:not(.phone).chat-person #panel { visibility: hidden; pointer-events: none; 
 #chat .wklist .empty { padding: 26px 10px; text-align: center; font-size: 13px; color: var(--muted, #9aa4bd); }
 /* the harness they run on, next to the name: its mark, the model and the reasoning level; a tap opens Setup */
 #chat .who .nmrow { display: flex; align-items: center; gap: 8px; min-width: 0; }
-#chat .hx { display: none; align-items: center; gap: 5px; min-width: 0; padding: 2px 8px 2px 3px; border-radius: 99px; border: 1px solid var(--line, rgba(255,255,255,.14)); background: rgba(255, 255, 255, .05); color: var(--muted, #aab3c9); font: 500 11.5px var(--sans, system-ui, sans-serif); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
-#chat .hx.on { display: inline-flex; } #chat .hx:hover { color: var(--text, #e8eaf2); background: rgba(255, 255, 255, .1); }
-#chat .hx b { font-weight: 600; color: var(--text, #e8eaf2); } #chat .hx span { overflow: hidden; text-overflow: ellipsis; }
+#chat .hx { display: none; align-items: center; gap: 4px; min-width: 0; padding: 0; margin-top: 2px; border: 0; background: none; color: var(--muted, #8d97b0); opacity: .7; font: 400 11px var(--sans, system-ui, sans-serif); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; transition: opacity .15s; }
+#chat .hx.on { display: inline-flex; } #chat .hx:hover { opacity: 1; } #chat .hx .hxm { width: 11px; height: 11px; filter: grayscale(1); opacity: .8; } #chat .hx:hover .hxm { filter: none; opacity: 1; }
+#chat .hx b { font-weight: 400; color: inherit; } #chat .hx span { overflow: hidden; text-overflow: ellipsis; }
 #chat.ro .hx { pointer-events: none; }
 .hxm { width: 16px; height: 16px; flex: none; display: block; }
 #chat .setup { display: none; flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 14px 16px 18px; }
