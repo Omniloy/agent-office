@@ -49,6 +49,12 @@ echo "$AUD" | grep -q "MSC-10-dev-1" && no "audit reports a lane: $AUD" || ok "a
 "$L" audit --json | python3 -c '
 import json,sys; d=json.load(sys.stdin); [w]=d["outside"]
 assert w["owner"]=="temps/x" and w["branch"]=="MSC-10-adhoc" and w["card"]=="MSC-10" and w["changed"]==1, w' && ok "audit --json: owner, branch, card, changed" || no "audit --json: $("$L" audit --json 2>&1 | head -c 300)"
+"$L" audit --findings >/dev/null; [ $? = 0 ] && ok "audit --findings exits 0: it feeds the ledger" || no "audit --findings exits non-zero"
+O2="$T/elsewhere/spike-wt"; git -C "$TEAM_DIR/work/x" worktree add -q --detach "$O2" main 2>/dev/null
+"$L" audit --findings | python3 -c '
+import json,sys; f={r["file"].rsplit("/",1)[-1]: r for r in json.load(sys.stdin)}
+assert f["vh-adhoc"]["class"]=="fix" and f["spike-wt"]["class"]=="ask", f' && ok "audit --findings: fix for a temps/<name> owner, ask for a folder with no person" || no "audit --findings classes: $("$L" audit --findings 2>&1 | head -c 300)"
+git -C "$TEAM_DIR/work/x" worktree remove --force "$O2"
 "$L" audit --findings | python3 -c '
 import json,sys; [f]=json.load(sys.stdin)
 assert f["smell"]=="worktree-outside-lanes" and f["file"].endswith("temps/x/vh-adhoc") and f["card"]=="MSC-10" and f["class"]=="fix", f' && ok "audit --findings: one ledger row for the gardener" || no "audit --findings: $("$L" audit --findings 2>&1 | head -c 300)"
