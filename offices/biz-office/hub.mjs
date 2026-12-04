@@ -356,7 +356,30 @@ const PERSONA_SET = [
 
 // hc tags what a program in a Herdr terminal types with that terminal's id; the office speaks for the owner, never as one
 const OWNER_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['HC_TERMINAL_ID', 'HC_SCOPE', 'HC_TERMINAL_SOCKET'].includes(k)));
+// Antigravity holds a message that arrives mid-turn until the turn ends (it can be many minutes); the owner's message
+// is meant to be read now, so the office presses agy's own "send now" key (alt+m) after typing it. Teammates' hc sends
+// are not touched: they wait for the turn, as before.
+const agyNow = (name) => execFile(path.join(HOME, '.local', 'bin', 'hc'), ['get', '--json', name], { timeout: 10_000, env: OWNER_ENV }, (err, out) => {
+  let t = null; try { t = JSON.parse(String(out).trim().split('\n').pop()); } catch { /* not running */ }
+  if (err || !t || cliOf(t) !== 'agy' || !(t.status && t.status.state === 'working')) return;
+  setTimeout(() => execFile(path.join(HOME, '.local', 'bin', 'hc'), ['keys', name, 'alt+m'], { timeout: 10_000, env: OWNER_ENV }, () => {}), 1500);
+});
 export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: () => the building's theme setting (team office)
+  // Antigravity keeps every message that arrives mid-turn (a teammate's hc send, a watchdog note) until the turn ends,
+  // which can be many minutes. Every 10 s this floor's own Antigravity terminals (cwd = the team folder, so two floors
+  // never press for the same one) are read, and when a message is waiting agy's own "send now" key (alt+m) is pressed.
+  {
+    const HCB = path.join(HOME, '.local', 'bin', 'hc'), dir = path.resolve(teamDir || process.env.TEAM_DIR || '');
+    const hcOut = (args) => new Promise((resolve) => execFile(HCB, args, { timeout: 10_000, maxBuffer: 4e6, env: OWNER_ENV }, (err, out) => resolve(err ? '' : String(out))));
+    setInterval(async () => {
+      let ls = null; try { ls = JSON.parse(await hcOut(['ls', '--json'])); } catch { return; }
+      for (const t of (ls && ls.terminals) || []) {
+        if (t.agent !== 'antigravity' || t.state !== 'live' || t.status !== 'working' || !t.cwd || path.resolve(t.cwd) !== dir) continue;
+        const screen = (await hcOut(['read', t.address])).split('\n').slice(-15).join('\n');
+        if (/alt\+m to send immediately/.test(screen)) await hcOut(['keys', t.address, 'alt+m']);
+      }
+    }, 10_000).unref();
+  }
   const officeOf = (p) => OFFICES.find((o) => o.port === p) || OFFICES[0];
 
   // ---------------------------------------------------------------- attention
@@ -803,7 +826,7 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
         if (!typed || typed.length > 6000) json(res, 400, { error: 'message is empty or too long' });
         else {
           const r = await hcTry(['send', '--json', me.herdrName, '--', text]);
-          if (r.ok) json(res, 200, { ok: true });
+          if (r.ok) { agyNow(me.herdrName); json(res, 200, { ok: true }); }
           else { // "not running" only when that is true: waiting on a menu is the usual reason
             const t = await termOf(me.herdrName);
             const stopped = !!(t.status && ['blocked', 'error'].includes(t.status.state));
