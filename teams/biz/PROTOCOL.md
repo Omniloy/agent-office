@@ -190,6 +190,8 @@ popup, and the app does it through Google Calendar.
 
 ## Persistence
 
+- Start or restart anyone only with `team-start <name> --restart` (or `team-temp` for temps), never with `hc run`: only
+  team-start puts them in the floor's Herdr space with their saved model, level and account, and runs their kickoff.
 - Your memory is `~/.omniloy-biz/memory/<your-slug>.md`: read it first and keep it current.
   Keep it small: you read all of it at every start and __OWNER__ reads it in the office under Notes. Two fixed
   sections that you rewrite in place, never a dated log:
