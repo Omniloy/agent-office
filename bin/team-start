@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""team-start: start anyone on any floor (a permanent person or a temp) on any runtime their team.json lists.
+
+  team-start <who>                          start them on their runtime, unless they are already running
+  team-start <who> --runtime codex          move them to another runtime (saved) and start them on it
+  team-start <who> --restart                end the session they are running first (needed when they are running)
+  team-start <who> --fresh                  a new conversation (by default Claude resumes the one they last ran)
+  team-start <who> --runtime R --save-only  only record the runtime (for a switch someone already made by hand)
+  team-start <who> --dry                    print what it would run, change nothing
+  team-start ls                             everyone it can start: floor, runtime, running or not
+
+<who> is a Herdr name (gonzalo, gonzalo8). The runtimes are the team's own (`runtimes` in its team.json: claude,
+claude-personal, codex...). The runtime is saved where the person lives (team.json, or the floor's temps.json for a temp),
+so the 3D office, office-up and the next team-start start them the same way.
+
+What it starts, in the floor's Herdr space and tab, from the team folder:
+  - Claude: their last conversation on that account, with a note that it was resumed (what they ran last, from
+    <team>/sessions.json, else the newest one that is theirs). If there is none, or with --fresh, a new one with their
+    start message. A temp's start message sends it back to its card and its handover.
+  - Codex (promptFromFile): always a new conversation. Their instructions file and start message are its first message,
+    so nothing like an AGENTS.md is needed (one in the team folder would also reach every Codex reviewer there).
+
+Ending a session is a restart of a paid session: background jobs, subagents and monitors die with it. Before --restart
+on someone at work, have them write their handover. Ask the owner before restarting anyone's session."""
+import json, os, sys, subprocess, time, uuid, fcntl, glob, re
+sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import teamlib as L
+HOME = L.HOME; HC = L.HC
+KICKOFF = ("Start your shift: read {team}/PROTOCOL.md, team.json and your memory file, run your Jira sweep, and give __OWNER__ a short status "
+           "(what's on your plate, what you're waiting on). Don't create or change any Jira tickets or code until __OWNER__ gives you a task.")
+TEMP_KICKOFF = ("You are {name}, a TEMP copy of {of}, hired for ONE card: {ticket}. Your Herdr name is `{name}` (use it for `team-ask --from {name}`). "
+                "Your session was started again by team-start{why}: nothing from before is in this conversation. Read {team}/PROTOCOL.md (the Temps "
+                "section is yours), then your handover {team}/handovers/{ticket}-{name}.md and your notes {team}/work/temps/{name}.md, check {ticket} "
+                "and what is on disk, and carry on with that card only. Keep the handover up to date as you work; when done, `team-temp done {name} \"result\"`.")
+RESUMED = ("You were started again (team-start) and this conversation was resumed: you keep everything you knew. Background tasks, workflows, "
+           "subagents and monitors did not survive. Check your cards (team-card mine {name}) and what is on disk, redo only what is missing, "
+           "and report to {lead} in one line.")
+def sh(*a, **k):
+    try: return subprocess.run(a, capture_output=True, text=True, **k)
+    except Exception as e: return subprocess.CompletedProcess(a, 1, "", str(e))
+def die(msg): print(msg, file=sys.stderr); sys.exit(1)
+def terms():
+    try: return {x.get("name"): x for x in json.loads(sh(HC, "ls", "--json").stdout)["terminals"] if x.get("name")}
+    except Exception: return {}
+def live(x): return bool(x) and x.get("state") == "live"
+
+class Lock:
+    def __init__(self, path): self.path = path
+    def __enter__(self): self.f = open(self.path, "w"); fcntl.flock(self.f, fcntl.LOCK_EX); return self
+    def __exit__(self, *_): self.f.close()
+
+def find(who):
+    """(team folder, team.json, entry, is_temp) for a Herdr name on any floor, or the admin's team."""
+    for d, t, _ in L.teams(admin=True):
+        for p in t["personas"]:
+            if p.get("herdrName") == who: return d, t, p, False
+        for p in L.temps_of(d):
+            if p.get("herdrName") == who and p.get("state") not in ("released", "gone"): return d, t, p, True
+    return None
+
+def save_runtime(d, who, temp, rt):
+    """Write the runtime where the person lives (under the same lock their own tools take)."""
+    if temp:
+        with Lock(f"{d}/.temps.lock"):
+            lst = L.load(f"{d}/temps.json", None)
+            if not isinstance(lst, list): die(f"{L.short(d)}/temps.json cannot be read: nothing changed")
+            for x in lst:
+                if x.get("herdrName") == who: x["runtime"] = rt
+            L.save(f"{d}/temps.json", lst, indent=2)
+    else:
+        with Lock(f"{d}/.team.lock"):
+            t = L.load(f"{d}/team.json", None)
+            if not isinstance(t, dict) or not isinstance(t.get("personas"), list): die(f"{L.short(d)}/team.json cannot be read: nothing changed")
+            for p in t["personas"]:
+                if p.get("herdrName") == who: p["runtime"] = rt
+            L.save(f"{d}/team.json", t, indent=2)
+
+def own_conversation(cmd, d, p, temp):
+    """The newest Claude conversation that is this person's, on the account `cmd` uses, or None. A temp shares its
+    instructions (agentSetting) with the person it copies, so its own is the one that names it."""
+    slug = p.get("agentSlug") or p["slug"]
+    if not temp: return L.last_session(cmd, d, slug)[1]
+    best = (0, None); base = f"{L.cfgdir(cmd)}/projects/" + re.sub(r"[^A-Za-z0-9]", "-", d)
+    for f in glob.glob(f"{base}/*.jsonl"):
+        m = os.path.getmtime(f)
+        if m <= best[0]: continue
+        try:
+            with open(f, errors="ignore") as h: head = "".join(h.readline() for _ in range(12))
+        except Exception: continue
+        if f'"agentSetting":"{slug}"' in head and (f"Herdr name is `{p['herdrName']}`" in head or f"You are {p['herdrName']}" in head):
+            best = (m, os.path.basename(f)[:-6])
+    return best[1]
+
+def resume_id(cmd, d, p, temp, term):
+    """What to resume: the conversation they were running (when it is on this account), what team-start or omniloy-team
+    last started for them, else the newest one that is theirs."""
+    cands = []
+    a = (term or {}).get("argv") or []
+    for flag in ("--resume", "--session-id"):
+        if flag in a and a.index(flag) + 1 < len(a): cands.append(a[a.index(flag) + 1])
+    s = (L.read_quiet(f"{d}/sessions.json", {}) or {}).get(p["herdrName"]) or {}
+    if s.get("id"): cands.append(s["id"])
+    for sid in cands:
+        if os.path.exists(L.session_file(cmd, d, sid)): return sid
+    return own_conversation(cmd, d, p, temp)
+
+def instructions(p):
+    slug = p.get("agentSlug") or p["slug"]
+    for f in (f"{HOME}/.claude/agents/{slug}.md", *glob.glob(f"{HOME}/.claude*/agents/{slug}.md")):
+        if os.path.exists(f): return open(f).read().split("---", 2)[-1].strip()
+    die(f"no instructions file for {slug} (~/.claude/agents/{slug}.md)")
+
+def plan(d, t, p, temp, rtk, fresh, term):
+    """(argv, how, session id or None)"""
+    rt = t["runtimes"][rtk]; n = p["herdrName"]; team = L.short(d)
+    argv = [s.replace("{slug}", p.get("agentSlug") or p["slug"]).replace("{teamDir}", d) for s in rt["argv"]]
+    if temp and p.get("model") and not rt.get("promptFromFile") and os.path.basename(argv[0]).startswith("claude"):
+        if "--model" in argv: argv[argv.index("--model") + 1] = p["model"]
+        else: argv[1:1] = ["--model", p["model"]]
+    if temp: kick = TEMP_KICKOFF.format(name=n, of=p.get("of", ""), ticket=p.get("ticket", ""), team=team, why="")
+    else: kick = (p.get("kickoff") or KICKOFF).replace("{team}", team)
+    if rt.get("promptFromFile"):
+        return argv + [instructions(p) + "\n\n" + kick], "new conversation (Codex starts fresh)", None
+    sid = None if fresh else resume_id(argv[0], d, p, temp, term)
+    if sid: return argv + ["--resume", sid, RESUMED.format(name=n, lead=t.get("lead") or "your lead")], f"resumed conversation {sid[:8]}", sid
+    sid = str(uuid.uuid4())
+    return argv + ["--session-id", sid, kick], "new conversation" + (" (--fresh)" if fresh else " (none of theirs on this account)"), sid
+
+def space_of(t):
+    prefix = t.get("tabPrefix", "team-")
+    try: ls = json.loads(sh(f"{L.BIN}/herdr-app", "ls", timeout=20).stdout or "{}")
+    except Exception: return None
+    sp = [s for s in ls.get("spaces", []) if any(tb["id"].startswith(prefix) for tb in s.get("tabs", []))] or [s for s in ls.get("spaces", []) if s.get("name") == t.get("space")]
+    return sp[0]["id"] if sp else None
+
+def stop(n, timeout=20):
+    sh(HC, "kill", n)
+    end = time.time() + timeout
+    while time.time() < end:
+        if not live(terms().get(n)): return True
+        time.sleep(0.5)
+    return False
+
+def cmd_ls():
+    tm = terms()
+    for d, t, _ in L.teams(admin=True):
+        print(f'{t.get("name", L.short(d))}  ({L.short(d)}; runtimes: {", ".join(t.get("runtimes", {}))})')
+        for p in t["personas"] + [x for x in L.temps_of(d) if x.get("state") not in ("released", "gone")]:
+            x = tm.get(p["herdrName"]); now = f'running ({x.get("agent") or "?"})' if live(x) else "-"
+            print(f'  {p["herdrName"]:10} {p["name"]:22} {p.get("runtime", ""):16} {now}')
+
+def main(a):
+    if not a or a[0] in ("-h", "--help", "help"): print(__doc__); return
+    if a[0] == "ls": cmd_ls(); return
+    who = a[0]; flags = set(a[1:])
+    rtk = a[a.index("--runtime") + 1] if "--runtime" in a and a.index("--runtime") + 1 < len(a) else None
+    hit = find(who) or die(f"{who} is not on any floor (team-start ls lists everyone)")
+    d, t, p, temp = hit
+    rtk = rtk or p.get("runtime")
+    if rtk not in t.get("runtimes", {}): die(f"{t.get('name')} has no runtime {rtk!r}; its runtimes are: {', '.join(t.get('runtimes', {}))} (team.json `runtimes`)")
+    if "--save-only" in flags:
+        if "--dry" not in flags: save_runtime(d, who, temp, rtk)
+        print(f"{who} -> {rtk} (saved; not started)"); return
+    term = terms().get(who)
+    if live(term) and "--restart" not in flags:
+        die(f"{who} is running ({term.get('agent') or 'a session'}). To end that session and start again: team-start {who}"
+            f"{' --runtime ' + rtk if rtk != p.get('runtime') else ''} --restart (have them write their handover first: their jobs end with it)")
+    argv, how, sid = plan(d, t, p, temp, rtk, "--fresh" in flags, term)
+    prefix = t.get("tabPrefix", "team-"); codex = bool(t["runtimes"][rtk].get("promptFromFile"))
+    if "--dry" in flags:
+        print(f"{who} ({p['name']}) on {rtk}: {how}" + (" after ending the running session" if live(term) else ""))
+        print("  cwd " + L.short(d) + "\n  " + " ".join(x if len(x) < 80 else x[:60] + "…" for x in argv)); return
+    if rtk != p.get("runtime"): save_runtime(d, who, temp, rtk)
+    if live(term) and not stop(who): die(f"{who}'s session did not end (hc kill {who}); nothing was started")
+    sh(HC, "kill", who)   # a finished terminal with the same name would take the name
+    space = space_of(t)
+    labels = (["--label", f"herdr.space={space}"] if space else []) + ["--label", f"herdr.tab={prefix}{who}", "--label",
+              f'team.persona={p.get("agentSlug") or p["slug"]}', "--label", f"team.runtime={rtk}"] + (["--label", "team.temp=1"] if temp else [])
+    r = sh(HC, "run", "--bg", "--keep", "--no-parent", "--name", who, "--cwd", d, *labels, "--", "env", f"TEAM_DIR={d}", *argv)
+    if r.returncode: die(f"{who} did not start: {(r.stderr or r.stdout).strip()[:300]}")
+    if sid:
+        with Lock(f"{d}/.sessions.lock"):
+            s = L.read_quiet(f"{d}/sessions.json", {}) or {}; s[who] = {"id": sid, "runtime": rtk, "at": L.now()}; L.save(f"{d}/sessions.json", s)
+    tab = p.get("tabName") or (f'{p["name"].replace(" (temp)", "")} · temp' if temp else None)
+    if tab or codex:
+        time.sleep(1.5); sh(f"{L.BIN}/herdr-app", "do", "tab.rename", json.dumps({"id": f"{prefix}{who}", "name": (tab or p["name"]) + (" · Codex" if codex else "")}), timeout=20)
+    print(f"{who} ({p['name']}) started on {rtk}: {how}")
+
+if __name__ == "__main__": main(sys.argv[1:])

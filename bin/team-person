@@ -185,10 +185,13 @@ def cmd_add(b):
 
 def launcher(d): return {**os.environ, "OMNILOY_TEAM_DIR": d}
 def cmd_start(b):
-    hit = find(b.get("who", ""))
-    if not hit: die("no such person")
-    r = sh(f"{HOME}/.local/bin/omniloy-team", "start", hit[3]["herdrName"], env=launcher(hit[1]), timeout=90)
-    return {"ok": r.returncode == 0 and "FAILED" not in r.stdout, "out": (r.stdout or r.stderr).strip()[-300:]}
+    """Start them (a permanent person or a temp) with team-start, on their runtime or on b["runtime"] (then saved);
+    b["restart"] ends the session they are running first."""
+    who = b.get("who", "")
+    if not who: die("no such person")
+    args = [who] + (["--runtime", b["runtime"]] if b.get("runtime") else []) + (["--restart"] if b.get("restart") else []) + (["--fresh"] if b.get("fresh") else [])
+    r = sh(os.path.join(os.path.dirname(os.path.realpath(__file__)), "team-start"), *args, timeout=120)
+    return {"ok": r.returncode == 0, "out": (r.stdout or r.stderr).strip()[-300:]}
 
 def cmd_protocol(b):
     hit = next(((port, d, t) for port, d, t in teams() if str(port) == str(b.get("port"))), None)
