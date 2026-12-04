@@ -47,12 +47,18 @@ async function loadTeam() {
   const f = path.join(TEAM_DIR, 'team.json');
   let st;
   try { st = await fs.stat(f); } catch { return EMPTY_TEAM; } // the team is not set up yet
-  if (st.mtimeMs !== teamCache.mtime) {
+  // temps hired with `team-temp` sit in temps.json and join the office as extra people
+  const tf = path.join(TEAM_DIR, 'temps.json');
+  let tm = 0; try { tm = (await fs.stat(tf)).mtimeMs; } catch {}
+  const stamp = `${st.mtimeMs}:${tm}`;
+  if (stamp !== teamCache.mtime) {
     try {
       const team = await readJson(f);
       team.personas = team.personas || []; team.projects = team.projects || [];
+      let temps = []; if (tm) { try { temps = await readJson(tf); } catch {} }
+      team.personas = [...team.personas, ...(Array.isArray(temps) ? temps.filter((x) => x && x.herdrName && x.state !== 'released') : [])];
       if (!team.accounts) { try { team.accounts = (await readJson(path.join(SHARED_DIR, 'team.json'))).accounts || []; } catch { team.accounts = []; } }
-      teamCache = { mtime: st.mtimeMs, team };
+      teamCache = { mtime: stamp, team };
     } catch { return teamCache.team || EMPTY_TEAM; } // half-written file: keep the last good one
   }
   return teamCache.team;
@@ -331,6 +337,7 @@ async function buildAgent(p, team, names) {
   const account = (team.accounts || []).find((a) => a.id === p.runtime) || {};
   const agent = {
     slug: p.slug, name: p.name, role: p.role, color: p.color, herdrName: hn, label: p.label,
+    look: p.look || (p.temp && ((team.personas || []).find((x) => x.slug === p.agentSlug) || {}).look) || null, // set in the chat's Setup tab; a temp looks like the person it copies
     runtime: p.runtime, runtimeName: account.name || p.runtime, runtimeKind: account.kind || '',
     description: await personaDescription(p.slug),
     status, online: status !== 'offline',

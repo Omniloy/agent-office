@@ -156,6 +156,18 @@
       "promptFromFile": true,
       "firstMessage": "type",
       "notes": "Hermes Agent (Nous Research, `uv tool install hermes-agent`). Set the model once with `hermes setup`. It takes no first message on its command line: team-start types the instructions in once it is up. --yolo: no approval prompts."
+    },
+    "antigravity": {
+      "argv": [
+        "agy",
+        "--dangerously-skip-permissions"
+      ],
+      "promptFromFile": true,
+      "promptFlag": "-i",
+      "env": {
+        "AGY_ADC_AUTH": "true"
+      },
+      "notes": "Antigravity CLI (agy; curl -fsSL https://antigravity.google/cli/install.sh | bash). Billed to the Google Cloud project of the gcloud Application Default Credentials (gcloud auth application-default login --project <id>; AGY_ADC_AUTH=true). The person's instructions go in as the first message (-i)."
     }
   },
   "traceStages": [

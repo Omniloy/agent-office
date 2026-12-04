@@ -100,25 +100,107 @@ def save_runtime(d, who, temp, rt, model=None, effort=None):
 KNOWN = {
     "claude": {"modelArgs": ["--model", "{model}"], "effortArgs": ["--effort", "{effort}"], "efforts": ["low", "medium", "high", "xhigh", "max"],
                "models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]},
-    "codex": {"modelArgs": ["-m", "{model}"], "effortArgs": ["-c", 'model_reasoning_effort="{effort}"'], "efforts": ["minimal", "low", "medium", "high", "xhigh", "max"]},
+    "codex": {"modelArgs": ["-m", "{model}"], "effortArgs": ["-c", 'model_reasoning_effort="{effort}"'], "efforts": ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]},
     "opencode": {"modelArgs": ["-m", "{model}"], "efforts": []},
     "pi": {"modelArgs": ["--model", "{model}"], "effortArgs": ["--thinking", "{effort}"], "efforts": ["off", "minimal", "low", "medium", "high", "xhigh"]},
     "hermes": {"modelArgs": ["-m", "{model}"], "efforts": []},
+    "agy": {"modelArgs": ["--model", "{model}"], "effortArgs": ["--effort", "{effort}"], "efforts": ["low", "medium", "high", "xhigh", "max"],
+            "models": ["gemini-4-neon"]},   # Antigravity CLI
 }
+def env_of(rt):
+    """The runtime's own environment (team.json `runtimes.<key>.env`, e.g. Antigravity's AGY_ADC_AUTH=true for a GCP
+    project), as KEY=VALUE words for `env`. Only plain names and values: it is a command line, not a shell."""
+    e = rt.get("env") if isinstance(rt.get("env"), dict) else {}
+    return [f"{k}={v}" for k, v in e.items() if re.fullmatch(r"[A-Z_][A-Z0-9_]*", str(k)) and re.fullmatch(r"[A-Za-z0-9._:/@+=,-]*", str(v))]
 def cli_of(rt):
     b = os.path.basename(rt["argv"][0])
     return "claude" if b.startswith("claude") else b
+PI_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"]
+PI_JS = """const pkg = process.argv[1];
+const { AuthStorage, ModelRegistry } = await import(pkg + "/dist/index.js");
+const { getSupportedThinkingLevels } = await import(pkg + "/node_modules/@mariozechner/pi-ai/dist/index.js");
+const ms = await ModelRegistry.create(AuthStorage.create()).getAvailable();
+console.log(JSON.stringify(ms.map((m) => [m.provider + "/" + m.id, m.reasoning ? getSupportedThinkingLevels(m) : []])));"""
+def pi_levels(m):
+    """pi's own rule (getSupportedThinkingLevels) for a models.json entry: none without reasoning, a null in its
+    thinkingLevelMap hides a level, and xhigh only when the map names it."""
+    if not m.get("reasoning"): return []
+    tm = m.get("thinkingLevelMap") if isinstance(m.get("thinkingLevelMap"), dict) else {}
+    return [lv for lv in PI_LEVELS if (lv in tm and tm[lv] is not None) or (lv not in tm and lv != "xhigh")]
+def pi_models():
+    """[(model, levels)] for every model pi has credentials for, as `--model` takes it (provider/id), with the levels pi
+    offers for it ([] = no reasoning). Read from pi's own model registry (node, about 0.3 s) and cached until pi, its
+    models.json or auth.json change (or an hour passes: keys in the environment count too); without that, from
+    `pi --list-models` and models.json. [] when pi is not installed or says nothing."""
+    exe = program("pi")
+    if not exe: return []
+    agent = os.path.expanduser(os.environ.get("PI_CODING_AGENT_DIR") or f"{HOME}/.pi/agent")
+    custom = []   # models.json's own models, offered first: they are the ones someone added on purpose
+    mj = L.read_quiet(f"{agent}/models.json", {}) or {}
+    for prov, pc in ((mj.get("providers") or {}) if isinstance(mj, dict) else {}).items():
+        for m in (pc.get("models") or []) if isinstance(pc, dict) else []:
+            if isinstance(m, dict) and m.get("id"): custom.append((f"{prov}/{m['id']}", pi_levels(m)))
+    def mt(f):
+        try: return os.path.getmtime(f)
+        except OSError: return 0
+    real = os.path.realpath(exe); pkg = os.path.dirname(os.path.dirname(real))
+    key = [real, mt(f"{pkg}/package.json"), mt(f"{agent}/models.json"), mt(f"{agent}/auth.json")]
+    cf = f"{HOME}/.cache/agent-office/pi-models.json"; got = None
+    try:
+        x = json.load(open(cf))
+        if x.get("key") == key and time.time() - x.get("at", 0) < 3600: got = [tuple(r) for r in x["models"]]
+    except Exception: pass
+    if got is None and os.path.exists(f"{pkg}/dist/index.js"):
+        node = next((n for n in (os.path.join(os.path.dirname(exe), "node"), shutil.which("node")) if n and os.access(n, os.X_OK)), None)
+        r = sh(node, "--input-type=module", "-e", PI_JS, pkg, timeout=20, stdin=subprocess.DEVNULL) if node else None
+        try: got = [(str(k), [str(v) for v in lv]) for k, lv in json.loads(r.stdout)] if r and r.returncode == 0 else None
+        except Exception: got = None
+        if got:
+            try:
+                os.makedirs(os.path.dirname(cf), exist_ok=True)
+                L.save(cf, {"key": key, "at": time.time(), "models": got})
+            except Exception: pass
+    if got is None:   # pi as it answers on its command line: only whether a model thinks, so pi's default levels
+        got = []
+        r = sh(exe, "--list-models", timeout=20, stdin=subprocess.DEVNULL)
+        for line in (r.stdout or "").splitlines()[1:] if r.returncode == 0 else []:
+            f = line.split()
+            if len(f) >= 6 and f[4] in ("yes", "no"): got.append((f"{f[0]}/{f[1]}", PI_LEVELS[:5] if f[4] == "yes" else []))
+        by = dict(custom); got = [(k, by.get(k, lv)) for k, lv in got]
+    gd = dict(got); first = [k for k, _ in custom if k in gd]
+    return [(k, gd[k]) for k in first] + [(k, lv) for k, lv in gd.items() if k not in first]
 def caps(rt):
-    """What a runtime offers: its CLI, how a model and a level go in, and the choices to show (Codex: its own list)."""
+    """What a runtime offers: its CLI, how a model and a level go in, and the choices to show. Codex and pi say which
+    levels each of their models takes (effortsBy); "efforts" is then every level any of them takes."""
     c = {**KNOWN.get(cli_of(rt), {"efforts": []}), **{k: rt[k] for k in ("modelArgs", "effortArgs", "models", "efforts") if k in rt}}
     c["cli"] = cli_of(rt); c.setdefault("models", [])
+    by = None
     if c["cli"] == "codex" and not rt.get("models"):
         cache = L.read_quiet(f"{os.environ.get('CODEX_HOME') or HOME + '/.codex'}/models_cache.json", {}) or {}
-        ms = [m for m in (cache.get("models") if isinstance(cache, dict) else cache) or [] if isinstance(m, dict) and m.get("visibility", "list") == "list"]
-        if ms:
-            c["models"] = [m["slug"] for m in ms if m.get("slug")]
-            c["effortsBy"] = {m["slug"]: [x.get("effort") for x in m.get("supported_reasoning_levels") or [] if x.get("effort")] for m in ms if m.get("slug")}
+        ms = [m for m in (cache.get("models") if isinstance(cache, dict) else cache) or [] if isinstance(m, dict) and m.get("slug")]
+        if ms:   # a hidden one is not offered, but someone may still run it: its levels are known
+            c["models"] = [m["slug"] for m in ms if m.get("visibility", "list") == "list"]
+            by = {m["slug"]: [x.get("effort") for x in m.get("supported_reasoning_levels") or [] if isinstance(x, dict) and x.get("effort")] for m in ms}
+    elif c["cli"] == "pi" and not rt.get("models"):
+        ms = pi_models()
+        if ms: c["models"] = [k for k, _ in ms]; by = dict(ms)
+    if by:
+        c["effortsBy"] = by
+        if "efforts" not in rt:
+            seen = [lv for lvs in by.values() for lv in lvs]
+            order = c.get("efforts") or []
+            c["efforts"] = [lv for lv in order if lv in seen] + [lv for lv in dict.fromkeys(seen) if lv not in order]
     return c
+def levels_of(c, model):
+    """The levels this model takes, as the CLI says ([] = none), or None when the CLI does not say for it. pi also takes
+    a model without its provider."""
+    by = c.get("effortsBy") or {}
+    if not model: return None
+    if model in by: return by[model]
+    if c["cli"] == "pi":
+        hits = [k for k in by if k.endswith("/" + model)]
+        if len(hits) == 1: return by[hits[0]]
+    return None
 def chosen(p, rtk, rt):
     """The model and level saved for this runtime ({} = the CLI's own default). A temp's older "model" is a Claude one."""
     h = dict(((p.get("harness") or {}).get(rtk)) or {})
@@ -182,7 +264,7 @@ def plan(d, t, p, temp, rtk, fresh, term):
         if not h.get(k) or not args: continue
         if args[0] in argv[1:] and len(args) == 2 and args[0] != "-c": argv[argv.index(args[0], 1) + 1] = args[1].replace("{" + k + "}", h[k])   # the runtime already names one
         else: argv[1:1] = [x.replace("{" + k + "}", h[k]) for x in args]
-    if temp: kick = TEMP_KICKOFF.format(name=n, of=p.get("of", ""), ticket=p.get("ticket", ""), team=team, why="")
+    if temp: kick = p.get("kickoff") or TEMP_KICKOFF.format(name=n, of=p.get("of", ""), ticket=p.get("ticket", ""), team=team, why="")
     else: kick = (p.get("kickoff") or KICKOFF).replace("{team}", team)
     if rt.get("promptFromFile"):   # any CLI but Claude Code: the instructions and the start message are its first message
         first = f"Your Herdr name is `{n}`.\n\n" + instructions(p) + "\n\n" + kick
@@ -248,7 +330,12 @@ def main(a):
     c = caps(t["runtimes"][rtk])
     if model and not c.get("modelArgs"): die(f"{rtk} takes no model on its command line (team.json `runtimes.{rtk}.modelArgs`)")
     if effort and not c.get("effortArgs"): die(f"{c['cli']} sets its reasoning level in its own settings, not on its command line")
-    if effort and c.get("efforts") and effort not in c["efforts"]: die(f"{c['cli']} levels: {', '.join(c['efforts'])}")
+    if effort:   # the model's own levels when the CLI says them (the one asked for, else the one saved), else the CLI's
+        m = model if model is not None else chosen(p, rtk, t["runtimes"][rtk]).get("model", "")
+        lv = levels_of(c, m)
+        if lv is not None and not lv: die(f"{m} takes no reasoning level (choose --effort \"\")")
+        if lv and effort not in lv: die(f"{m} levels: {', '.join(lv)}")
+        if lv is None and c.get("efforts") and effort not in c["efforts"]: die(f"{c['cli']} levels: {', '.join(c['efforts'])}")
     changed = model is not None or effort is not None
     if changed:   # what plan() reads: the choice as it will be saved
         h = dict(((p.get("harness") or {}).get(rtk)) or {})
@@ -279,7 +366,7 @@ def main(a):
     exe = program(argv[0])
     if not exe: die(f"{argv[0]} is not installed (not on PATH, nor in the usual npm, nvm, bun or uv folders): install it, or put its full path in the runtime's argv")
     argv = [exe, *argv[1:]]
-    r = sh(HC, "run", "--bg", "--keep", "--no-parent", "--name", who, "--cwd", d, *labels, "--", "env", f"TEAM_DIR={d}", *argv)
+    r = sh(HC, "run", "--bg", "--keep", "--no-parent", "--name", who, "--cwd", d, *labels, "--", "env", f"TEAM_DIR={d}", *env_of(t["runtimes"][rtk]), *argv)
     if r.returncode: die(f"{who} did not start: {(r.stderr or r.stdout).strip()[:300]}")
     if typein:   # a CLI that takes no first message on its command line: type it in once it is up
         typed = False
