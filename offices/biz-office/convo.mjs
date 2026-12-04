@@ -1,0 +1,282 @@
+// The conversation of a person whose terminal runs something other than Claude Code (Claude Code is read in hub.mjs,
+// with its helpers). Each reader finds the session a terminal is running and turns it into one list:
+//   { role: 'user' | 'assistant' | 'tool', text, ts, tool? }   in the order it happened
+// hub.mjs turns 'user' into you / a teammate, 'assistant' into their words and 'tool' into a quiet step.
+// A CLI with no reader here (or whose session cannot be found) falls back to its terminal screen.
+//
+// Which CLI a terminal runs: Herdr's status.app ("codex", "claude"...), else the command it was started with.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+
+const HOME = os.homedir();
+const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+export function cliOf(t) {
+  const app = String((t && t.status && t.status.app) || '').toLowerCase();
+  const argv = Array.isArray(t && t.argv) ? t.argv : String((t && t.argv) || '').split(/\s+/);
+  const cmd = argv.filter((x) => x && !String(x).includes('=')).map((x) => path.basename(String(x))).find((x) => !['env', 'node', 'bun', 'python', 'python3', 'uv', 'npx'].includes(x)) || '';
+  for (const k of Object.keys(READERS)) if (app === k || app.startsWith(`${k}-`) || cmd === k || cmd.startsWith(`${k}-`)) return k;
+  if (/claude/.test(app) || /^claude/.test(cmd)) return 'claude';
+  return app || cmd || '';
+}
+
+// Is this session the one started for `name`? team-start writes "Your Herdr name is `name`" into the first message of
+// any CLI that is not Claude Code, and an AGENTS.md written by hand usually says "You are name".
+const namesThem = (text, name) => text.includes(`Herdr name is \`${name}\``) || new RegExp(`You are \\**${name}\\**[\\s.,:]`).test(text);
+
+// ---------------------------------------------------------------- Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl
+const codexHead = new Map(); // file -> { cwd, tui, named: Set of names checked }
+async function headOf(file, bytes = 400_000) {
+  const fh = await fs.open(file, 'r');
+  try { const buf = Buffer.alloc(bytes); const { bytesRead } = await fh.read(buf, 0, bytes, 0); return buf.toString('utf8', 0, bytesRead); } finally { await fh.close(); }
+}
+// The commands in a Codex tool call. Its exec tool takes a small JavaScript program: tools.exec_command({cmd: "…"}),
+// with the command in "…", '…' or `…`, or a list of named commands (const cmds = [["tables", "ls …"], …]).
+export function codexCommands(src) {
+  const out = [];
+  for (const m of src.matchAll(/\bcmd"?\s*:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`)/g)) {
+    const raw = m[1] ?? m[2] ?? m[3] ?? '';
+    let c = raw; if (m[1] != null) { try { c = JSON.parse(`"${raw}"`); } catch { /* as written */ } }
+    out.push(c);
+  }
+  if (out.length) return out;
+  const named = !/\b(const|let|var)\s+\w+\s*=\s*\[\s*\[/.test(src) ? [] : [...src.matchAll(/\[\s*"([^"\n]{1,60})"\s*,\s*["'`]/g)].map((m) => m[1]);
+  if (named.length) return [named.length > 1 ? `${named.length} commands: ${named.join(', ')}` : named[0]];
+  return out;
+}
+const codex = {
+  async find(t, name) {
+    const root = path.join(process.env.CODEX_HOME || path.join(HOME, '.codex'), 'sessions');
+    const since = (t.created_ms || 0) - 120_000, cands = [];
+    for (let back = 0; back < 4; back++) {
+      const d = new Date(Date.now() - back * 86400000);
+      const dir = path.join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
+      for (const n of await fs.readdir(dir).catch(() => [])) {
+        if (!n.endsWith('.jsonl')) continue;
+        const f = path.join(dir, n), st = await fs.stat(f).catch(() => null);
+        if (!st || st.mtimeMs < since) continue;
+        let h = codexHead.get(f);
+        if (!h) {
+          const head = await headOf(f).catch(() => ''), first = head.slice(0, head.indexOf('\n') + 1 || head.length);
+          let meta = {}; try { meta = JSON.parse(first).payload || {}; } catch { /* not a session */ }
+          h = { cwd: meta.cwd || '', tui: !/exec/i.test(`${meta.originator || ''} ${meta.source || ''}`), head, born: Date.parse(meta.timestamp) || st.birthtimeMs };
+          codexHead.set(f, h); if (codexHead.size > 400) codexHead.delete(codexHead.keys().next().value);
+        }
+        if (h.tui) cands.push({ f, m: st.mtimeMs, h });
+      }
+    }
+    cands.sort((a, b) => b.m - a.m);
+    // the one that names them, else the newest started in their terminal's folder after the terminal was
+    return (cands.find((c) => namesThem(c.h.head, name)) || cands.find((c) => c.h.cwd === t.cwd && c.h.born >= since) || {}).f || '';
+  },
+  parse(text) {
+    const out = [];
+    for (const line of text.split('\n')) {
+      if (!line.includes('"response_item"')) continue;
+      let o; try { o = JSON.parse(line); } catch { continue; }
+      const p = o.payload || {}, ts = Date.parse(o.timestamp) || 0;
+      if (p.type === 'message' && Array.isArray(p.content)) {
+        const said = p.content.filter((b) => b.type === 'output_text' || b.type === 'input_text').map((b) => b.text || '').join('\n').trim();
+        if (!said) continue;
+        if (p.role === 'assistant') out.push({ role: 'assistant', text: said, ts });
+        else if (p.role === 'user' && !said.startsWith('# AGENTS.md instructions') && !/^<(environment_context|user_instructions|turn_aborted)/.test(said)) out.push({ role: 'user', text: said, ts });
+      } else if (p.type === 'custom_tool_call' || p.type === 'function_call' || p.type === 'local_shell_call') {
+        const src = String(p.input || p.arguments || JSON.stringify((p.action && p.action.command) || ''));
+        const cmds = codexCommands(src);
+        if (!cmds.length) {
+          let args = {}; try { args = JSON.parse(p.arguments || '{}'); } catch { /* not JSON */ }
+          const c = Array.isArray(args.command) ? args.command.join(' ') : args.command || (p.action && [].concat(p.action.command || []).join(' '));
+          if (c) cmds.push(c);
+        }
+        if (/apply_patch/.test(p.name || '') || /\*\*\* (Update|Add) File: /.test(src)) {
+          const files = [...src.matchAll(/\*\*\* (?:Update|Add|Delete) File: (\S+)/g)].map((m) => path.basename(m[1]));
+          out.push({ role: 'tool', tool: 'edit', text: `Editing ${files.join(', ') || 'files'}`, ts }); continue;
+        }
+        if (!cmds.length) { out.push({ role: 'tool', tool: p.name || 'tool', text: p.name || 'Using a tool', ts }); continue; }
+        for (const c of cmds) { const lines = String(c).trim().split('\n').filter((l) => l.trim()); out.push({ role: 'tool', tool: 'shell', text: `Running ${clip(oneLine(lines[0] || c), 90)}${lines.length > 1 ? ` (+${lines.length - 1} more lines)` : ''}`, ts }); }
+      }
+    }
+    return out;
+  },
+};
+
+
+// ---------------------------------------------------------------- pi: ~/.pi/agent/sessions/--<cwd>--/<start>_<id>.jsonl
+// One entry per line, each with id and parentId: the conversation is the branch from the last entry back to the first
+// (/tree can go back and continue from an earlier point in the same file). The file appears with the first answer.
+const TOOL_WORD = { read: 'Reading', edit: 'Editing', write: 'Writing', grep: 'Searching', find: 'Searching', ls: 'Listing' };
+const pi = {
+  async find(t, name) {
+    const base = process.env.PI_CODING_AGENT_SESSION_DIR || path.join(process.env.PI_CODING_AGENT_DIR || path.join(HOME, '.pi', 'agent'), 'sessions');
+    const dir = path.join(base, `--${String(t.cwd || '').replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`), since = (t.created_ms || 0) - 120_000, cands = [];
+    for (const n of await fs.readdir(dir).catch(() => [])) {
+      if (!n.endsWith('.jsonl')) continue;
+      const f = path.join(dir, n), st = await fs.stat(f).catch(() => null);
+      if (st && st.mtimeMs >= since) cands.push({ f, m: st.mtimeMs, head: await headOf(f, 60_000).catch(() => '') });
+    }
+    cands.sort((a, b) => b.m - a.m);
+    return (cands.find((c) => namesThem(c.head, name)) || cands[0] || {}).f || '';
+  },
+  async read(file) {
+    const st = await fs.stat(file).catch(() => null); if (!st) return null;
+    const hit = piCache.get(file); if (hit && hit.size === st.size) return hit.items;
+    const byId = new Map(); let last = null;
+    for (const line of (await fs.readFile(file, 'utf8')).split('\n')) {
+      if (!line) continue;
+      let o; try { o = JSON.parse(line); } catch { continue; }
+      if (o.id) { byId.set(o.id, o); last = o; }
+    }
+    const chain = []; for (let e = last, n = 0; e && n < 100000; e = byId.get(e.parentId), n++) chain.push(e);
+    const out = [];
+    for (const e of chain.reverse()) {
+      const m = e.message; if (e.type !== 'message' || !m) continue;
+      const ts = Date.parse(e.timestamp) || m.timestamp || 0, parts = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content || [];
+      if (m.role === 'user') { const said = parts.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim(); if (said) out.push({ role: 'user', text: said, ts }); }
+      else if (m.role === 'assistant') {
+        for (const b of parts) {
+          if (b.type === 'text' && b.text.trim()) out.push({ role: 'assistant', text: b.text.trim(), ts });
+          else if (b.type === 'toolCall') {
+            const a = b.arguments || {}, what = a.command || a.path || a.file_path || a.pattern || '';
+            out.push({ role: 'tool', tool: b.name, text: b.name === 'bash' ? `Running ${clip(oneLine(what), 90)}` : `${TOOL_WORD[b.name] || b.name} ${clip(oneLine(what && path.basename(String(what)) === what ? what : String(what)), 60)}`.trim(), ts });
+          }
+        }
+      } else if (m.role === 'bashExecution') out.push({ role: 'tool', tool: 'bash', text: `Running ${clip(oneLine(m.command), 90)}`, ts });
+    }
+    piCache.set(file, { size: st.size, items: out }); if (piCache.size > 40) piCache.delete(piCache.keys().next().value);
+    return out;
+  },
+};
+const piCache = new Map();
+
+// ---------------------------------------------------------------- SQLite stores (Hermes, opencode)
+// Both keep every conversation in one database in WAL mode: while it runs only the -wal file changes. Opened read-only
+// with Node's own SQLite (node:sqlite), and read again only when the database or its -wal changed.
+let sqlite = null;
+async function openDb(file) {
+  if (sqlite === null) sqlite = await import('node:sqlite').catch(() => false);
+  if (!sqlite) return null;
+  try { return new sqlite.DatabaseSync(file, { readOnly: true }); } catch { return null; }
+}
+async function stamp(file) {
+  const a = await fs.stat(file).catch(() => null), b = await fs.stat(`${file}-wal`).catch(() => null);
+  return a ? `${a.mtimeMs}:${a.size}:${b ? `${b.mtimeMs}:${b.size}` : ''}` : '';
+}
+const dbCache = new Map(); // `${file}#${id}` -> { key, items }
+async function fromDb(file, id, read) {
+  const key = await stamp(file); if (!key) return null;
+  const hit = dbCache.get(`${file}#${id}`); if (hit && hit.key === key) return hit.items;
+  const db = await openDb(file); if (!db) return null;
+  let items; try { items = read(db); } catch { items = null; } finally { try { db.close(); } catch { /* closed */ } }
+  if (items) { dbCache.set(`${file}#${id}`, { key, items }); if (dbCache.size > 40) dbCache.delete(dbCache.keys().next().value); }
+  return items;
+}
+const real = async (p) => fs.realpath(p).catch(() => p);
+const firstUser = (db, sql, id) => { try { return String((db.prepare(sql).get(id) || {}).t || ''); } catch { return ''; } };
+// A session is "id@database": the database plus the session in it.
+const splitId = (x) => { const i = x.lastIndexOf('@'); return [x.slice(0, i), x.slice(i + 1)]; };
+
+// Hermes (Nous Research): ~/.hermes/state.db, tables sessions (id, cwd, started_at s) and messages (role, content,
+// tool_calls JSON, active). Rewind and compaction set active = 0.
+const hermes = {
+  async find(t, name) {
+    const file = path.join(process.env.HERMES_HOME || path.join(HOME, '.hermes'), 'state.db');
+    const db = await openDb(file); if (!db) return '';
+    try {
+      const cwd = await real(t.cwd || ''), since = ((t.created_ms || 0) - 120_000) / 1000;
+      const rows = db.prepare("SELECT id FROM sessions WHERE cwd IN (?, ?) AND COALESCE(started_at, 0) >= ? ORDER BY started_at DESC LIMIT 20").all(cwd, t.cwd || '', since);
+      const named = rows.find((r) => namesThem(firstUser(db, "SELECT content AS t FROM messages WHERE session_id = ? AND role = 'user' ORDER BY id LIMIT 1", r.id), name));
+      const pick = named || rows[0];
+      return pick ? `${file}@${pick.id}` : '';
+    } catch { return ''; } finally { db.close(); }
+  },
+  async read(x) {
+    const [file, id] = splitId(x);
+    return fromDb(file, id, (db) => {
+      const out = [];
+      for (const r of db.prepare('SELECT role, content, tool_calls, timestamp FROM messages WHERE session_id = ? AND COALESCE(active, 1) = 1 ORDER BY id').all(id)) {
+        const ts = Math.round((r.timestamp || 0) * 1000), said = String(r.content || '').trim();
+        if (r.role === 'user' && said) out.push({ role: 'user', text: said, ts });
+        else if (r.role === 'assistant') {
+          if (said) out.push({ role: 'assistant', text: said, ts });
+          let calls = []; try { calls = JSON.parse(r.tool_calls || '[]') || []; } catch { /* not JSON */ }
+          for (const c of calls) {
+            const f = c.function || {}; let a = {}; try { a = JSON.parse(f.arguments || '{}'); } catch { /* not JSON */ }
+            const what = a.command || a.path || a.file_path || a.query || a.url || '';
+            out.push({ role: 'tool', tool: f.name || 'tool', text: f.name === 'terminal' ? `Running ${clip(oneLine(what), 90)}` : `${f.name || 'tool'}${what ? `: ${clip(oneLine(what), 70)}` : ''}`, ts });
+          }
+        }
+      }
+      return out;
+    });
+  },
+};
+
+// opencode (sst): ~/.local/share/opencode/opencode.db, tables session (id, directory, time_updated ms), message
+// (data JSON: role) and part (data JSON: text, or a tool with state.input). A part is updated in place as it runs.
+const opencode = {
+  async find(t, name) {
+    const file = path.join(process.env.XDG_DATA_HOME || path.join(HOME, '.local', 'share'), 'opencode', 'opencode.db');
+    const db = await openDb(file); if (!db) return '';
+    try {
+      const cwd = await real(t.cwd || ''), since = (t.created_ms || 0) - 120_000;
+      const rows = db.prepare('SELECT id FROM session WHERE directory IN (?, ?) AND parent_id IS NULL AND time_updated >= ? ORDER BY time_updated DESC LIMIT 20').all(cwd, t.cwd || '', since);
+      const named = rows.find((r) => namesThem(firstUser(db, "SELECT json_extract(p.data, '$.text') AS t FROM part p JOIN message m ON m.id = p.message_id WHERE p.session_id = ? AND json_extract(m.data, '$.role') = 'user' ORDER BY p.id LIMIT 1", r.id), name));
+      const pick = named || rows[0];
+      return pick ? `${file}@${pick.id}` : '';
+    } catch { return ''; } finally { db.close(); }
+  },
+  async read(x) {
+    const [file, id] = splitId(x);
+    return fromDb(file, id, (db) => {
+      const out = [];
+      const rows = db.prepare('SELECT m.data AS md, p.data AS pd, p.time_created AS ts FROM part p JOIN message m ON m.id = p.message_id WHERE p.session_id = ? ORDER BY m.id, p.id').all(id);
+      for (const r of rows) {
+        let m = {}, p = {}; try { m = JSON.parse(r.md); p = JSON.parse(r.pd); } catch { continue; }
+        const ts = r.ts || 0;
+        if (p.type === 'text' && !p.synthetic && String(p.text || '').trim()) out.push({ role: m.role === 'user' ? 'user' : 'assistant', text: String(p.text).trim().replace(/^"([\s\S]*)"$/, '$1'), ts });
+        else if (p.type === 'tool') {
+          const a = (p.state && p.state.input) || {}, what = a.command || a.filePath || a.path || a.pattern || a.url || a.description || '';
+          out.push({ role: 'tool', tool: p.tool || 'tool', text: p.tool === 'bash' ? `Running ${clip(oneLine(what), 90)}` : `${p.tool}${what ? `: ${clip(oneLine(what), 70)}` : ''}`, ts });
+        }
+      }
+      return out;
+    });
+  },
+};
+
+// Herdr knows Claude Code's and Codex's turns, not other CLIs': for those (no status.app), whether they are in a turn
+// is read from the conversation. A command last means one is running; a message to them with no answer yet means they
+// are on it, unless it is old (the CLI failed or stopped and nothing came back).
+export function busyFrom(items, now = Date.now()) {
+  const last = items && items[items.length - 1];
+  if (!last || last.role === 'assistant') return false;
+  return last.role === 'tool' || now - (last.ts || 0) < 15 * 60_000;
+}
+export const herdrKnows = (t) => !!(t && t.status && t.status.app);
+
+export const READERS = { codex, pi, hermes, opencode };
+
+// The whole conversation, cached per file and grown from where the last read stopped (a session only grows).
+const cache = new Map(); // file -> { pos, items }
+export async function conversation(kind, file) {
+  const r = READERS[kind]; if (!r || !file) return null;
+  if (r.read) return r.read(file); // a CLI that keeps its session in something other than one growing file
+  const st = await fs.stat(file).catch(() => null); if (!st) return null;
+  let hit = cache.get(file); if (!hit || st.size < hit.pos) hit = { pos: 0, items: [] };
+  if (st.size > hit.pos) {
+    const fh = await fs.open(file, 'r');
+    try {
+      const buf = Buffer.alloc(st.size - hit.pos); await fh.read(buf, 0, buf.length, hit.pos);
+      const end = buf.lastIndexOf(10) + 1; // whole lines only
+      hit = { pos: hit.pos + end, items: hit.items.concat(r.parse(buf.toString('utf8', 0, end))).slice(-3000) };
+    } finally { await fh.close(); }
+  }
+  cache.delete(file); cache.set(file, hit); if (cache.size > 60) cache.delete(cache.keys().next().value);
+  return hit.items;
+}
+export async function findSession(kind, t, name) {
+  const r = READERS[kind]; if (!r) return '';
+  try { return (await r.find(t, name)) || ''; } catch { return ''; }
+}

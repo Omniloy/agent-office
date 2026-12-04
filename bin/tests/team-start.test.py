@@ -12,9 +12,10 @@ st = json.load(open(f)) if os.path.exists(f) else {}
 open(f"{H}/hc.log", "a").write(json.dumps(a) + "\n")
 if a[:1] == ["ls"]: print(json.dumps({"terminals": [{"name": n, **v} for n, v in st.items()]}))
 elif a[:1] == ["kill"]: st.pop(a[1], None)
+elif a[:1] == ["send"]: open(f"{H}/sent.log", "a").write(json.dumps(a[1:]) + "\n")
 elif a[:1] == ["run"]:
     n = a[a.index("--name") + 1]; argv = a[a.index("--") + 1:]
-    st[n] = {"state": "live", "agent": "codex" if "codex" in argv else "claude-code", "argv": argv}
+    st[n] = {"state": "live", "agent": "codex" if any(os.path.basename(x) == "codex" for x in argv) else "claude-code", "argv": argv}
 if a[:1] != ["ls"]: json.dump(st, open(f, "w"))
 '''
 
@@ -23,11 +24,13 @@ class Start(unittest.TestCase):
     def setUp(self):
         self.H = tempfile.mkdtemp(prefix="start-"); B = f"{self.H}/.local/bin"; os.makedirs(B)
         self.D = f"{self.H}/.omniloy-team"; os.makedirs(self.D); os.makedirs(f"{self.H}/.claude/agents")
-        for n, body in (("hc", HC), ("herdr-app", '#!/bin/sh\necho \'{"spaces": []}\'\n')):
+        for n, body in (("hc", HC), ("herdr-app", '#!/bin/sh\necho \'{"spaces": []}\'\n'), *((c, "#!/bin/sh\n") for c in ("claude", "codex", "opencode", "hermes"))):
             open(f"{B}/{n}", "w").write(body); os.chmod(f"{B}/{n}", 0o755)
         json.dump({"name": "Dev Team", "lead": "lucia", "tabPrefix": "team-", "runtimes": {
             "claude": {"argv": ["claude", "--agent", "{slug}"]},
-            "codex": {"argv": ["codex", "--no-daemon", "-C", "{teamDir}"], "promptFromFile": True}},
+            "codex": {"argv": ["codex", "--no-daemon", "-C", "{teamDir}"], "promptFromFile": True},
+            "opencode": {"argv": ["opencode"], "promptFromFile": True, "promptFlag": "--prompt"},
+            "hermes": {"argv": ["hermes", "--yolo"], "promptFromFile": True, "firstMessage": "type"}},
             "personas": [{"slug": "daniel-dev", "herdrName": "daniel", "name": "Daniel Okafor", "role": "Dev", "runtime": "claude"},
                          {"slug": "lucia-product", "herdrName": "lucia", "name": "Lucia", "role": "Product", "runtime": "claude"}]},
             open(f"{self.D}/team.json", "w"))
@@ -40,7 +43,10 @@ class Start(unittest.TestCase):
         r = subprocess.run([sys.executable, START, *a], env=self.env, capture_output=True, text=True, timeout=60)
         if ok: self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         return r
-    def terms(self): return json.load(open(f"{self.H}/terms.json"))
+    def terms(self):   # the programs by name: team-start gives Herdr their full path
+        t = json.load(open(f"{self.H}/terms.json"))
+        for v in t.values(): v["argv"] = [os.path.basename(x) if x.startswith(f"{self.H}/.local/bin/") else x for x in v["argv"]]
+        return t
     def runs(self): return [json.loads(l) for l in open(f"{self.H}/hc.log") if l.startswith('["run"')]
 
     def test_a_person_moves_to_codex(self):
@@ -84,12 +90,24 @@ class Start(unittest.TestCase):
     def test_unknown_names_and_runtimes(self):
         self.assertIn("not on any floor", self.run_("nobody", ok=False).stderr)
         self.assertIn("its runtimes are: claude, codex", self.run_("daniel", "--runtime", "gpt", ok=False).stderr)
+        os.remove(f"{self.H}/.local/bin/hermes"); self.env["PATH"] = f"{self.H}/.local/bin:/usr/bin:/bin"
+        self.assertIn("hermes is not installed", self.run_("daniel", "--runtime", "hermes", ok=False).stderr)
+        self.assertFalse(os.path.exists(f"{self.H}/terms.json") and "daniel" in self.terms(), "no terminal that would die at once")
 
     def test_save_only_and_dry(self):
         self.run_("daniel2", "--runtime", "codex", "--save-only")
         self.assertEqual(json.load(open(f"{self.D}/temps.json"))[0]["runtime"], "codex")
         out = self.run_("daniel", "--dry").stdout; self.assertIn("claude --agent daniel-dev", out)
         self.assertFalse(os.path.exists(f"{self.H}/hc.log") and self.runs(), "nothing was started")
+
+    def test_each_cli_gets_its_first_message_its_own_way(self):
+        self.run_("daniel", "--runtime", "opencode")
+        a = self.terms()["daniel"]["argv"]; self.assertEqual(a[2:4], ["opencode", "--prompt"])
+        self.assertIn("Your Herdr name is `daniel`", a[4], "the reader finds their session by this line")
+        self.run_("daniel2", "--runtime", "hermes")
+        a = self.terms()["daniel2"]["argv"]; self.assertEqual(a[2:], ["hermes", "--yolo"], "Hermes takes no first message on its command line")
+        sent = [json.loads(l) for l in open(f"{self.H}/sent.log")]
+        self.assertEqual(sent[0][0], "daniel2"); self.assertIn("Your Herdr name is `daniel2`", sent[0][1]); self.assertIn("DEV-7", sent[0][1])
 
 
 if __name__ == "__main__":

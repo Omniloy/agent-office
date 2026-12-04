@@ -28,6 +28,7 @@ step "floor props: one recipe validator (Python = page), library and Claude Code
 step "watchdog: conversation and background subagents count as work, card grace, person then lead, per-card daily limit, owner after an hour" python3 bin/tests/team-watch.test.py
 step "team-queue: turns in order, N at a time, only the people on it, builds refused, re-entrant, dead entries cleared, unused queues reported, an adopted metal-slot queue" python3 bin/tests/team-queue.test.py
 step "team-start: anyone on any runtime their team lists, saved where they live, never ending a session without --restart, resuming their own conversation" python3 -W ignore bin/tests/team-start.test.py
+step "the office reads every CLI's conversation (Codex, opencode, pi, Hermes), finds the one that is theirs and tells working from idle where Herdr cannot" node --no-warnings --test offices/team-office/convo.test.mjs
 step "team-activity: the command as typed out of the runtime's wrapper shell, a log's last lines as a terminal shows them" python3 bin/tests/team-activity.test.py
 step "watchdog settings popup API: values, defaults and limits; only known fields within limits; on/off per office" bash bin/tests/watchdog-config.test.sh
 if [ "${MSTACK_LIVE_CODEX:-}" = 1 ]; then

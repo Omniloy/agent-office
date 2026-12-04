@@ -17,12 +17,14 @@ What it starts, in the floor's Herdr space and tab, from the team folder:
   - Claude: their last conversation on that account, with a note that it was resumed (what they ran last, from
     <team>/sessions.json, else the newest one that is theirs). If there is none, or with --fresh, a new one with their
     start message. A temp's start message sends it back to its card and its handover.
-  - Codex (promptFromFile): always a new conversation. Their instructions file and start message are its first message,
-    so nothing like an AGENTS.md is needed (one in the team folder would also reach every Codex reviewer there).
+  - Any other CLI (a runtime with "promptFromFile": Codex, opencode, pi, Hermes...): always a new conversation. Their
+    instructions file and start message are its first message, so nothing like an AGENTS.md is needed (one in the team
+    folder would also reach every Codex reviewer there). The runtime says how that message goes in: as the last argument
+    (default), after "promptFlag" (opencode: "--prompt"), or typed in once it is up ("firstMessage": "type", Hermes).
 
 Ending a session is a restart of a paid session: background jobs, subagents and monitors die with it. Before --restart
 on someone at work, have them write their handover. Ask the owner before restarting anyone's session."""
-import json, os, sys, subprocess, time, uuid, fcntl, glob, re
+import fcntl, glob, json, os, re, shutil, subprocess, sys, time, uuid
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import teamlib as L
 HOME = L.HOME; HC = L.HC
@@ -110,8 +112,20 @@ def instructions(p):
         if os.path.exists(f): return open(f).read().split("---", 2)[-1].strip()
     die(f"no instructions file for {slug} (~/.claude/agents/{slug}.md)")
 
+
+def program(cmd):
+    """The program's full path. Herdr's terminals have a short PATH (no nvm, npm-global or bun), so a CLI installed with
+    npm would not be found there: it is looked up here, on this PATH and then in those folders."""
+    if os.sep in cmd: return cmd if os.access(cmd, os.X_OK) else None
+    found = shutil.which(cmd)
+    if found: return found
+    H = os.path.expanduser("~")
+    for d in sorted(glob.glob(f"{H}/.nvm/versions/node/*/bin"), reverse=True) + [f"{H}/.npm-global/bin", f"{H}/.bun/bin", f"{H}/.local/bin", f"{H}/.volta/bin", "/opt/homebrew/bin", "/usr/local/bin"]:
+        if os.access(f"{d}/{cmd}", os.X_OK): return f"{d}/{cmd}"
+    return None
+
 def plan(d, t, p, temp, rtk, fresh, term):
-    """(argv, how, session id or None)"""
+    """(argv, how, Claude session id or None, a first message to type in once it is up or None)"""
     rt = t["runtimes"][rtk]; n = p["herdrName"]; team = L.short(d)
     argv = [s.replace("{slug}", p.get("agentSlug") or p["slug"]).replace("{teamDir}", d) for s in rt["argv"]]
     if temp and p.get("model") and not rt.get("promptFromFile") and os.path.basename(argv[0]).startswith("claude"):
@@ -119,12 +133,15 @@ def plan(d, t, p, temp, rtk, fresh, term):
         else: argv[1:1] = ["--model", p["model"]]
     if temp: kick = TEMP_KICKOFF.format(name=n, of=p.get("of", ""), ticket=p.get("ticket", ""), team=team, why="")
     else: kick = (p.get("kickoff") or KICKOFF).replace("{team}", team)
-    if rt.get("promptFromFile"):
-        return argv + [instructions(p) + "\n\n" + kick], "new conversation (Codex starts fresh)", None
+    if rt.get("promptFromFile"):   # any CLI but Claude Code: the instructions and the start message are its first message
+        first = f"Your Herdr name is `{n}`.\n\n" + instructions(p) + "\n\n" + kick
+        how = f"new conversation ({os.path.basename(argv[0])} starts fresh)"
+        if rt.get("firstMessage") == "type": return argv, how + "; the first message is typed in once it is up", None, first
+        return argv + ([rt["promptFlag"], first] if rt.get("promptFlag") else [first]), how, None, None
     sid = None if fresh else resume_id(argv[0], d, p, temp, term)
-    if sid: return argv + ["--resume", sid, RESUMED.format(name=n, lead=t.get("lead") or "your lead")], f"resumed conversation {sid[:8]}", sid
+    if sid: return argv + ["--resume", sid, RESUMED.format(name=n, lead=t.get("lead") or "your lead")], f"resumed conversation {sid[:8]}", sid, None
     sid = str(uuid.uuid4())
-    return argv + ["--session-id", sid, kick], "new conversation" + (" (--fresh)" if fresh else " (none of theirs on this account)"), sid
+    return argv + ["--session-id", sid, kick], "new conversation" + (" (--fresh)" if fresh else " (none of theirs on this account)"), sid, None
 
 def space_of(t):
     prefix = t.get("tabPrefix", "team-")
@@ -165,7 +182,7 @@ def main(a):
     if live(term) and "--restart" not in flags:
         die(f"{who} is running ({term.get('agent') or 'a session'}). To end that session and start again: team-start {who}"
             f"{' --runtime ' + rtk if rtk != p.get('runtime') else ''} --restart (have them write their handover first: their jobs end with it)")
-    argv, how, sid = plan(d, t, p, temp, rtk, "--fresh" in flags, term)
+    argv, how, sid, typein = plan(d, t, p, temp, rtk, "--fresh" in flags, term)
     prefix = t.get("tabPrefix", "team-"); codex = bool(t["runtimes"][rtk].get("promptFromFile"))
     if "--dry" in flags:
         print(f"{who} ({p['name']}) on {rtk}: {how}" + (" after ending the running session" if live(term) else ""))
@@ -176,8 +193,19 @@ def main(a):
     space = space_of(t)
     labels = (["--label", f"herdr.space={space}"] if space else []) + ["--label", f"herdr.tab={prefix}{who}", "--label",
               f'team.persona={p.get("agentSlug") or p["slug"]}', "--label", f"team.runtime={rtk}"] + (["--label", "team.temp=1"] if temp else [])
+    exe = program(argv[0])
+    if not exe: die(f"{argv[0]} is not installed (not on PATH, nor in the usual npm, nvm, bun or uv folders): install it, or put its full path in the runtime's argv")
+    argv = [exe, *argv[1:]]
     r = sh(HC, "run", "--bg", "--keep", "--no-parent", "--name", who, "--cwd", d, *labels, "--", "env", f"TEAM_DIR={d}", *argv)
     if r.returncode: die(f"{who} did not start: {(r.stderr or r.stdout).strip()[:300]}")
+    if typein:   # a CLI that takes no first message on its command line: type it in once it is up
+        typed = False
+        for _ in range(40):
+            time.sleep(1.5)
+            x = terms().get(who)
+            if live(x) and (x.get("status") or {}).get("state") in ("idle", "done", None) and time.time() * 1000 - (x.get("created_ms") or 0) > 6000:
+                typed = sh(HC, "send", who, typein).returncode == 0; break
+        print(f"{who}: first message {'typed in' if typed else 'NOT typed in (it did not become ready): send it with hc send ' + who}")
     if sid:
         with Lock(f"{d}/.sessions.lock"):
             s = L.read_quiet(f"{d}/sessions.json", {}) or {}; s[who] = {"id": sid, "runtime": rtk, "at": L.now()}; L.save(f"{d}/sessions.json", s)
