@@ -202,26 +202,26 @@ def requests(since, until, now):
     R = [r for r in items.values() if ts(r.get("created")) and since <= ts(r.get("created")) <= until]
     out = {"total": len(R), "kinds": dict(collections.Counter(r.get("kind") for r in R)),
            "to": dict(collections.Counter(r.get("to") for r in R).most_common(8))}
-    noe = [r for r in R if r.get("to") == OWNER and r.get("kind") == "request"]
-    ans = [r for r in noe if r.get("answeredAt") and r.get("status") == "answered"]
+    owner_reqs = [r for r in R if r.get("to") == OWNER and r.get("kind") == "request"]
+    ans = [r for r in owner_reqs if r.get("answeredAt") and r.get("status") == "answered"]
     lat = [(ts(r["answeredAt"]) - ts(r["created"])) for r in ans if ts(r["answeredAt"])]
-    open_ = [r for r in noe if r.get("status") == "open"]
+    open_ = [r for r in owner_reqs if r.get("status") == "open"]
     norm = lambda s: re.sub(r"[\W_]+", " ", str(s or "").lower()).strip()
     trivial = {"nada", "no", "ok", "vale", "ninguna", "nothing", "none", "", "skip"}
     rep = 0
     seen = collections.defaultdict(list)
-    for r in sorted(noe, key=lambda r: ts(r["created"])):
+    for r in sorted(owner_reqs, key=lambda r: ts(r["created"])):
         k = (r.get("from"), norm(r.get("title")))
         if any(ts(r["created"]) - t < 48 * 3600 for t in seen[k]):
             rep += 1
         seen[k].append(ts(r["created"]))
     out["owner"] = {
-        "requests": len(noe), "answered": len(ans), "open_now": len(open_),
+        "requests": len(owner_reqs), "answered": len(ans), "open_now": len(open_),
         "open_age_median_h": hrs(med([now - ts(r["created"]) for r in open_])),
         "answer_median_h": hrs(med(lat)), "answer_p90_h": hrs(q(lat, 0.9)),
         "answered_trivially": sum(norm(r.get("answer")) in trivial for r in ans),
         "repeated_same_from_title_48h": rep,
-        "by_floor_from": dict(collections.Counter(r.get("from") for r in noe).most_common(10)),
+        "by_floor_from": dict(collections.Counter(r.get("from") for r in owner_reqs).most_common(10)),
     }
     lead = [r for r in R if r.get("to") not in (OWNER, None)]
     out["to_leads"] = {"count": len(lead), "requests": sum(r.get("kind") == "request" for r in lead),
