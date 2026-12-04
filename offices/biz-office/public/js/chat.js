@@ -197,6 +197,8 @@ html:not(.phone).chat-person #panel { visibility: hidden; pointer-events: none; 
 #chat .hx.on { display: inline-flex; } #chat .hx:hover { opacity: 1; } #chat .hx .hxm { width: 11px; height: 11px; filter: grayscale(1); opacity: .8; } #chat .hx:hover .hxm { filter: none; opacity: 1; }
 #chat .hx b { font-weight: 400; color: inherit; } #chat .hx span { overflow: hidden; text-overflow: ellipsis; }
 #chat.ro .hx { pointer-events: none; }
+html.phone #chat header .hx { min-width: 0; font-size: 10.5px; line-height: 1; } /* the header's big tap targets are not for this hint */
+html.phone #chat .who small.work { display: none; } /* Stop already says they are working */
 .hxm { width: 16px; height: 16px; flex: none; display: block; }
 #chat .setup { display: none; flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 14px 16px 18px; }
 #chat.stp .setup { display: block; } #chat.stp .log, #chat.stp .need, #chat.stp form, #chat.stp .detail, #chat.stp .artview, #chat.stp .now, #chat.stp .wkbar, #chat.stp .wkhead, #chat.stp .wklist { display: none !important; }
