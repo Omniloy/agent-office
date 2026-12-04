@@ -38,4 +38,29 @@ echo wip > "$TEAM_DIR/work/lanes/MSC-9-dev-1/a"
 "$L" remove --slug MSC-9-dev >/dev/null 2>&1; [ $? = 1 ] && grep -q wip "$TEAM_DIR/work/lanes/MSC-9-dev-1/a" && ok "remove refuses a dirty lane" || no "dirty lane removed"
 "$L" list --json | python3 -c 'import json,sys;l=json.load(sys.stdin)["lanes"];assert any(x.get("role")=="dev" for x in l)' && ok "the role is recorded" || no "role not recorded"
 "$L" remove --slug MSC-9-dev --force >/dev/null; [ ! -e "$TEAM_DIR/work/lanes/MSC-9-dev-1" ] && ok "--force removes a dirty lane" || no "--force"
+# audit: every worktree of a clone under work/ that is not a lane is reported, and the audit fails while one exists
+"$L" create --repo Omniloy/x --base main --slug MSC-10-dev --role dev -n 1 --source "$R" >/dev/null
+"$L" audit >/dev/null 2>&1; [ $? = 0 ] && ok "audit passes with only lanes" || no "audit fails with only lanes"
+W="$TEAM_DIR/work/temps/x/vh-adhoc"; git -C "$TEAM_DIR/work/x" worktree add -q -b MSC-10-adhoc "$W" main 2>/dev/null; echo wip > "$W/a"
+AUD=$("$L" audit 2>&1); [ $? = 1 ] && ok "audit exits 1 with a worktree outside the lanes" || no "audit exit with an ad-hoc worktree: $AUD"
+echo "$AUD" | grep -q "$W" && ok "audit names its path" || no "audit path: $AUD"
+echo "$AUD" | grep -q "team-lanes create" && ok "audit names the fix" || no "audit fix: $AUD"
+echo "$AUD" | grep -q "MSC-10-dev-1" && no "audit reports a lane: $AUD" || ok "audit leaves lanes out"
+"$L" audit --json | python3 -c '
+import json,sys; d=json.load(sys.stdin); [w]=d["outside"]
+assert w["owner"]=="temps/x" and w["branch"]=="MSC-10-adhoc" and w["card"]=="MSC-10" and w["changed"]==1, w' && ok "audit --json: owner, branch, card, changed" || no "audit --json: $("$L" audit --json 2>&1 | head -c 300)"
+"$L" audit --findings >/dev/null; [ $? = 0 ] && ok "audit --findings exits 0: it feeds the ledger" || no "audit --findings exits non-zero"
+O2="$T/elsewhere/spike-wt"; git -C "$TEAM_DIR/work/x" worktree add -q --detach "$O2" main 2>/dev/null
+"$L" audit --findings | python3 -c '
+import json,sys; f={r["file"].rsplit("/",1)[-1]: r for r in json.load(sys.stdin)}
+assert f["vh-adhoc"]["class"]=="fix" and f["spike-wt"]["class"]=="ask", f' && ok "audit --findings: fix for a temps/<name> owner, ask for a folder with no person" || no "audit --findings classes: $("$L" audit --findings 2>&1 | head -c 300)"
+git -C "$TEAM_DIR/work/x" worktree remove --force "$O2"
+"$L" audit --findings | python3 -c '
+import json,sys; [f]=json.load(sys.stdin)
+assert f["smell"]=="worktree-outside-lanes" and f["file"].endswith("temps/x/vh-adhoc") and f["card"]=="MSC-10" and f["class"]=="fix", f' && ok "audit --findings: one ledger row for the gardener" || no "audit --findings: $("$L" audit --findings 2>&1 | head -c 300)"
+mkdir -p "$TEAM_DIR/garden"; printf 'ts\trepo\tpr\tsmell\tfile_line\tclass\tcard\n2026-12-04T15:00:00\tx\t-\tworktree-outside-lanes\t%s:0\tfix\tMSC-10\n' "$W" > "$TEAM_DIR/garden/ledger.tsv"
+[ "$("$L" audit --findings)" = "[]" ] && ok "audit --findings leaves out a path already in the ledger" || no "audit --findings repeats a ledger path"
+git -C "$TEAM_DIR/work/x" worktree remove --force "$W"
+"$L" audit >/dev/null 2>&1; [ $? = 0 ] && ok "audit passes again once it is removed" || no "audit after remove"
+"$L" remove --slug MSC-10-dev >/dev/null
 echo "$pass passed, $fail failed"; [ "$fail" = 0 ]
