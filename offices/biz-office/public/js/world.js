@@ -20,6 +20,14 @@ const FALLBACK_LOOKS = [
   { skin: 0xe8b894, hair: 0x2a1c14, style: 'short' }, { skin: 0xc68a5e, hair: 0x101014, style: 'long' },
   { skin: 0xf0c7a4, hair: 0xc9a15a, style: 'bun' }, { skin: 0x7a4b30, hair: 0x0e0e10, style: 'fringe', glasses: true },
 ];
+// How someone looks: their own look from team.json (`look`, saved from the chat's Setup tab) over the built-in one above,
+// else one picked from their name. A temp looks like the person it copies.
+const STYLES = ['short', 'long', 'bun', 'fringe'];
+function lookFor(a, idx = 0) {
+  const lk = a.lookSlug || a.slug, base = LOOKS[a.herdrName] || LOOKS[lk] || FALLBACK_LOOKS[(hashOf(lk) + idx) % FALLBACK_LOOKS.length];
+  const o = a.look && typeof a.look === 'object' ? a.look : {}, col = (v, d) => (/^#[0-9a-f]{6}$/i.test(v || '') ? parseInt(v.slice(1), 16) : d);
+  return { skin: col(o.skin, base.skin), hair: col(o.hair, base.hair), style: STYLES.includes(o.style) ? o.style : base.style, glasses: typeof o.glasses === 'boolean' ? o.glasses : !!base.glasses };
+}
 const GLYPHS = [[/coordinat/i, ['✉', '☑', '◷']], [/client|account|customer/i, ['☎', '★', '€']], [/partner|tender|proposal/i, ['▤', '§', '✎']]];
 
 // What someone is doing, read from their latest tool calls. It decides where they are and how they move:
@@ -488,7 +496,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format }) {
   let selected = null, hovered = null, order = [];
 
   function buildCharacter(agent, idx) {
-    const look = LOOKS[agent.herdrName] || LOOKS[agent.slug] || FALLBACK_LOOKS[(hashOf(agent.slug) + idx) % FALLBACK_LOOKS.length];
+    const look = lookFor(agent, idx);
     const root = new THREE.Group(), body = new THREE.Group(), hips = new THREE.Group(), upper = new THREE.Group();
     root.add(body); body.add(hips); hips.add(upper);
     const shirtC = new THREE.Color(agent.color), skinC = new THREE.Color(look.skin);
@@ -570,7 +578,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format }) {
     phone.visible = false; armR.add(phone);
     const card = box(0.3, 0.02, 0.22, 0xfff3c4, { y: -0.52, z: 0.16, cast: false });
     card.visible = false; armL.add(card);
-    return { root, body, hips, upper, head, eyes, mouth, armL, armR, legL, legR, mug, phone, card };
+    return { root, body, hips, upper, head, eyes, mouth, armL, armR, legL, legR, mug, phone, card, mats: { shirt, shirtDark, skin, skinDark, hair } };
   }
 
   function glyphSprite(text, color) {
@@ -1014,7 +1022,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format }) {
     ['desk', -0.4, 1.045, DESK_Z + 0.55, 0.2], ['tray', 0.42, 1.076, DESK_Z + 0.38, -0.2], ['desk', 1.3, 1.045, DESK_Z + 0.2, -0.7], ['desk', 1.08, 1.3, DESK_Z - 0.5, -0.3],
   ];
   function buildMini(st) {
-    const a = st.agent, lk = a.lookSlug || a.slug, look = LOOKS[lk] || FALLBACK_LOOKS[(hashOf(lk) + (st.idx || 0)) % FALLBACK_LOOKS.length];
+    const a = st.agent, lk = a.lookSlug || a.slug, look = lookFor(a, st.idx || 0);
     const g = new THREE.Group(), shirt = mat(a.color, { roughness: 0.9 }), skin = mat(look.skin, { roughness: 0.6 }), hair = mat(look.hair, { roughness: 0.5 }), dark = mat(0x1a1c26, { roughness: 0.4 });
     const put = (geo, m, x, y, z) => { const me = new THREE.Mesh(geo, m); me.position.set(x, y, z); g.add(me); return me; };
     put(new THREE.CapsuleGeometry(0.25, 0.26, 4, 10), shirt, 0, 0.38, 0).scale.set(1.15, 1, 0.84);
@@ -1568,7 +1576,25 @@ html.phone .holo { font-size: 11px; max-width: 170px; padding: 4px 9px 5px; }
     if (!trips.length && !visitors.size && !fxs.length) return;
     try { tickTrips(t); tickVisitors(dt, t); tickFx(dt); } catch (e) { console.warn('travel', e); }
   }
+  // A saved name or look shows at once: the name on their tag and the colours (a new hair style or glasses: next load).
+  function restyle(st) {
+    const a = st.agent, sig = `${a.name}|${a.color}|${JSON.stringify(a.look || null)}`;
+    if (st.lookSig === sig) return;
+    const first = st.lookSig === undefined; st.lookSig = sig;
+    if (first) return;
+    try {
+      const L = lookFor(a, st.idx || 0), m = st.ch.mats;
+      m.skin.color.set(L.skin); m.skinDark.color.set(L.skin).multiplyScalar(0.84); m.hair.color.set(L.hair);
+      if (a.color) { m.shirt.color.set(a.color); m.shirtDark.color.set(a.color).multiplyScalar(0.7); }
+      const b = st.tag && st.tag.querySelector('.chip b'); if (b && !a.temp && a.name) b.textContent = a.name.split(' ')[0];
+    } catch (e) { console.warn('restyle', e); }
+  }
   return {
+    lookOf(slug, base) { // how the room draws them, for the Setup tab (base: leaving out their saved look)
+      const st = stations.get(slug); if (!st) return null;
+      const L = lookFor(base ? { ...st.agent, look: null } : st.agent, st.idx || 0), h = (n) => `#${Number(n).toString(16).padStart(6, '0')}`;
+      return { skin: h(L.skin), hair: h(L.hair), style: L.style, glasses: !!L.glasses };
+    },
     setInset,
     setWorkers(map) { // slug -> [{ id, done }]: a tiny copy of the person for each helper they have running, up to ten
       for (const [slug, st] of stations) {
@@ -1615,7 +1641,7 @@ html.phone .holo { font-size: 11px; max-width: 170px; padding: 4px 9px 5px; }
       plan.rowX = Array.from({ length: rows }, () => []);
       agents.forEach((a, i) => {
         const st = stations.get(a.slug) || createStation(a, i);
-        st.agent = a; st.status = a.status; st.online = a.online;
+        st.agent = a; st.status = a.status; st.online = a.online; restyle(st);
         const row = Math.floor(i / per), inRow = Math.min(per, n - row * per), z = row * ROW_D;
         const x = (i % per - (inRow - 1) / 2) * gap + cx;
         plan.rowX[row].push(x);

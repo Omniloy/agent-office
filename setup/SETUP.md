@@ -155,11 +155,19 @@ Tell the user what will start and that each is an agent session, then, for what 
     omniloy-team start         # Dev floor: lucia daniel marta kenji   (or name some: omniloy-team start lucia daniel)
     team-start gonzalo8 --runtime codex --restart   # anyone (a person or a temp), on any runtime in their team.json (`team-start --help`)
 
-Every floor's team.json lists these runtimes: claude, codex, opencode, pi and hermes. Each CLI other than Claude Code
+Every floor's team.json lists these runtimes: claude, codex, opencode, pi, hermes and antigravity. Each CLI other than Claude Code
 needs its own install and sign-in, which the user does in their own terminal. Ask before installing any of them:
 - opencode: `npm i -g opencode-ai`, then `opencode auth login`. So that it does not stop to ask for permission, allow
   its tools in `~/.config/opencode/opencode.json` (`"permission": {"bash": "allow", "edit": "allow"}`).
-- pi: `npm i -g @mariozechner/pi-coding-agent`, then `/login` inside pi, or a provider key.
+- pi: `npm i -g @mariozechner/pi-coding-agent`, then `/login` inside pi, or a provider key. For OpenRouter, the
+  `openrouter` entry of `~/.pi/agent/auth.json` may be a command that reads the key where it already lives
+  (`"key": "!<command>"`), so the key is never copied. Models OpenRouter has but pi does not list yet go in
+  `~/.pi/agent/models.json` under `providers.openrouter.models`, with a `thinkingLevelMap` that hides the levels the
+  model ignores (team-start and the office's Setup tab offer only the levels left) and
+  `compat.openRouterRouting: {"sort": "throughput"}` for the fastest provider.
+- Antigravity (`agy`): `curl -fsSL https://antigravity.google/cli/install.sh | bash`. To bill a Google Cloud project:
+  `gcloud auth application-default login --project <id>` with Vertex AI enabled there; the runtime sets
+  `AGY_ADC_AUTH=true` (`runtimes.antigravity.env`). `agy models` lists the models it can use.
 - Hermes: `uv tool install --python 3.12 hermes-agent`, then `hermes setup` to choose the model.
 The office reads each one's conversation (the SQLite stores of opencode and Hermes, the session files of pi and Codex),
 so its chat shows the conversation for every runtime, not a copy of their terminal.

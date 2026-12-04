@@ -474,6 +474,7 @@ async function buildAgent(p, team, names, shared) {
   const account = (team.accounts || []).find((a) => a.id === p.runtime) || {};
   const agent = {
     slug: p.slug, name: p.name, role: p.role, color: p.color, herdrName: hn, label: p.label,
+    look: p.look || (p.temp && ((team.personas || []).find((x) => x.slug === p.agentSlug) || {}).look) || null, // set in the chat's Setup tab; a temp looks like the person it copies
     runtime: p.runtime, runtimeName: account.name || p.runtime, runtimeKind: account.kind || '',
     description: p.temp ? `Temp copy of ${p.of}, hired by ${p.hiredBy} for ${p.ticket}: ${p.task}${p.state === 'done' ? ' (says it is finished, waiting to be released)' : ''}` : await personaDescription(p.slug),
     temp: !!p.temp, of: p.of || '', lookSlug: p.agentSlug || p.slug,

@@ -18,19 +18,39 @@ elif a[:1] == ["run"]:
     st[n] = {"state": "live", "agent": "codex" if any(os.path.basename(x) == "codex" for x in argv) else "claude-code", "argv": argv}
 if a[:1] != ["ls"]: json.dump(st, open(f, "w"))
 '''
+# pi as its --list-models answers: the models it has credentials for, and whether each thinks
+PI = r'''#!/bin/sh
+[ "$1" = "--list-models" ] || exit 0
+cat <<'T'
+provider    model                         context  max-out  thinking  images
+openrouter  deepseek/deepseek-v4.1-flash  1.0M     393.2K   yes       yes
+openrouter  moonshotai/kimi-k3.1-pro      1.0M     943.7K   yes       yes
+openrouter  openai/gpt-5.1-chat           128K     16.4K    no        yes
+openrouter  qwen/qwen3-max                256K     32.8K    yes       no
+T
+'''
+PI_MODELS = {"providers": {"openrouter": {"models": [
+    {"id": "moonshotai/kimi-k3.1-pro", "reasoning": True, "thinkingLevelMap": {"minimal": None, "low": None, "medium": None, "high": "high"}},
+    {"id": "deepseek/deepseek-v4.1-flash", "reasoning": True, "thinkingLevelMap": {"minimal": None, "low": None, "medium": None, "high": "high", "xhigh": "max"}},
+    {"id": "acme/no-key-for-it", "reasoning": True}]}}}
+CODEX_MODELS = {"models": [
+    {"slug": "gpt-big", "visibility": "list", "supported_reasoning_levels": [{"effort": e} for e in ("low", "medium", "high", "xhigh", "max", "ultra")]},
+    {"slug": "gpt-small", "visibility": "list", "supported_reasoning_levels": [{"effort": e} for e in ("low", "medium", "high")]},
+    {"slug": "gpt-old", "visibility": "hide", "supported_reasoning_levels": [{"effort": "minimal"}, {"effort": "low"}]}]}
 
 
 class Start(unittest.TestCase):
     def setUp(self):
         self.H = tempfile.mkdtemp(prefix="start-"); B = f"{self.H}/.local/bin"; os.makedirs(B)
         self.D = f"{self.H}/.omniloy-team"; os.makedirs(self.D); os.makedirs(f"{self.H}/.claude/agents")
-        for n, body in (("hc", HC), ("herdr-app", '#!/bin/sh\necho \'{"spaces": []}\'\n'), *((c, "#!/bin/sh\n") for c in ("claude", "codex", "opencode", "hermes"))):
+        for n, body in (("hc", HC), ("herdr-app", '#!/bin/sh\necho \'{"spaces": []}\'\n'), ("pi", PI), *((c, "#!/bin/sh\n") for c in ("claude", "codex", "opencode", "hermes"))):
             open(f"{B}/{n}", "w").write(body); os.chmod(f"{B}/{n}", 0o755)
         json.dump({"name": "Dev Team", "lead": "lucia", "tabPrefix": "team-", "runtimes": {
             "claude": {"argv": ["claude", "--agent", "{slug}"]},
             "codex": {"argv": ["codex", "--no-daemon", "-C", "{teamDir}"], "promptFromFile": True},
             "opencode": {"argv": ["opencode"], "promptFromFile": True, "promptFlag": "--prompt"},
-            "hermes": {"argv": ["hermes", "--yolo"], "promptFromFile": True, "firstMessage": "type"}},
+            "hermes": {"argv": ["hermes", "--yolo"], "promptFromFile": True, "firstMessage": "type"},
+            "pi": {"argv": ["pi"], "promptFromFile": True}},
             "personas": [{"slug": "daniel-dev", "herdrName": "daniel", "name": "Daniel Okafor", "role": "Dev", "runtime": "claude"},
                          {"slug": "lucia-product", "herdrName": "lucia", "name": "Lucia", "role": "Product", "runtime": "claude"}]},
             open(f"{self.D}/team.json", "w"))
@@ -135,6 +155,44 @@ class Start(unittest.TestCase):
         self.run_("daniel2"); a = self.terms()["daniel2"]["argv"]; self.assertEqual(a[a.index("--model") + 1], "opus")
         self.run_("daniel2", "--model", "sonnet", "--restart"); a = self.terms()["daniel2"]["argv"]; self.assertEqual(a[a.index("--model") + 1], "sonnet")
         x = json.load(open(f"{self.D}/temps.json"))[0]; self.assertNotIn("model", x); self.assertEqual(x["harness"]["claude"]["model"], "sonnet")
+
+    def test_pi_offers_each_model_the_levels_pi_gives_it(self):
+        os.makedirs(f"{self.H}/.pi/agent"); json.dump(PI_MODELS, open(f"{self.H}/.pi/agent/models.json", "w"))
+        pi = {r["key"]: r for r in json.loads(self.run_("daniel", "--info").stdout)["runtimes"]}["pi"]
+        self.assertEqual(pi["models"][:2], ["openrouter/moonshotai/kimi-k3.1-pro", "openrouter/deepseek/deepseek-v4.1-flash"], "models.json's own first, in its order")
+        self.assertNotIn("openrouter/acme/no-key-for-it", pi["models"], "only what pi has credentials for")
+        by = pi["effortsBy"]
+        self.assertEqual(by["openrouter/moonshotai/kimi-k3.1-pro"], ["off", "high"])
+        self.assertEqual(by["openrouter/deepseek/deepseek-v4.1-flash"], ["off", "high", "xhigh"], "xhigh only when the map names it")
+        self.assertEqual(by["openrouter/qwen/qwen3-max"], ["off", "minimal", "low", "medium", "high"], "a thinking model: pi's default levels")
+        self.assertEqual(by["openrouter/openai/gpt-5.1-chat"], [], "a model that does not think: no level")
+        self.assertEqual(pi["efforts"], ["off", "minimal", "low", "medium", "high", "xhigh"])
+        kimi = "openrouter/moonshotai/kimi-k3.1-pro"
+        self.assertIn("levels: off, high", self.run_("daniel", "--runtime", "pi", "--model", kimi, "--effort", "xhigh", ok=False).stderr)
+        self.assertFalse(os.path.exists(f"{self.H}/hc.log") and self.runs(), "nothing started")
+        self.run_("daniel", "--runtime", "pi", "--model", kimi, "--effort", "high")
+        a = self.terms()["daniel"]["argv"]; self.assertEqual(a[2:7], ["pi", "--thinking", "high", "--model", kimi])
+        r = self.run_("daniel", "--runtime", "pi", "--effort", "low", "--restart", ok=False)
+        self.assertIn(f"{kimi} levels", r.stderr, "the saved model's levels when no --model is given")
+        self.assertIn("takes no reasoning level", self.run_("daniel", "--runtime", "pi", "--model", "openrouter/openai/gpt-5.1-chat", "--effort", "low", "--restart", ok=False).stderr)
+        self.assertIn("levels: off, high, xhigh", self.run_("daniel", "--runtime", "pi", "--model", "deepseek/deepseek-v4.1-flash", "--effort", "medium", "--restart", ok=False).stderr, "pi takes a model without its provider")
+        self.run_("daniel", "--runtime", "pi", "--model", "some/unknown-model", "--effort", "minimal", "--restart")   # pi does not say: its own list
+        self.assertIn("pi levels", self.run_("daniel", "--runtime", "pi", "--model", "some/unknown-model", "--effort", "max", "--restart", ok=False).stderr)
+
+    def test_without_pi_nothing_breaks(self):
+        os.remove(f"{self.H}/.local/bin/pi"); self.env["PATH"] = f"{self.H}/.local/bin:/usr/bin:/bin"
+        pi = {r["key"]: r for r in json.loads(self.run_("daniel", "--info").stdout)["runtimes"]}["pi"]
+        self.assertEqual((pi["models"], pi["effortsBy"]), ([], {})); self.assertIn("xhigh", pi["efforts"])
+
+    def test_codex_levels_come_from_its_model_list(self):
+        os.makedirs(f"{self.H}/.codex"); json.dump(CODEX_MODELS, open(f"{self.H}/.codex/models_cache.json", "w"))
+        cx = {r["key"]: r for r in json.loads(self.run_("daniel", "--info").stdout)["runtimes"]}["codex"]
+        self.assertEqual(cx["models"], ["gpt-big", "gpt-small"], "a hidden model is not offered")
+        self.assertEqual(cx["efforts"], ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"])
+        self.assertEqual(cx["effortsBy"]["gpt-old"], ["minimal", "low"], "but its levels are known")
+        self.assertIn("gpt-small levels: low, medium, high", self.run_("daniel", "--runtime", "codex", "--model", "gpt-small", "--effort", "ultra", ok=False).stderr)
+        self.run_("daniel", "--runtime", "codex", "--model", "gpt-big", "--effort", "ultra")
+        self.assertIn('model_reasoning_effort="ultra"', self.terms()["daniel"]["argv"])
 
 
 if __name__ == "__main__":

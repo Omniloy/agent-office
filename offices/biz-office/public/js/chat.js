@@ -223,6 +223,18 @@ html.phone #chat .who small.work { display: none; } /* Stop already says they ar
 #chat .setup .ask { width: 100%; font-size: 13.5px; line-height: 1.45; margin-bottom: 4px; }
 #chat .setup .msg { margin-top: 12px; font-size: 13px; line-height: 1.45; color: var(--muted, #aab3c9); white-space: pre-wrap; } #chat .setup .msg.bad { color: #fca5a5; }
 html:not(.phone) #chat.person[data-sec="setup"] .menu [data-tab="setup"] { color: var(--text, #e8eaf2); border-bottom-color: var(--accent, #7c9cff); }
+/* Setup, under the harness: their name and how they look in the room */
+#chat .setup .lks:not(:empty) { margin-top: 26px; padding-top: 18px; border-top: 1px solid var(--line, rgba(255,255,255,.08)); }
+#chat .setup .lkn { display: flex; align-items: flex-end; gap: 8px; margin-bottom: 18px; } #chat .setup .lkn label { flex: 1; min-width: 0; margin: 0; } #chat .setup .lkn .acts { margin: 0; flex-wrap: nowrap; }
+#chat .setup .lkb { display: flex; gap: 16px; align-items: flex-start; }
+#chat .setup .lkp { flex: none; width: 64px; height: 64px; border-radius: 12px; background: rgba(255, 255, 255, .04); border: 1px solid var(--line, rgba(255,255,255,.1)); }
+#chat .setup .lkc { flex: 1; min-width: 0; }
+#chat .setup .lkr { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; } #chat .setup .lkr > span { flex: none; width: 56px; font-size: 12.5px; color: var(--muted, #8d97b0); }
+#chat .setup .lkr .lv { margin: 0; } #chat .setup .lkr .lv button { min-height: 30px; padding: 0 11px; font-size: 12.5px; }
+#chat .setup .sws { display: flex; flex-wrap: wrap; gap: 7px; }
+#chat .setup .sws button { width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .2); cursor: pointer; }
+#chat .setup .sws button.on { outline: 2px solid var(--accent, #7c9cff); outline-offset: 2px; }
+html.phone #chat .setup .lkb { flex-direction: column; gap: 12px; } html.phone #chat .setup .sws { gap: 9px; } html.phone #chat .setup .sws button { width: 26px; height: 26px; }
 body.embed #chat { display: none !important; }`;
   document.head.append(css);
 
@@ -361,7 +373,7 @@ body.embed #chat { display: none !important; }`;
     if (name !== target || !open) menu.classList.remove('on');
     section('');
     box.dataset.who = name;
-    if (name !== target) { const from = target; drafts.set(from, ta.value); if (!name && from && office().select) office().select(null); /* from a person to the superadmin: let go of the person too */ wk = ''; wkl = false; workers = []; box.classList.remove('wkv', 'wkl'); paintWorkers(); status = ''; target = name; who = ''; file = ''; pos = 0; pending = []; lastStep = null; log.innerHTML = ''; nm.textContent = ''; sub.textContent = ''; av.textContent = ''; av.style.background = 'transparent'; err.textContent = ''; need.classList.remove('on'); box.classList.remove('working'); currentMenu = null; paintHarness(null); setupInfo = null; setupPick = null; setupBase = ''; ta.value = drafts.get(name) || ''; grow(); composeHint(); }
+    if (name !== target) { const from = target; drafts.set(from, ta.value); if (!name && from && office().select) office().select(null); /* from a person to the superadmin: let go of the person too */ wk = ''; wkl = false; workers = []; box.classList.remove('wkv', 'wkl'); paintWorkers(); status = ''; target = name; who = ''; file = ''; pos = 0; pending = []; lastStep = null; log.innerHTML = ''; nm.textContent = ''; sub.textContent = ''; av.textContent = ''; av.style.background = 'transparent'; err.textContent = ''; need.classList.remove('on'); box.classList.remove('working'); currentMenu = null; paintHarness(null); setupInfo = null; setupPick = null; setupBase = ''; lkInfo = null; lkPick = null; lkMsg = ''; lkBad = false; lkEl.innerHTML = ''; ta.value = drafts.get(name) || ''; grow(); composeHint(); }
     box.classList.toggle('person', !!target); box.classList.toggle('admin', !target); paintArts();
     open = true; box.classList.add('on'); root.classList.add('chat-on'); root.classList.toggle('chat-person', !!target); dispatchEvent(new Event('office-chat'));
     clearTimeout(timer); poll(++run);
@@ -389,7 +401,7 @@ body.embed #chat { display: none !important; }`;
     if (tab === 'artifacts' || tab === 'setup') { if (asks && body && comp && body.parentNode === holder) { comp.before(asks); comp.before(body); } }
     else if (tab && asks && body) { holder.append(asks, body); const b = document.querySelector(`#tabs [data-tab="${tab}"]`); if (b) b.click(); }
     else { tab = ''; if (asks && body && comp && body.parentNode === holder) { comp.before(asks); comp.before(body); } }
-    sec = tab; box.dataset.sec = sec; asking = ''; box.classList.toggle('sec', !!sec && sec !== 'artifacts' && sec !== 'setup'); box.classList.toggle('stp', sec === 'setup'); if (sec === 'setup') loadSetup(); box.classList.toggle('art', sec === 'artifacts'); if (sec === 'artifacts') { paintArts(); loadArts(); } sub.textContent = sec ? SEC[sec] : status; if (sec) sub.classList.remove('work');
+    sec = tab; box.dataset.sec = sec; asking = ''; box.classList.toggle('sec', !!sec && sec !== 'artifacts' && sec !== 'setup'); box.classList.toggle('stp', sec === 'setup'); if (sec === 'setup') { loadSetup(); loadLook(); } box.classList.toggle('art', sec === 'artifacts'); if (sec === 'artifacts') { paintArts(); loadArts(); } sub.textContent = sec ? SEC[sec] : status; if (sec) sub.classList.remove('work');
     if (!sec && open) log.scrollTop = log.scrollHeight;
   }
   // ---------------------------------------------------------------- workers: the sub-agents and workflow agents they have running
@@ -523,17 +535,20 @@ body.embed #chat { display: none !important; }`;
     codex: '<svg class="hxm" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0b0b0f" stroke="#fff" stroke-opacity=".35"/><path d="m6.5 8.5 3.5 3.5-3.5 3.5M12 16h5.5" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     opencode: '<svg class="hxm" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#211e1e"/><rect x="7" y="6" width="10" height="12" fill="none" stroke="#f1ecec" stroke-width="2"/><rect x="9" y="10" width="6" height="6" fill="#6e6a6a"/></svg>',
     pi: '<svg class="hxm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="12" fill="#7c5cff"/><path d="M6.5 8.5h11M9.5 8.5v9M14.5 8.5v7.2c0 1 .6 1.6 1.7 1.3" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round"/></svg>',
+    agy: '<svg class="hxm" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#fff"/><path d="M5.5 18.5 12 5l6.5 13.5" stroke="#3b82f6" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.6 13.5h6.8" stroke="#ea4335" stroke-width="2.2" stroke-linecap="round"/></svg>',
     hermes: '<svg class="hxm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="12" fill="#c9a227"/><path d="M12 5v14M8 9c2-2.5 6-2.5 8 0M7.5 6.5 4.5 5M16.5 6.5l3-1.5" stroke="#1b1606" stroke-width="2" fill="none" stroke-linecap="round"/></svg>',
   };
-  const CLI_NAME = { claude: 'Claude Code', codex: 'Codex', opencode: 'opencode', pi: 'pi', hermes: 'Hermes' };
+  const CLI_NAME = { claude: 'Claude Code', codex: 'Codex', opencode: 'opencode', pi: 'pi', hermes: 'Hermes', agy: 'Antigravity' };
   const markOf = (cli) => MARKS[cli] || `<svg class="hxm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="12" fill="#3b4256"/><text x="12" y="16.5" text-anchor="middle" font-size="13" font-weight="700" fill="#fff" font-family="system-ui">${esc(String(cli || '?').slice(0, 1).toUpperCase())}</text></svg>`;
   const modelName = (m) => { // claude-opus-5-5 -> Opus 5.5, gpt-6.2-sol -> GPT-6.2-Sol, anthropic/x -> x
     m = String(m || '').split('/').pop().replace(/\[[^\]]*\]$/, '');
     const c = /^claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-\d{8})?$/.exec(m); if (c) return `${c[1][0].toUpperCase()}${c[1].slice(1)} ${c[2]}${c[3] ? `.${c[3]}` : ''}`;
     if (/^(opus|sonnet|haiku|fable)$/.test(m)) return m[0].toUpperCase() + m.slice(1);
-    return m.split('-').map((x) => (/^gpt$/i.test(x) ? 'GPT' : /^[a-z]/.test(x) && x.length > 2 ? x[0].toUpperCase() + x.slice(1) : x)).join('-');
+    return m.split('-').map((x) => (/^gpt$/i.test(x) ? 'GPT' : /^deepseek$/i.test(x) ? 'DeepSeek' : /^[a-z]/.test(x) && x.length > 2 ? x[0].toUpperCase() + x.slice(1) : x)).join('-');
   };
   const hxBtn = $('.hx', box), setupEl = $('.setup', box);
+  setupEl.innerHTML = '<div class="hxs"></div><div class="lks"></div>'; const hxEl = setupEl.firstChild, lkEl = setupEl.lastChild; // the harness, then the name and look
+  let lkInfo = null, lkPick = null, lkName = '', lkBase = '', lkMsg = '', lkBad = false, lkBusy = false;
   let harness = null, setupInfo = null, setupPick = null, setupBase = '', setupState = '', setupMsg = '', setupBad = false;
   function paintHarness(h) {
     if (wk) return; // a helper's log: the chip stays the person's
@@ -564,20 +579,20 @@ body.embed #chat { display: none !important; }`;
     if (sec !== 'setup') return;
     const i = setupInfo, nm2 = nm.textContent || target;
     const cur = harness ? `<div class="cur">${markOf(harness.cli)}<span><b>${esc(CLI_NAME[harness.cli] || harness.cli)}${harness.model ? ` · ${esc(modelName(harness.model))}` : ''}</b><small>${harness.model ? esc(harness.model) : 'model not known yet'}${harness.effort ? ` · reasoning ${esc(harness.effort)}` : ''} · what the session is using now</small></span></div>` : '';
-    if (!i) { setupEl.innerHTML = `${cur}<div class="msg${setupBad ? ' bad' : ''}">${esc(setupMsg || 'Loading…')}</div>`; return; }
+    if (!i) { hxEl.innerHTML = `${cur}<div class="msg${setupBad ? ' bad' : ''}">${esc(setupMsg || 'Loading…')}</div>`; return; }
     const p = setupPick || pickOf(i, i.runtime), rt = i.runtimes.find((x) => x.key === p.key) || i.runtimes[0];
-    const efforts = (rt.effortsBy && p.model && rt.effortsBy[p.model] && rt.effortsBy[p.model].length) ? rt.effortsBy[p.model] : rt.efforts;
+    const efforts = (rt.effortsBy && p.model && rt.effortsBy[p.model]) ? rt.effortsBy[p.model] : rt.efforts; // a known model's own levels, even none
     const same = JSON.stringify(p) === setupBase;
     const rts = i.runtimes.map((x) => `<button type="button" data-rt="${esc(x.key)}" class="${x.key === p.key ? 'on' : ''}" title="${esc(x.notes || '')}">${markOf(x.cli)}<span>${esc(x.key)}<small>${esc(CLI_NAME[x.cli] || x.cli)}${x.key === i.runtime ? ' · now' : ''}</small></span></button>`).join('');
     const model = rt.takesModel ? `<label>Model<input data-model list="hx-models" value="${esc(p.model)}" placeholder="${esc(rt.cli === 'opencode' ? 'provider/model (empty: its default)' : 'empty: the CLI’s default')}" autocomplete="off" spellcheck="false"><datalist id="hx-models">${(rt.models || []).map((m) => `<option value="${esc(m)}">${esc(modelName(m))}</option>`).join('')}</datalist></label>` : '<div class="note">This runtime takes no model on its command line.</div>';
-    const level = rt.takesEffort ? `<label>Reasoning level<div class="lv"><button type="button" data-ef="" class="${p.effort ? '' : 'on'}">Default</button>${efforts.map((e) => `<button type="button" data-ef="${esc(e)}" class="${p.effort === e ? 'on' : ''}">${esc(e)}</button>`).join('')}</div></label>`
+    const level = rt.takesEffort && !efforts.length ? `<div class="note">${esc(modelName(p.model))} takes no reasoning level.</div>` : rt.takesEffort ? `<label>Reasoning level<div class="lv"><button type="button" data-ef="" class="${p.effort ? '' : 'on'}">Default</button>${efforts.map((e) => `<button type="button" data-ef="${esc(e)}" class="${p.effort === e ? 'on' : ''}">${esc(e)}</button>`).join('')}</div></label>`
       : `<div class="note">${esc(CLI_NAME[rt.cli] || rt.cli)} sets its reasoning level in its own settings${rt.cli === 'hermes' ? ' (hermes config set agent.reasoning_effort …)' : ''}, not per person.</div>`;
     const running = i.running;
     const acts = setupState === 'ask'
       ? `<div class="ask">This ends ${esc(nm2)}’s session and starts a new one on <b>${esc(p.key)}</b>${p.model ? ` with ${esc(modelName(p.model))}` : ''}${p.effort ? ` (${esc(p.effort)})` : ''}. Their background jobs, helpers and monitors stop with it${rt.cli === 'claude' ? '; Claude picks up their last conversation' : '; it is a new conversation with their instructions'}. Ask them for a handover first if they are mid-task.</div><button type="button" class="yes" data-go>Restart ${esc(nm2)}</button><button type="button" data-cancel>Cancel</button>`
       : setupState === 'busy' ? `<button type="button" class="pri" disabled>Working…</button>`
       : `<button type="button" class="pri" data-apply ${same && running ? 'disabled' : ''}>${running ? 'Save and restart' : 'Save and start'}</button><button type="button" data-save ${same ? 'disabled' : ''}>Save for next start</button>`;
-    setupEl.innerHTML = `${cur}<h4>Harness</h4><div class="rts">${rts}</div>${model}${level}<div class="acts">${acts}</div>${setupMsg ? `<div class="msg${setupBad ? ' bad' : ''}">${esc(setupMsg)}</div>` : ''}`;
+    hxEl.innerHTML = `${cur}<h4>Harness</h4><div class="rts">${rts}</div>${model}${level}<div class="acts">${acts}</div>${setupMsg ? `<div class="msg${setupBad ? ' bad' : ''}">${esc(setupMsg)}</div>` : ''}`;
   }
   async function applySetup(restart) {
     const p = setupPick, name = target; if (!p || !name) return;
@@ -609,6 +624,81 @@ body.embed #chat { display: none !important; }`;
     paintSetup();
   });
   setupEl.addEventListener('input', (e) => { if (e.target.matches('[data-model]') && setupPick) { setupPick.model = e.target.value.trim(); const b = $('[data-save]', setupEl); if (b) b.disabled = false; const a = $('[data-apply]', setupEl); if (a) a.disabled = false; } });
+
+  // ---------------------------------------------------------------- name and look (Setup, under the harness)
+  // Their entry in the floor's team.json: `name` (the room and this chat), `color` (shirt, chair and desk) and `look`
+  // (skin, hair, hair style, glasses; without one the room picks a look from their name). /api/chat/look reads and saves it.
+  const LK = {
+    color: ['#e11d48', '#f97316', '#f59e0b', '#eab308', '#84cc16', '#16a34a', '#14b8a6', '#06b6d4', '#2563eb', '#6366f1', '#8b5cf6', '#ec4899'],
+    skin: ['#f5d6bc', '#f0c7a4', '#e8b894', '#d9a47c', '#c68a5e', '#a86b45', '#8d5a3b', '#6b4229'],
+    hair: ['#0e0e10', '#2a1c14', '#3b2416', '#5a3320', '#a3482a', '#c9a15a', '#e6d5b0', '#9aa0a8', '#eeeeee'],
+    style: [['short', 'Short'], ['long', 'Long'], ['bun', 'Bun'], ['fringe', 'Fringe']],
+  };
+  const lkSig = (p) => JSON.stringify([p.color, p.skin, p.hair, p.style, p.glasses]);
+  const lkRoom = (name) => { // the look the room built for them, leaving out a saved one
+    const a = (office().agents ? office().agents() : []).find((x) => x.herdrName === name), w = office().world;
+    return (a && w && w.lookOf && w.lookOf(a.slug, true)) || { skin: '#e8b894', hair: '#2a1c14', style: 'short', glasses: false };
+  };
+  const lkFrom = (r) => { const l = r.look || lkRoom(target); return { color: String(r.color || '#888888').toLowerCase(), skin: String(l.skin).toLowerCase(), hair: String(l.hair).toLowerCase(), style: l.style, glasses: !!l.glasses }; };
+  async function loadLook() {
+    const name = target; if (!name || lkBusy) return;
+    let r; try { r = await api(`/api/chat/look?name=${encodeURIComponent(name)}`); } catch (e) { r = { error: e.message }; }
+    if (name !== target) return;
+    if (r && typeof r.name === 'string') { lkInfo = r; lkPick = lkFrom(r); lkBase = lkSig(lkPick); lkName = r.name; }
+    else { lkInfo = null; lkMsg = (r && r.error) || 'Could not read their name and look'; lkBad = true; }
+    paintLook();
+  }
+  const lkSvg = (p) => { // a small drawing of them, as the room would (colours, hair style, glasses)
+    const hr = `fill="${p.hair}"`, back = p.style === 'long' ? `<path d="M16 30C16 13 48 13 48 30L49 51C43 53 21 53 15 51Z" ${hr}/>` : '';
+    const top = { bun: `<circle cx="32" cy="10.5" r="6" ${hr}/>`, fringe: '' }[p.style] || '';
+    const front = p.style === 'fringe' ? `<path d="M18 25C24 17 40 16 47 25L45 28C38 22 27 22 19 28Z" ${hr}/>` : '';
+    const specs = p.glasses ? '<g fill="none" stroke="#1a1c26" stroke-width="1.6"><circle cx="26.5" cy="30" r="4"/><circle cx="37.5" cy="30" r="4"/><path d="M30.5 30h3"/></g>' : '';
+    return `<svg class="lkp" viewBox="0 0 64 64" aria-hidden="true"><path d="M11 64C11 51 19 45 32 45C45 45 53 51 53 64Z" fill="${p.color}"/>${back}${top}<circle cx="32" cy="29" r="15" fill="${p.skin}"/><path d="M16.8 28C16 11 48 11 47.2 28C42 19.5 22 19.5 16.8 28Z" ${hr}/>${front}<circle cx="26.5" cy="30.5" r="1.5" fill="#1a1c26"/><circle cx="37.5" cy="30.5" r="1.5" fill="#1a1c26"/>${specs}</svg>`;
+  };
+  function paintLook() {
+    if (sec !== 'setup') return;
+    if (!lkInfo) { lkEl.innerHTML = lkMsg ? `<div class="msg${lkBad ? ' bad' : ''}">${esc(lkMsg)}</div>` : ''; return; }
+    const p = lkPick;
+    const sw = (k) => [...new Set([...LK[k], p[k]])].map((c) => `<button type="button" class="${c === p[k] ? 'on' : ''}" data-lk="${k}" data-v="${esc(c)}" style="background:${esc(c)}" title="${esc(c)}" aria-label="${k} ${esc(c)}"></button>`).join('');
+    const chips = (k, list) => list.map(([v, l]) => `<button type="button" class="${String(p[k]) === v ? 'on' : ''}" data-lk="${k}" data-v="${v}">${l}</button>`).join('');
+    const same = lkSig(p) === lkBase, sameName = lkName.trim() === lkInfo.name;
+    lkEl.innerHTML = `<h4>Name and look</h4>
+      <div class="lkn"><label>Name<input data-lk-name value="${esc(lkName)}" maxlength="60" autocomplete="off" spellcheck="false"></label><div class="acts"><button type="button" data-lk-savename ${sameName || lkBusy ? 'disabled' : ''}>Save</button></div></div>
+      <div class="lkb">${lkSvg(p)}<div class="lkc">
+        <div class="lkr"><span>Colour</span><div class="sws">${sw('color')}</div></div>
+        <div class="lkr"><span>Skin</span><div class="sws">${sw('skin')}</div></div>
+        <div class="lkr"><span>Hair</span><div class="sws">${sw('hair')}</div></div>
+        <div class="lkr"><span>Style</span><div class="lv">${chips('style', LK.style)}</div></div>
+        <div class="lkr"><span>Glasses</span><div class="lv">${chips('glasses', [['false', 'No'], ['true', 'Yes']])}</div></div>
+        <div class="acts"><button type="button" class="pri" data-lk-save ${same || lkBusy ? 'disabled' : ''}>${lkBusy ? 'Saving…' : 'Save look'}</button>${lkInfo.look && !lkBusy ? '<button type="button" data-lk-reset>Default look</button>' : ''}</div>
+      </div></div>
+      ${lkMsg ? `<div class="msg${lkBad ? ' bad' : ''}">${esc(lkMsg)}</div>` : ''}`;
+  }
+  async function saveLook(set, said) {
+    const name = target; if (!name || lkBusy) return;
+    lkBusy = true; lkMsg = ''; lkBad = false; paintLook();
+    let r; try { r = await api('/api/chat/look', { name, set }); } catch (e) { r = { error: e.message }; }
+    lkBusy = false;
+    if (name !== target) return;
+    if (r && r.ok) {
+      const was = lkPick, keep = lkName; lkInfo = { ...lkInfo, ...r.person }; lkPick = lkFrom(lkInfo); lkBase = lkSig(lkPick);
+      if (!('look' in set) && !('color' in set) && was) lkPick = was; // a name saved: picks not saved yet stay picked
+      lkName = 'name' in set ? lkInfo.name : keep;
+      if (set.name) { nm.textContent = lkInfo.name.split(' ')[0]; av.textContent = lkInfo.name.slice(0, 1); }
+      if (set.color) av.style.background = lkInfo.color;
+      lkMsg = said; lkBad = false;
+    } else { lkMsg = (r && r.error) || 'It did not save'; lkBad = true; }
+    paintLook();
+  }
+  lkEl.addEventListener('click', (e) => {
+    const t = e.target.closest('button'); if (!t || !lkPick || lkBusy) return;
+    if (t.dataset.lk) { const k = t.dataset.lk; lkPick = { ...lkPick, [k]: k === 'glasses' ? t.dataset.v === 'true' : t.dataset.v }; lkMsg = ''; paintLook(); }
+    else if (t.hasAttribute('data-lk-savename')) saveLook({ name: lkName.trim() }, 'Saved. Their instructions still call them by the old name: People edits those.');
+    else if (t.hasAttribute('data-lk-save')) { const p = lkPick, set = { look: { skin: p.skin, hair: p.hair, style: p.style, glasses: p.glasses } }; if (p.color !== String(lkInfo.color || '').toLowerCase()) set.color = p.color; saveLook(set, 'Saved. The colours change in the room now; a new hair style or glasses show the next time the office loads.'); }
+    else if (t.hasAttribute('data-lk-reset')) saveLook({ look: null }, 'Back to the look the room picks for them (it shows the next time the office loads).');
+  });
+  lkEl.addEventListener('input', (e) => { if (!e.target.matches('[data-lk-name]') || !lkInfo) return; lkName = e.target.value; const b = $('[data-lk-savename]', lkEl); if (b) b.disabled = lkBusy || !lkName.trim() || lkName.trim() === lkInfo.name; });
+  lkEl.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('[data-lk-name]')) { e.preventDefault(); const b = $('[data-lk-savename]', lkEl); if (b && !b.disabled) b.click(); } });
 
   function paintArts() {
     const name = target || who, list = name ? mineOf(name) : [];

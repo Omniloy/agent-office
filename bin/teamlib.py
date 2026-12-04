@@ -118,7 +118,7 @@ def session_file(cmd, cwd, sid):
 
 # ---------------------------------------------------------------- processes (team-activity, team-queue)
 # Infrastructure every session runs beside its work: never counted as "running something".
-INFRA = re.compile(r"(^|/)(caffeinate|chrome-native-host|claude|codex|opencode|pi|hermes)( |$)|mcp|modelcontextprotocol|npm exec|npx |uv tool|uvx |playwright-mcp|statusline|"
+INFRA = re.compile(r"(^|/)(caffeinate|chrome-native-host|claude|codex|opencode|pi|hermes|agy)( |$)|mcp|modelcontextprotocol|npm exec|npx |uv tool|uvx |playwright-mcp|statusline|"
                    r"shell-snapshots/snapshot|/bin/(ba|z)?sh -c source|codex app-server|app-server-daemon|opencode-ai/bin/|hermes-agent/bin/python")
 def processes():
     """{pid: (ppid, seconds running, %cpu, command)} for every process, from one `ps`."""

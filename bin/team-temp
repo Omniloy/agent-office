@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """team-temp: short-term copies of a teammate, hired by the team's Product lead for ONE task.
 
-  team-temp hire <who> --as <lead> --ticket KEY [--model M] "what to do"   start a temp copy of <who> (e.g. daniel) for that card
+  team-temp hire <who> --as <lead> --ticket KEY [--runtime R] [--model M] [--effort E] "what to do"
+                                                               start a temp copy of <who> (e.g. daniel) for that card
   team-temp ls [--all]                                         temps on every team (--all: also the ones let go)
   team-temp done <temp> "one-line result"                      the temp says it finished; tells the lead
   team-temp release <temp> --as <lead>                         let the temp go: ends its session, it leaves the office
@@ -12,14 +13,23 @@ everything it created such as users or test data and where the credentials are k
 and the person the temp copied is told to read it.
 
 <who> and <lead> are Herdr names. A temp gets its own name (daniel2, daniel3...), runs the same persona,
-model and tools as <who> (--model fable|opus|sonnet|haiku, or a full model id, runs it on another Claude model;
-Claude runtimes only, not Codex; use it when __OWNER__ asks for a model), appears in the team's Herdr space and 3D office, and is gone after release.
+model and tools as <who>, appears in the team's Herdr space and 3D office, and is gone after release.
+Use these when __OWNER__ asks for a harness or model (`team-start <who> --info` lists what each runtime offers):
+  --runtime R   any runtime the floor's team.json lists (claude, codex, opencode, pi, hermes...), instead of <who>'s
+  --model M     on Claude: fable|opus|sonnet|haiku or a full claude-... id; on another CLI its own id
+                (pi: openrouter/moonshotai/kimi-k3.1-pro, codex: gpt-...)
+  --effort E    the reasoning level, where the CLI takes one on its command line (claude, codex, pi)
 Only the team's lead can hire or release. At most `maxTemps` (team.json, default 2) at once per team."""
-import json, os, sys, subprocess, datetime, time, fcntl
+import json, os, re, sys, subprocess, datetime, time, fcntl
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import teamlib as L
 HOME = L.HOME; HC = L.HC
 def sh(*a): return subprocess.run(a, capture_output=True, text=True)
+def start_tool():
+    """team-start, next to this tool, as a module: its runtimes, models, levels and launch plan are the one source."""
+    import importlib.machinery, importlib.util
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "team-start")
+    l = importlib.machinery.SourceFileLoader("team_start", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
 def now(): return datetime.datetime.now().isoformat(timespec="seconds")
 def teams(): return [(d, t) for d, t, _ in L.teams()]   # the floors' teams
 def temps(d):
@@ -112,11 +122,10 @@ if cmd == "ls":
     if not any_: print("No temps right now.")
 
 elif cmd == "hire":
-    if len(pos) < 2 or not o.get("as") or not o.get("ticket"): sys.exit('usage: team-temp hire <who> --as <lead> --ticket KEY [--model fable|opus|sonnet|haiku] "what to do"')
-    model = o.get("model")
-    if model is not None:
-        if not isinstance(model, str) or not (model.lower() in MODELS or model.startswith("claude-")): sys.exit(f"--model must be one of {', '.join(MODELS)} or a full claude-... model id")
-        model = MODELS.get(model.lower(), model)
+    if len(pos) < 2 or not o.get("as") or not o.get("ticket"): sys.exit('usage: team-temp hire <who> --as <lead> --ticket KEY [--runtime R] [--model M] [--effort E] "what to do"')
+    model, effort, rtk = o.get("model"), o.get("effort"), o.get("runtime")
+    for k, v in (("model", model), ("effort", effort), ("runtime", rtk)):
+        if v is not None and (not isinstance(v, str) or not re.fullmatch(r"[A-Za-z0-9._:/@+-]{1,100}", v)): sys.exit(f"--{k} takes a value of letters, digits and . _ : / @ + - only")
     who, task = pos[0], " ".join(pos[1:])
     hit = [(d, t) for d, t in teams() if any(p["herdrName"] == who for p in t["personas"])]
     if not hit: sys.exit(f"{who} is not on any team")
@@ -124,6 +133,20 @@ elif cmd == "hire":
     if o["as"] != lead: sys.exit(f"only the team lead ({lead}) hires temps on {t.get('name')}")
     if who == lead: sys.exit("the lead is not cloned; hire a copy of the person who would do the task")
     base = next(p for p in t["personas"] if p["herdrName"] == who)
+    rtk = rtk or base["runtime"]
+    if rtk not in t.get("runtimes", {}): sys.exit(f"{t.get('name')} has no runtime {rtk!r}; its runtimes are: {', '.join(t.get('runtimes', {}))}")
+    TS = start_tool(); c = TS.caps(t["runtimes"][rtk])
+    if model is not None:
+        if c["cli"] == "claude":
+            if not (model.lower() in MODELS or model.startswith("claude-")): sys.exit(f"--model on {rtk} must be one of {', '.join(MODELS)} or a full claude-... model id")
+            model = MODELS.get(model.lower(), model)
+        elif not c.get("modelArgs"): sys.exit(f"{rtk} takes no model on its command line")
+    if effort is not None:
+        if not c.get("effortArgs"): sys.exit(f"{c['cli']} sets its reasoning level in its own settings, not on its command line")
+        by = c.get("effortsBy") or {}
+        lv = by[model] if model in by else c.get("efforts") or []   # a known model's own list, even an empty one
+        if model in by and not lv: sys.exit(f"{model} takes no reasoning level")
+        if lv and effort not in lv: sys.exit(f"{model or c['cli']} levels: {', '.join(lv)}")
     lock = locked(d)
     now_p = next((q for q in (L.read_quiet(f"{d}/team.json", {}) or {}).get("personas", []) if q.get("herdrName") == who), None)
     if not now_p or now_p.get("leaving"):   # read again under the temps lock (team-person remove checks copies under it)
@@ -138,10 +161,11 @@ elif cmd == "hire":
     while f"{who}{n}" in taken: n += 1
     name = f"{who}{n}"; first = base["name"].split(" ")[0]; lead_p = next(p for p in t["personas"] if p["herdrName"] == lead)
     x = {"slug": f'{base["slug"]}-temp{n}', "agentSlug": base["slug"], "herdrName": name, "name": f"{first} {n} (temp)", "role": f'{base["role"]} · temp',
-         "label": None, "color": base["color"], "runtime": base["runtime"], "temp": True, "of": who, "ticket": o["ticket"], "task": task,
+         "label": None, "color": base["color"], "runtime": rtk, "temp": True, "of": who, "ticket": o["ticket"], "task": task,
          "hiredBy": lead, "hiredAt": now(), "state": "working"}
-    mname = next((k.capitalize() for k, v in MODELS.items() if v == model), model) if model else ""
-    if model: x["model"] = model; x["role"] += f" · {mname}"
+    mname = next((k.capitalize() for k, v in MODELS.items() if v == model), model.split("/")[-1]) if model else ""
+    if model or effort: x["harness"] = {rtk: {k: v for k, v in (("model", model), ("effort", effort)) if v}}
+    if model: x["role"] += f" · {mname}"
     os.makedirs(f"{d}/handovers", exist_ok=True)
     if not os.path.exists(hpath(d, x)): open(hpath(d, x), "w").write(TEMPLATE.format(ticket=o["ticket"], name=name, of=who))
     td = short(d)
@@ -154,31 +178,34 @@ elif cmd == "hire":
         f"4. Same flow and guardrails as {first}: validate first, plan, wait for APPROVED from {lead_p['name'].split(' ')[0]}, PR only, no merge/deploy/production.\n"
         f"5. HANDOVER, mandatory: when you leave, everything you know leaves with you unless it is written down. Keep {td}/handovers/{o['ticket']}-{name}.md up to date AS YOU WORK, not at the end: every time you create or change something outside the PR (an admin user, test data, a keychain entry, an env file, a service left running), add it there at once with where it is and where its credentials are kept (the location, e.g. the Keychain service name, never the secret). \n"
         f"6. When the task is finished (or you are blocked for good), complete every section of that file, remove your worktrees, then run: team-temp done {name} \"one-line result\". It refuses if the handover is incomplete, and it posts the handover on {o['ticket']} for you. {lead_p['name'].split(' ')[0]} reads it and lets you go; stay available for questions until then. Start now by reading {o['ticket']}.")
-    rt = t["runtimes"][base["runtime"]]
-    argv = [s.replace("{slug}", base["slug"]).replace("{teamDir}", d) for s in rt["argv"]]
-    if model:  # Claude Code takes --model anywhere: replace the runtime's own, or add one after the command
-        if rt.get("promptFromFile") or not os.path.basename(argv[0]).startswith("claude"): sys.exit(f"{who} runs on {base['runtime']}, which has no model choice: --model works on the Claude runtimes only")
-        if "--model" in argv: argv[argv.index("--model") + 1] = model
-        else: argv[1:1] = ["--model", model]
-    if rt.get("promptFromFile"):
-        body = open(f'{HOME}/.claude/agents/{base["slug"]}.md').read().split("---", 2)[2]
-        argv.append(body.strip() + "\n\n" + kickoff)
-    else: argv.append(kickoff)
+    # the launch is team-start's: each CLI gets its model, level, instructions and first message its own way
+    argv, _how, sid, typein = TS.plan(d, t, {**x, "kickoff": kickoff}, True, rtk, True, None)
+    exe = TS.program(argv[0])
+    if not exe: sys.exit(f"{argv[0]} is not installed: install it, or put its full path in the runtime's argv")
+    argv = [exe, *argv[1:]]
     prefix = t.get("tabPrefix", "team-")
     ls = json.loads(sh("herdr-app", "ls").stdout or "{}")
     sp = [s for s in ls.get("spaces", []) if any(tb["id"].startswith(prefix) for tb in s.get("tabs", []))] or [s for s in ls.get("spaces", []) if s.get("name") == t.get("space")]
-    labels = ["--label", f"herdr.tab={prefix}{name}", "--label", f'team.persona={base["slug"]}', "--label", "team.temp=1"]
+    labels = ["--label", f"herdr.tab={prefix}{name}", "--label", f'team.persona={base["slug"]}', "--label", "team.temp=1", "--label", f"team.runtime={rtk}"]
     if sp: labels = ["--label", f'herdr.space={sp[0]["id"]}'] + labels
     os.makedirs(f"{d}/work/temps", exist_ok=True)
     x["state"] = "starting"; cur.append(x); save(d, cur)   # recorded BEFORE a paid session starts: never one nobody tracks
-    res = sh(HC, "run", "--bg", "--keep", "--no-parent", "--name", name, "--cwd", d, *labels, "--", "env", f"TEAM_DIR={d}", *argv)
+    res = sh(HC, "run", "--bg", "--keep", "--no-parent", "--name", name, "--cwd", d, *labels, "--", "env", f"TEAM_DIR={d}", *TS.env_of(t["runtimes"][rtk]), *argv)
     if res.returncode != 0:
         if still_live(name): sys.exit(f"{name} may have started but did not say so ({res.stderr.strip()[:200]}); it stays listed: check it, then team-temp release {name} --as {lead} --no-handover \"failed start\"")
         save(d, [y for y in temps(d) if y["herdrName"] != name]); sys.exit("could not start the temp: " + res.stderr.strip()[:300])
+    if typein:   # a CLI that takes no first message on its command line (Hermes): type it in once it is up
+        for _ in range(40):
+            time.sleep(1.5)
+            tx = TS.terms().get(name)
+            if TS.live(tx) and (tx.get("status") or {}).get("state") in ("idle", "done", None) and time.time() * 1000 - (tx.get("created_ms") or 0) > 6000:
+                sh(HC, "send", name, typein); break
+    if sid:
+        s_ = L.read_quiet(f"{d}/sessions.json", {}) or {}; s_[name] = {"id": sid, "runtime": rtk, "at": now()}; L.save(f"{d}/sessions.json", s_)
     for y in cur:
         if y["herdrName"] == name: y["state"] = "working"
     save(d, cur)
-    time.sleep(2); sh("herdr-app", "do", "tab.rename", json.dumps({"id": f"{prefix}{name}", "name": f"{first} {n} · temp" + (f" · {mname}" if model else "")}))
+    time.sleep(2); sh("herdr-app", "do", "tab.rename", json.dumps({"id": f"{prefix}{name}", "name": f"{first} {n} · temp" + (f" · {mname}" if model else f" · {rtk}" if rtk != base["runtime"] else "")}))
     tc = sh(f"{HOME}/.local/bin/team-card", "take", o["ticket"], "--as", name, "--by", lead)   # the card is the temp's to move, given by the lead
     if tc.returncode:   # the temp cannot work a card it does not hold: undo the hire instead of leaving it half done
         why = (tc.stderr or tc.stdout).strip()[:200]
@@ -189,7 +216,7 @@ elif cmd == "hire":
         save(d, [y for y in temps(d) if y["herdrName"] != name])   # still under the hire's lock
         sys.exit(f"not hired: {o['ticket']} could not be given to {name} ({why})")
     tell(who, f"FYI from {lead}: {o['ticket']} is being done by a temp copy of you, `{name}`. Leave that card alone unless {lead} says otherwise; if `{name}` asks you something, answer briefly.")
-    print(f"hired {name} (copy of {who}{', on ' + model if model else ''}) for {o['ticket']}. Talk to it with: hc send {name} -- \"...\". Let it go with: team-temp release {name} --as {lead}")
+    print(f"hired {name} (copy of {who}, on {rtk}{' · ' + model if model else ''}{' · ' + effort if effort else ''}) for {o['ticket']}. Talk to it with: hc send {name} -- \"...\". Let it go with: team-temp release {name} --as {lead}")
 
 elif cmd == "done":
     if not pos: sys.exit('usage: team-temp done <temp> "one-line result"')

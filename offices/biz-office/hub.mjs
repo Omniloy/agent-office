@@ -306,6 +306,30 @@ async function chatLog(name, pos, known, worker) {
 }
 const clipLong = (s) => (s.length > 12000 ? `${s.slice(0, 12000)}\n…` : s);
 
+// Their name, colour and look in their team.json, changed under the same lock team-person and team-start take
+// (<team>/.team.lock), the old file kept in <team>/history/ and the change noted in <team>/people-log.jsonl.
+const PERSONA_SET = [
+  'import fcntl, json, os, sys, datetime',
+  'b = json.load(sys.stdin); d = b["dir"]; f = os.path.join(d, "team.json"); s = b["set"]',
+  'with open(os.path.join(d, ".team.lock"), "w") as lk:',
+  '    fcntl.flock(lk, fcntl.LOCK_EX)',
+  '    raw = open(f).read(); t = json.loads(raw)',
+  '    p = next((x for x in t.get("personas", []) if x.get("herdrName") == b["who"]), None)',
+  '    if p is None: print(json.dumps({"error": "they are not on this team"})); sys.exit(0)',
+  '    if "name" in s:',
+  '        p["name"] = s["name"]',
+  '        if p.get("tabName"): p["tabName"] = p["name"].split(" ")[0] + " · " + p.get("role", "")',
+  '    if "color" in s: p["color"] = s["color"]',
+  '    if "look" in s:',
+  '        if s["look"]: p["look"] = s["look"]',
+  '        else: p.pop("look", None)',
+  '    now = datetime.datetime.now(); os.makedirs(os.path.join(d, "history"), exist_ok=True)',
+  '    open(os.path.join(d, "history", now.strftime("%Y%m%d-%H%M%S") + "-team.json"), "w").write(raw)',
+  '    tmp = f + ".tmp" + str(os.getpid()); open(tmp, "w").write(json.dumps(t, indent=2, ensure_ascii=False) + "\\n"); os.replace(tmp, f)',
+  '    open(os.path.join(d, "people-log.jsonl"), "a").write(json.dumps({"at": now.isoformat(timespec="seconds"), "what": "look", "who": b["who"], "fields": sorted(s)}, ensure_ascii=False) + "\\n")',
+  '    print(json.dumps({"ok": True, "person": {"name": p.get("name", ""), "color": p.get("color", ""), "look": p.get("look")}}))',
+].join('\n');
+
 export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: () => the building's theme setting (team office)
   const officeOf = (p) => OFFICES.find((o) => o.port === p) || OFFICES[0];
 
@@ -688,6 +712,25 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
         if (body.restart === false) args.push('--save-only'); else if (t.state === 'live') args.push('--restart');
         const r = await ts(args, 180_000);
         json(res, r.ok ? 200 : 502, r.ok ? { ok: true, said: clip(r.out, 400) } : { error: clip(r.err || r.out, 400) || 'team-start failed' });
+      } else if (p === '/api/chat/look') { // their name and how they look in the room: `name`, `color` (shirt, chair, desk) and `look` (skin, hair, style, glasses) of their entry in team.json
+        const dir = admin ? path.join(HOME, '.omniloy-admin') : TEAM, tf = dir && path.join(dir, 'team.json');
+        const pr = tf && ((await readJson(tf, {})).personas || []).find((x) => x && x.herdrName === me.herdrName);
+        if (!pr) { json(res, 404, { error: `${person.name} has no entry of their own in this floor's team.json (a temp looks like the person it copies)` }); return true; }
+        if (req.method !== 'POST') { json(res, 200, { name: pr.name || '', color: pr.color || '', look: pr.look || null }); return true; }
+        const s = body.set && typeof body.set === 'object' && !Array.isArray(body.set) ? body.set : {}, set = {}, HEXC = /^#[0-9a-f]{6}$/i;
+        let bad = !Object.keys(s).length || Object.keys(s).some((k) => !['name', 'color', 'look'].includes(k)) ? 'Send set with name, color or look, and nothing else.' : '';
+        if ('name' in s) { const n = typeof s.name === 'string' ? s.name.replace(/\s+/g, ' ').trim() : ''; if (!n || n.length > 60 || /[<>"`\\\u0000-\u001f\u007f]/.test(n)) bad = 'A name is 1 to 60 characters, without < > or quotes.'; else set.name = n; }
+        if ('color' in s) { if (typeof s.color === 'string' && HEXC.test(s.color)) set.color = s.color.toLowerCase(); else bad = 'A colour is #rrggbb.'; }
+        if ('look' in s) {
+          const l = s.look;
+          if (l === null) set.look = null;
+          else if (l && typeof l === 'object' && !Array.isArray(l) && Object.keys(l).every((k) => ['skin', 'hair', 'style', 'glasses'].includes(k)) && HEXC.test(l.skin || '') && HEXC.test(l.hair || '') && ['short', 'long', 'bun', 'fringe'].includes(l.style) && typeof l.glasses === 'boolean') set.look = { skin: l.skin.toLowerCase(), hair: l.hair.toLowerCase(), style: l.style, glasses: l.glasses };
+          else bad = 'A look is { skin, hair: #rrggbb, style: short, long, bun or fringe, glasses: true or false }.';
+        }
+        if (bad) { json(res, 400, { error: `Not saved. ${bad}` }); return true; }
+        const out = await new Promise((resolve) => { const c = execFile('python3', ['-c', PERSONA_SET], { timeout: 20_000 }, (err, o, e) => resolve(String(o || '').trim() || JSON.stringify({ error: clip(e || (err && err.message), 200) || 'no answer' }))); c.stdin.end(JSON.stringify({ dir, who: me.herdrName, set })); });
+        let d; try { d = JSON.parse(out); } catch { d = { error: 'could not save it' }; }
+        json(res, d.ok ? 200 : 502, d);
       } else if (p === '/api/chat/status') {
         const t = await termOf(me.herdrName);
         json(res, 200, { person, live: t.state === 'live', working: !!(t.status && t.status.state === 'working') });
