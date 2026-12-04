@@ -55,6 +55,14 @@ def _registry():
     import importlib.machinery, importlib.util
     f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "office-floors")
     l = importlib.machinery.SourceFileLoader("office_floors", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
+def with_choice(argv, p, rtk, rt, d=None):
+    """argv with the model and level saved for this person on runtime rtk (team-start's with_choice: harness[rtk], else a
+    temp's older "model" on Claude), replacing the runtime's own --model. A launcher that builds a command line itself
+    uses this, so nobody starts on the runtime's default when they chose another model."""
+    import importlib.machinery, importlib.util
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "team-start")
+    l = importlib.machinery.SourceFileLoader("team_start", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m)
+    return m.with_choice(argv, p, rtk, rt, d)
 def floors():
     """[{name, port, dir, path, ...}] of this building: the office-floors registry (~/.omniloy-team/floors.json, else
     its built-in floors). Falls back to DEFAULT_FLOORS only when office-floors itself is missing."""

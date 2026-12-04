@@ -3,7 +3,7 @@
 //   The superadmin (the figure in the clouds above the building): the same chat from every floor.
 //     Ways in: tap the figure in the building view, More > their name on a phone, their name in the top bar on a computer.
 //   Anyone on this floor, on a phone: tapping them opens this chat instead of their sheet. The sheet's sections
-//     (Overview, Activity, Live screen, Notes) are behind the "…" button, and "‹ Chat" in the sheet comes back.
+//     (Overview, Live screen, Notes, Setup, Skills) are behind the "…" button, and "‹ Chat" in the sheet comes back.
 // The same file runs in both office apps.
 if (!new URLSearchParams(location.search).has('embed')) start();
 
@@ -45,7 +45,7 @@ html:not(.phone) #chat.person .dots { display: none; }
 html:not(.phone) #chat.person .menu { position: static; display: flex; flex-direction: row; flex: none; gap: 2px; min-width: 0; padding: 0 10px; border: 0; border-bottom: 1px solid var(--line, rgba(255,255,255,.1)); border-radius: 0; background: transparent; box-shadow: none; overflow-x: auto; }
 html:not(.phone) #chat.person .menu button { display: block; flex: none; min-height: 38px; padding: 0 12px; border-radius: 0; border-bottom: 2px solid transparent; font-size: 13.5px; color: var(--muted, #9aa3b8); cursor: pointer; }
 html:not(.phone) #chat.person .menu button:hover { color: var(--text, #e8eaf2); }
-html:not(.phone) #chat.person:not([data-sec]) .menu .chat, html:not(.phone) #chat.person[data-sec=""] .menu .chat, html:not(.phone) #chat.person[data-sec="overview"] .menu [data-tab="overview"], html:not(.phone) #chat.person[data-sec="activity"] .menu [data-tab="activity"], html:not(.phone) #chat.person[data-sec="terminal"] .menu [data-tab="terminal"], html:not(.phone) #chat.person[data-sec="notes"] .menu [data-tab="notes"] { color: var(--text, #e8eaf2); border-bottom-color: var(--accent, #7c9cff); }
+html:not(.phone) #chat.person:not([data-sec]) .menu .chat, html:not(.phone) #chat.person[data-sec=""] .menu .chat, html:not(.phone) #chat.person[data-sec="overview"] .menu [data-tab="overview"], html:not(.phone) #chat.person[data-sec="terminal"] .menu [data-tab="terminal"], html:not(.phone) #chat.person[data-sec="notes"] .menu [data-tab="notes"] { color: var(--text, #e8eaf2); border-bottom-color: var(--accent, #7c9cff); }
 html:not(.phone) #chat.ro .menu { display: none; }
 #chat.ro form, #chat.ro .stop, #chat.ro .dots, #chat.ro .need { display: none !important; } /* a visitor from another building: read only */
 html.phone #chat.ro .log { padding-bottom: 230px; } /* the box for writing to the lead sits over the end of the chat */
@@ -267,16 +267,51 @@ html:not(.phone) #chat.person[data-sec="setup"] .menu [data-tab="setup"] { color
 #chat .setup .sws button { width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .2); cursor: pointer; }
 #chat .setup .sws button.on { outline: 2px solid var(--accent, #7c9cff); outline-offset: 2px; }
 html.phone #chat .setup .lkb { flex-direction: column; gap: 12px; } html.phone #chat .setup .sws { gap: 9px; } html.phone #chat .setup .sws button { width: 26px; height: 26px; }
+/* Skills: what their harness loads, each Active or Off, with its summary and its folder (quiet, like Setup) */
+#chat .skl { display: none; flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 14px 16px 18px; }
+#chat.skv .skl { display: block; } #chat.skv .log, #chat.skv .need, #chat.skv form, #chat.skv .detail, #chat.skv .artview, #chat.skv .setup, #chat.skv .now, #chat.skv .wkbar, #chat.skv .wkhead, #chat.skv .wklist { display: none !important; }
+#chat .skl h4 { display: flex; align-items: baseline; gap: 10px; margin: 0 0 10px; font: 600 12px var(--sans, system-ui, sans-serif); letter-spacing: .06em; text-transform: uppercase; color: var(--muted, #8d97b0); }
+#chat .skl h4 small { min-width: 0; font: 400 11px var(--sans, system-ui, sans-serif); letter-spacing: 0; text-transform: none; opacity: .75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#chat .skl .skq { display: block; width: 100%; box-sizing: border-box; min-height: 38px; padding: 0 11px; margin-bottom: 8px; border-radius: 10px; border: 1px solid var(--line, rgba(255,255,255,.16)); background: rgba(255, 255, 255, .05); color: var(--text, #e8eaf2); font: 14px var(--sans, system-ui, sans-serif); }
+#chat .skl .note { font-size: 12.5px; line-height: 1.45; color: var(--muted, #8d97b0); margin: 4px 0 10px; }
+#chat .skl .note button { padding: 0; border: 0; background: none; color: var(--accent, #7c9cff); font: inherit; cursor: pointer; }
+#chat .skl .sk { padding: 10px 0; border-bottom: 1px solid var(--line, rgba(255,255,255,.07)); }
+#chat .skl .skt { display: flex; align-items: flex-start; gap: 10px; }
+#chat .skl .skm { flex: 1; min-width: 0; }
+#chat .skl .skm b { font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+#chat .skl .src { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 99px; border: 1px solid var(--line, rgba(255,255,255,.14)); font-size: 10.5px; line-height: 16px; color: var(--muted, #8d97b0); vertical-align: 1px; white-space: nowrap; }
+#chat .skl .skm small { display: block; margin-top: 2px; font-size: 12px; line-height: 1.4; color: var(--muted, #8d97b0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#chat .skl .tg { flex: none; min-width: 56px; min-height: 28px; padding: 0 11px; border-radius: 99px; border: 1px solid var(--line, rgba(255,255,255,.16)); background: transparent; color: var(--muted, #8d97b0); font: 500 12px var(--sans, system-ui, sans-serif); cursor: pointer; }
+#chat .skl .tg.on { border-color: var(--accent, #7c9cff); background: rgba(124, 156, 255, .16); color: var(--text, #e8eaf2); }
+#chat .skl .tg:disabled { opacity: .45; cursor: default; } #chat .skl .tg.busy { opacity: .6; }
+#chat .skl .ska { display: flex; gap: 14px; margin-top: 4px; }
+#chat .skl .ska button { padding: 0; border: 0; background: none; color: var(--muted, #8d97b0); font: 12px var(--sans, system-ui, sans-serif); cursor: pointer; }
+#chat .skl .ska button:hover { color: var(--text, #e8eaf2); }
+#chat .skl pre { margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; background: rgba(0, 0, 0, .28); font: 12px/1.45 var(--mono, Menlo, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; color: #d1d5db; user-select: text; }
+#chat .skl .skp { display: flex; align-items: center; gap: 8px; margin-top: 8px; } #chat .skl .skp code { flex: 1; min-width: 0; padding: 6px 8px; border-radius: 7px; background: rgba(0, 0, 0, .28); font: 11.5px var(--mono, Menlo, ui-monospace, monospace); overflow-wrap: anywhere; user-select: text; }
+#chat .skl .skp button { flex: none; min-height: 30px; padding: 0 11px; border-radius: 9px; border: 1px solid var(--line, rgba(255,255,255,.16)); background: transparent; color: inherit; font: 500 12px var(--sans, system-ui, sans-serif); cursor: pointer; }
+#chat .skl .empty { padding: 26px 10px; text-align: center; font-size: 13px; color: var(--muted, #9aa4bd); }
+#chat .skl .msg { margin-top: 12px; font-size: 13px; line-height: 1.45; color: var(--muted, #aab3c9); white-space: pre-wrap; } #chat .skl .msg.bad { color: #fca5a5; }
+html:not(.phone) #chat.person[data-sec="skills"] .menu [data-tab="skills"] { color: var(--text, #e8eaf2); border-bottom-color: var(--accent, #7c9cff); }
+/* "/" at the start of a word in the box: their active skills, above the box */
+#chat form { position: relative; }
+#chat .slash { position: absolute; left: 10px; right: 10px; bottom: calc(100% + 4px); z-index: 4; max-height: min(260px, 40vh); overflow-y: auto; padding: 4px; border-radius: 12px; background: var(--panel, #171b28); border: 1px solid var(--line, rgba(255,255,255,.16)); box-shadow: 0 10px 30px rgba(0, 0, 0, .5); }
+#chat .slash[hidden] { display: none; }
+#chat .slash [role="option"] { padding: 7px 10px; border-radius: 8px; cursor: pointer; font: 13px var(--sans, system-ui, sans-serif); }
+#chat .slash [role="option"].on { background: rgba(124, 156, 255, .16); }
+#chat .slash b { font-weight: 600; } #chat .slash i { margin-left: 6px; font-style: normal; font-size: 11.5px; color: var(--muted, #8d97b0); }
+#chat .slash small { display: block; font-size: 11.5px; color: var(--muted, #8d97b0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html.phone #chat .slash [role="option"] { padding: 10px 12px; }
 body.embed #chat { display: none !important; }`;
   document.head.append(css);
 
   const box = document.createElement('div');
   box.id = 'chat'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-labelledby', 'chat-nm');
   box.innerHTML = `<header><button type="button" class="back" aria-label="Back">‹</button><div class="av"></div><div class="who"><div class="nmrow"><b class="nm" id="chat-nm"></b><button type="button" class="hx" title="What they run on: harness, model and reasoning level (tap to change)"></button></div><small></small></div><button type="button" class="stop" title="Stop what they are doing">Stop</button><button type="button" class="arts none" aria-label="Their artifacts" title="Pages they have published"><svg viewBox="0 0 24 24"><path d="M7 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-10A.5.5 0 0 1 7 20z"/><path d="M14 3.5V8h4M10 12.5h5M10 16h5"/></svg><i></i></button><button type="button" class="dots" aria-label="More about them">⋯</button><button type="button" class="x" aria-label="Close">✕</button></header>
-<div class="menu"><button type="button" class="chat" data-tab="">Chat</button><button type="button" data-tab="overview">Overview</button><button type="button" data-tab="activity">Activity</button><button type="button" data-tab="terminal">Live screen</button><button type="button" data-tab="notes">Notes</button><button type="button" data-tab="setup">Setup</button></div>
+<div class="menu"><button type="button" class="chat" data-tab="">Chat</button><button type="button" data-tab="overview">Overview</button><button type="button" data-tab="terminal">Live screen</button><button type="button" data-tab="notes">Notes</button><button type="button" data-tab="setup">Setup</button><button type="button" data-tab="skills">Skills</button></div>
 <button type="button" class="need">Needs your answer ›</button>
-<button type="button" class="wkhead"></button><div class="log"></div><div class="wklist"></div><div class="detail"></div><div class="artview"></div><div class="setup"></div><div class="now"></div><button type="button" class="wkbar"></button><div class="err" role="status" aria-live="polite"></div>
-<form><textarea rows="1" placeholder="Message" enterkeyhint="send"></textarea><button type="submit" class="go" title="Send"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form>`;
+<button type="button" class="wkhead"></button><div class="log"></div><div class="wklist"></div><div class="detail"></div><div class="artview"></div><div class="setup"></div><div class="skl"></div><div class="now"></div><button type="button" class="wkbar"></button><div class="err" role="status" aria-live="polite"></div>
+<form><div class="slash" role="listbox" aria-label="Skills" hidden></div><textarea rows="1" placeholder="Message" enterkeyhint="send"></textarea><button type="submit" class="go" title="Send"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form>`;
   document.body.append(box);
   const log = $('.log', box), nm = $('.nm', box), sub = $('.who small', box), av = $('.av', box), ta = $('textarea', box), err = $('.err', box);
 
@@ -339,7 +374,7 @@ body.embed #chat { display: none !important; }`;
   const shots = (h) => (window.compose ? window.compose.shots(h) : h); // attached pictures show as pictures
   let who = '', file = '', pos = 0, timer = 0, open = false, run = 0, pending = [], lastStep = null, target = '', sec = '', status = '', currentMenu = null;
   let wk = '', wkl = false, workers = [], doing = ''; // the helper whose log is showing ('' = the person), whether their list is up, and who they are
-  const SEC = { overview: 'Overview', activity: 'Activity', terminal: 'Live screen', notes: 'Notes', artifacts: 'Artifacts', setup: 'Setup' }, holder = $('.detail', box), artsB = $('.arts', box), artView = $('.artview', box);
+  const SEC = { overview: 'Overview', terminal: 'Live screen', notes: 'Notes', artifacts: 'Artifacts', setup: 'Setup', skills: 'Skills' }, holder = $('.detail', box), artsB = $('.arts', box), artView = $('.artview', box);
   let arts = [], asking = '';
   const menu = $('.menu', box), need = $('.need', box), panel = $('#panel'), root = document.documentElement;
   const qs = () => (target ? `&name=${encodeURIComponent(target)}` : '') + (wk ? `&worker=${encodeURIComponent(wk)}` : '');
@@ -434,10 +469,10 @@ body.embed #chat { display: none !important; }`;
   function section(tab) {
     menu.classList.remove('on');
     const asks = $('#asks'), body = $('#pbody'), comp = $('#composer');
-    if (tab === 'artifacts' || tab === 'setup') { if (asks && body && comp && body.parentNode === holder) { comp.before(asks); comp.before(body); } }
+    if (tab === 'artifacts' || tab === 'setup' || tab === 'skills') { if (asks && body && comp && body.parentNode === holder) { comp.before(asks); comp.before(body); } }
     else if (tab && asks && body) { holder.append(asks, body); const b = document.querySelector(`#tabs [data-tab="${tab}"]`); if (b) b.click(); }
     else { tab = ''; if (asks && body && comp && body.parentNode === holder) { comp.before(asks); comp.before(body); } }
-    sec = tab; box.dataset.sec = sec; asking = ''; box.classList.toggle('sec', !!sec && sec !== 'artifacts' && sec !== 'setup'); box.classList.toggle('stp', sec === 'setup'); if (sec === 'setup') { loadSetup(); loadLook(); } box.classList.toggle('art', sec === 'artifacts'); if (sec === 'artifacts') { paintArts(); loadArts(); } sub.textContent = sec ? SEC[sec] : status; if (sec) sub.classList.remove('work');
+    sec = tab; box.dataset.sec = sec; asking = ''; box.classList.toggle('sec', !!sec && sec !== 'artifacts' && sec !== 'setup' && sec !== 'skills'); box.classList.toggle('skv', sec === 'skills'); if (sec === 'skills') loadSkills(); else slashClose(); box.classList.toggle('stp', sec === 'setup'); if (sec === 'setup') { loadSetup(); loadLook(); } box.classList.toggle('art', sec === 'artifacts'); if (sec === 'artifacts') { paintArts(); loadArts(); } sub.textContent = sec ? SEC[sec] : status; if (sec) sub.classList.remove('work');
     if (!sec && open) log.scrollTop = log.scrollHeight;
   }
   // ---------------------------------------------------------------- workers: the sub-agents and workflow agents they have running
@@ -675,6 +710,18 @@ body.embed #chat { display: none !important; }`;
     const efforts = (rt.effortsBy && rt.effortsBy[rt.model || now.model]) || rt.efforts || [];
     return { key: rt.key, model: rt.model || (rt.takesModel && now.model) || '', effort: rt.effort || (rt.takesEffort && efforts.includes(now.effort) && now.effort) || '' };
   };
+  const sameModel = (a, b) => { // claude-opus-5-5 = opus, anthropic/x = x, a date or [1m] suffix ignored
+    const n = (m) => String(m || '').split('/').pop().replace(/\[[^\]]*\]$/, '').trim().toLowerCase().replace(/-\d{8}$/, '');
+    a = n(a); b = n(b); const al = (x, y) => /^(opus|sonnet|haiku|fable)$/.test(x) && y.startsWith(`claude-${x}-`);
+    return a === b || al(a, b) || al(b, a);
+  };
+  const offRunning = (i, p) => { // that choice is not what the session runs now (only what is known on both sides counts)
+    if (!i || !i.running || !harness || !p) return false; const rt = i.runtimes.find((x) => x.key === p.key); if (!rt) return false;
+    if (rt.cli !== harness.cli) return true;
+    if (p.model && harness.model && !sameModel(p.model, harness.model)) return true;
+    return !!(p.effort && harness.effort && p.effort !== harness.effort);
+  };
+  const hxLabel = (cli, model, effort) => `${model ? modelName(model) : CLI_NAME[cli] || cli}${effort ? ` (${effort})` : ''}`;
   function paintSetup() {
     if (sec !== 'setup') return;
     const i = setupInfo, nm2 = nm.textContent || target;
@@ -682,7 +729,9 @@ body.embed #chat { display: none !important; }`;
     if (!i) { hxEl.innerHTML = `${cur}<div class="msg${setupBad ? ' bad' : ''}">${esc(setupMsg || 'Loading…')}</div>`; return; }
     const p = setupPick || pickOf(i, i.runtime), rt = i.runtimes.find((x) => x.key === p.key) || i.runtimes[0];
     const efforts = (rt.effortsBy && p.model && rt.effortsBy[p.model]) ? rt.effortsBy[p.model] : rt.efforts; // a known model's own levels, even none
-    const same = JSON.stringify(p) === setupBase;
+    const same = JSON.stringify(p) === setupBase, saved = setupBase ? JSON.parse(setupBase) : null, drift = offRunning(i, saved), moved = offRunning(i, p); // saved and running can differ (a wrong start): restarting onto what is saved is a change
+    const savedRt = saved && i.runtimes.find((x) => x.key === saved.key);
+    const driftNote = drift && savedRt ? `<div class="note hxd">Saved: ${esc(hxLabel(savedRt.cli, saved.model, saved.effort))} · running: ${esc(hxLabel(harness.cli, harness.model, harness.effort))} — Save and restart to switch</div>` : '';
     const rts = i.runtimes.map((x) => `<button type="button" data-rt="${esc(x.key)}" class="${x.key === p.key ? 'on' : ''}" title="${esc(x.notes || '')}">${markOf(x.cli)}<span>${esc(x.key)}<small>${esc(CLI_NAME[x.cli] || x.cli)}${x.key === i.runtime ? ' · now' : ''}</small></span></button>`).join('');
     const model = rt.takesModel ? `<label>Model<input data-model list="hx-models" value="${esc(p.model)}" placeholder="${esc(rt.cli === 'opencode' ? 'provider/model (empty: its default)' : 'empty: the CLI’s default')}" autocomplete="off" spellcheck="false"><datalist id="hx-models">${(rt.models || []).map((m) => `<option value="${esc(m)}">${esc(modelName(m))}</option>`).join('')}</datalist></label>` : '<div class="note">This runtime takes no model on its command line.</div>';
     const level = rt.takesEffort && !efforts.length ? `<div class="note">${esc(modelName(p.model))} takes no reasoning level.</div>` : rt.takesEffort ? `<label>Reasoning level<div class="lv"><button type="button" data-ef="" class="${p.effort ? '' : 'on'}">Default</button>${efforts.map((e) => `<button type="button" data-ef="${esc(e)}" class="${p.effort === e ? 'on' : ''}">${esc(e)}</button>`).join('')}</div></label>`
@@ -691,8 +740,8 @@ body.embed #chat { display: none !important; }`;
     const acts = setupState === 'ask'
       ? `<div class="ask">This ends ${esc(nm2)}’s session and starts a new one on <b>${esc(p.key)}</b>${p.model ? ` with ${esc(modelName(p.model))}` : ''}${p.effort ? ` (${esc(p.effort)})` : ''}. Their background jobs, helpers and monitors stop with it${rt.cli === 'claude' ? '; Claude picks up their last conversation' : '; it is a new conversation with their instructions'}. Ask them for a handover first if they are mid-task.</div><button type="button" class="yes" data-go>Restart ${esc(nm2)}</button><button type="button" data-cancel>Cancel</button>`
       : setupState === 'busy' ? `<button type="button" class="pri" disabled>Working…</button>`
-      : `<button type="button" class="pri" data-apply ${same && running ? 'disabled' : ''}>${running ? 'Save and restart' : 'Save and start'}</button><button type="button" data-save ${same ? 'disabled' : ''}>Save for next start</button>`;
-    hxEl.innerHTML = `${cur}<h4>Harness</h4><div class="rts">${rts}</div>${model}${level}<div class="acts">${acts}</div>${setupMsg ? `<div class="msg${setupBad ? ' bad' : ''}">${esc(setupMsg)}</div>` : ''}`;
+      : `<button type="button" class="pri" data-apply ${running && same && !moved ? 'disabled' : ''}>${running ? 'Save and restart' : 'Save and start'}</button><button type="button" data-save ${same ? 'disabled' : ''}>Save for next start</button>`;
+    hxEl.innerHTML = `${cur}<h4>Harness</h4><div class="rts">${rts}</div>${model}${level}${driftNote}<div class="acts">${acts}</div>${setupMsg ? `<div class="msg${setupBad ? ' bad' : ''}">${esc(setupMsg)}</div>` : ''}`;
   }
   async function applySetup(restart) {
     const p = setupPick, name = target; if (!p || !name) return;
@@ -723,7 +772,7 @@ body.embed #chat { display: none !important; }`;
     if (ok && setupPick.effort && !ok.includes(setupPick.effort)) setupPick.effort = '';
     paintSetup();
   });
-  setupEl.addEventListener('input', (e) => { if (e.target.matches('[data-model]') && setupPick) { setupPick.model = e.target.value.trim(); const b = $('[data-save]', setupEl); if (b) b.disabled = false; const a = $('[data-apply]', setupEl); if (a) a.disabled = false; } });
+  setupEl.addEventListener('input', (e) => { if (e.target.matches('[data-model]') && setupPick) { setupPick.model = e.target.value.trim(); const same = JSON.stringify(setupPick) === setupBase, b = $('[data-save]', setupEl); if (b) b.disabled = same; const a = $('[data-apply]', setupEl); if (a) a.disabled = !!setupInfo.running && same && !offRunning(setupInfo, setupPick); } });
 
   // ---------------------------------------------------------------- name and look (Setup, under the harness)
   // Their entry in the floor's team.json: `name` (the room and this chat), `color` (shirt, chair and desk) and `look`
@@ -758,6 +807,11 @@ body.embed #chat { display: none !important; }`;
   function paintLook() {
     if (sec !== 'setup') return;
     if (!lkInfo) { lkEl.innerHTML = lkMsg ? `<div class="msg${lkBad ? ' bad' : ''}">${esc(lkMsg)}</div>` : ''; return; }
+    if (lkInfo.temp) { // a temp wears the look of the person it copies and keeps its hired name: edited on that person
+      const of = lkInfo.ofName || lkInfo.of || 'the person they copy';
+      lkEl.innerHTML = `<h4>Name and look</h4><div class="note">${esc(nm.textContent || target)} is a temp: they look like ${esc(of)}, the person they copy, and keep the name they were hired with. Change the look on ${esc(of)}.</div>${lkInfo.of ? `<div class="acts"><button type="button" data-lk-of="${esc(lkInfo.of)}">Open ${esc(of)}</button></div>` : ''}`;
+      return;
+    }
     const p = lkPick;
     const sw = (k) => [...new Set([...LK[k], p[k]])].map((c) => `<button type="button" class="${c === p[k] ? 'on' : ''}" data-lk="${k}" data-v="${esc(c)}" style="background:${esc(c)}" title="${esc(c)}" aria-label="${k} ${esc(c)}"></button>`).join('');
     const chips = (k, list) => list.map(([v, l]) => `<button type="button" class="${String(p[k]) === v ? 'on' : ''}" data-lk="${k}" data-v="${v}">${l}</button>`).join('');
@@ -797,8 +851,141 @@ body.embed #chat { display: none !important; }`;
     else if (t.hasAttribute('data-lk-save')) { const p = lkPick, set = { look: { skin: p.skin, hair: p.hair, style: p.style, glasses: p.glasses } }; if (p.color !== String(lkInfo.color || '').toLowerCase()) set.color = p.color; saveLook(set, 'Saved. The colours change in the room now; a new hair style or glasses show the next time the office loads.'); }
     else if (t.hasAttribute('data-lk-reset')) saveLook({ look: null }, 'Back to the look the room picks for them (it shows the next time the office loads).');
   });
+  lkEl.addEventListener('click', (e) => { const t = e.target.closest('[data-lk-of]'); if (!t) return; const o = office(), a = (o.agents ? o.agents() : []).find((x) => x.herdrName === t.dataset.lkOf); if (PHONE && a && o.select) o.select(a.slug); show(t.dataset.lkOf); section('setup'); }); // the person the temp copies, on their Setup
   lkEl.addEventListener('input', (e) => { if (!e.target.matches('[data-lk-name]') || !lkInfo) return; lkName = e.target.value; const b = $('[data-lk-savename]', lkEl); if (b) b.disabled = lkBusy || !lkName.trim() || lkName.trim() === lkInfo.name; });
   lkEl.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('[data-lk-name]')) { e.preventDefault(); const b = $('[data-lk-savename]', lkEl); if (b && !b.disabled) b.click(); } });
+
+  // ---------------------------------------------------------------- skills: what their harness loads (team-skills)
+  // The Skills tab lists them, each Active or Off, with its summary and its folder. A "/" in the box offers the active
+  // ones and puts in the text their own CLI calls one with (/name, $name, /skill:name...), so it arrives in its syntax.
+  const skEl = $('.skl', box);
+  skEl.innerHTML = '<h4>Skills <small></small></h4><input type="search" class="skq" placeholder="Search skills" aria-label="Search skills" autocomplete="off" enterkeyhint="search"><div class="note"></div><div class="skr"></div><div class="msg" role="status" aria-live="polite"></div>';
+  const skHint = $('h4 small', skEl), skQ = $('.skq', skEl), skNote = $('.note', skEl), skRows = $('.skr', skEl), skMsgEl = $('.msg', skEl);
+  const skCache = new Map(), skLoading = new Map(); // name -> { t, d }: the list, for the tab and for "/"
+  let skFor = '', skErr = '', skOpen = new Set(), skPath = new Set(), skSum = new Map(), skBusy = new Set();
+  const skFirst = () => (nm.textContent || '').split(' ')[0] || target;
+  function skillsOf(name, fresh) {
+    const c = skCache.get(name);
+    if (c && !fresh && Date.now() - c.t < 60_000) return Promise.resolve(c.d);
+    if (skLoading.has(name)) return skLoading.get(name);
+    const p = api(`/api/chat/skills?name=${encodeURIComponent(name)}`).then((d) => {
+      if (!d || !Array.isArray(d.skills)) throw new Error((d && d.error) || 'team-skills did not answer');
+      skCache.set(name, { t: Date.now(), d }); return d;
+    }).finally(() => skLoading.delete(name));
+    skLoading.set(name, p); return p;
+  }
+  const skMsg = (t, bad) => { skMsgEl.textContent = t || ''; skMsgEl.classList.toggle('bad', !!bad); };
+  async function loadSkills() {
+    const name = target; if (!name) return;
+    if (skFor !== name) { skFor = name; skQ.value = ''; skOpen = new Set(); skPath = new Set(); skSum = new Map(); skBusy = new Set(); skMsg(''); }
+    skErr = ''; paintSkills();
+    try { await skillsOf(name, true); } catch (e) { skErr = e.message || 'Could not read their skills'; }
+    if (name === target) paintSkills();
+  }
+  function paintSkills() {
+    if (sec !== 'skills') return;
+    const c = skCache.get(target), d = c && c.d;
+    if (!d) { skHint.textContent = ''; skNote.innerHTML = ''; skRows.innerHTML = `<div class="empty">${esc(skErr || 'Reading their skills…')}</div>`; return; }
+    const all = d.skills || [], on = all.filter((x) => x.active).length;
+    skHint.textContent = [CLI_NAME[d.cli] || d.cli || d.runtime || '', `${on} of ${all.length} active`].filter(Boolean).join(' · ');
+    skNote.innerHTML = (d.applyOn === 'restart' ? `Switching one on or off applies at ${esc(skFirst())}'s next start${d.running ? ' (running now)' : ''}. <button type="button" data-sk-setup>Restart from Setup ›</button>` : 'Switching one on or off applies right away.')
+      + `<br>Type / in the chat box to call an active one${d.invokeHint ? ` (${esc(d.invokeHint)})` : ''}.`;
+    const q = skQ.value.trim().toLowerCase(), list = q ? all.filter((x) => `${x.name} ${x.description || ''} ${x.source || ''}`.toLowerCase().includes(q)) : all;
+    const html = list.length ? list.map((x) => {
+      const k = String(x.name), busy = skBusy.has(k), s = skSum.get(k), why = x.canToggle === false ? (x.why || 'This one cannot be switched here') : '';
+      return `<div class="sk" data-sk="${esc(k)}"><div class="skt"><div class="skm"><b>${esc(k)}</b>${x.source ? `<span class="src">${esc(x.source)}</span>` : ''}<small title="${esc(x.description || '')}">${esc(x.description || '')}</small></div>`
+        + `<button type="button" class="tg${x.active ? ' on' : ''}${busy ? ' busy' : ''}" data-sk-tg aria-pressed="${!!x.active}"${why || busy ? ' disabled' : ''}${why ? ` title="${esc(why)}"` : ` title="${x.active ? 'Active: tap to switch it off' : 'Off: tap to switch it on'}"`}>${x.active ? 'Active' : 'Off'}</button></div>`
+        + `<div class="ska"><button type="button" data-sk-sum aria-expanded="${skOpen.has(k)}">${skOpen.has(k) ? 'Hide summary' : 'Summary'}</button>${x.path ? `<button type="button" data-sk-open>${PHONE ? (skPath.has(k) ? 'Hide folder' : 'Folder') : 'Open folder'}</button>` : ''}</div>`
+        + (skOpen.has(k) ? `<pre>${esc(!s ? 'Reading…' : s.err ? `Could not read it: ${s.err}` : s.text || '(empty)')}</pre>` : '')
+        + (PHONE && skPath.has(k) && x.path ? `<div class="skp"><code>${esc(x.path)}</code><button type="button" data-sk-copy>Copy</button></div>` : '')
+        + '</div>';
+    }).join('') : `<div class="empty">${all.length ? 'No skill matches that.' : `${esc(skFirst())} has no skills.`}</div>`;
+    if (skRows.dataset.html !== html) { skRows.dataset.html = html; skRows.innerHTML = html; } // only when it changes: taps must not land on a rebuilt list
+  }
+  skQ.addEventListener('input', paintSkills);
+  async function skToggle(x) {
+    const name = target, k = x.name; if (!name || skBusy.has(k)) return;
+    skBusy.add(k); paintSkills();
+    try { const r = await api('/api/chat/skills', { name, skill: k, active: !x.active }); x.active = !x.active; skMsg((r && r.said) || `${k}: ${x.active ? 'active' : 'off'}`); }
+    catch (e) { skMsg(`Not changed: ${e.message || 'try again'}`, true); }
+    skBusy.delete(k);
+    try { await skillsOf(name, true); } catch { /* the list as it was */ }
+    if (name === target) paintSkills();
+  }
+  async function skSummary(k) {
+    if (skOpen.has(k)) { skOpen.delete(k); return paintSkills(); }
+    skOpen.add(k); paintSkills(); if (skSum.has(k) && !skSum.get(k).err) return;
+    const name = target; let s;
+    try { const r = await api(`/api/chat/skills?name=${encodeURIComponent(name)}&summary=${encodeURIComponent(k)}`); s = { text: String((r && r.text) || '') }; } catch (e) { s = { err: e.message || 'no answer' }; }
+    if (name !== target) return; skSum.set(k, s); paintSkills();
+  }
+  async function skCopy(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* not a secure page: the old way */ }
+    const t = document.createElement('textarea'); t.value = text; t.setAttribute('readonly', ''); t.style.cssText = 'position:fixed;opacity:0;top:0;left:0'; document.body.append(t); t.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch { /* no copy */ } t.remove(); return ok;
+  }
+  skEl.addEventListener('click', async (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.hasAttribute('data-sk-setup')) return section('setup');
+    const row = b.closest('[data-sk]'), c = skCache.get(target); if (!row || !c) return;
+    const k = row.dataset.sk, x = (c.d.skills || []).find((y) => String(y.name) === k); if (!x) return;
+    if (b.hasAttribute('data-sk-tg')) skToggle(x);
+    else if (b.hasAttribute('data-sk-sum')) skSummary(k);
+    else if (b.hasAttribute('data-sk-open')) {
+      if (PHONE) { if (skPath.has(k)) skPath.delete(k); else skPath.add(k); return paintSkills(); } // `open` happens on the computer, not here
+      try { await api('/api/chat/skills/open', { name: target, skill: k }); skMsg(`Opened the folder of ${k} on the computer.`); } catch (er) { skMsg(`Could not open it: ${er.message || 'try again'}`, true); }
+    } else if (b.hasAttribute('data-sk-copy')) skMsg((await skCopy(x.path)) ? 'Path copied.' : 'Could not copy it: select the path and copy it by hand.', false);
+  });
+  // "/" in the box: their active skills whose name matches what follows it (starting with it first, then containing it)
+  const slashEl = $('.slash', box);
+  let sl = null; // { name, at, q, items, i } while the list is up
+  ta.setAttribute('aria-autocomplete', 'list'); ta.setAttribute('aria-controls', 'chat-slash');
+  function slashClose() { if (!sl && slashEl.hidden) return; sl = null; slashEl.hidden = true; slashEl.innerHTML = ''; ta.removeAttribute('aria-activedescendant'); }
+  function slashCheck() {
+    if (!target || wk || box.classList.contains('ro') || document.activeElement !== ta) return slashClose();
+    const end = ta.selectionStart, m = ta.selectionEnd === end ? /(^|\s)\/([^\s/]*)$/.exec(ta.value.slice(0, end)) : null;
+    if (!m) return slashClose();
+    const name = target, q = m[2], at = end - q.length - 1, c = skCache.get(name);
+    if (c) slashPaint(name, c.d, at, q);
+    if (!c || Date.now() - c.t > 60_000) skillsOf(name).then(() => { if (name === target) slashCheck(); }).catch(() => {});
+  }
+  function slashPaint(name, d, at, q) {
+    const ql = q.toLowerCase(), act = (d.skills || []).filter((x) => x && x.active && x.name), low = (x) => String(x.name).toLowerCase();
+    const items = [...act.filter((x) => low(x).startsWith(ql)), ...act.filter((x) => !low(x).startsWith(ql) && low(x).includes(ql))].slice(0, 50);
+    if (!items.length) return slashClose();
+    const keep = sl && sl.name === name && sl.at === at ? sl.i : 0;
+    sl = { name, at, q, items, i: Math.min(keep, items.length - 1) };
+    slashEl.innerHTML = items.map((x, i) => `<div role="option" id="chat-slash-${i}" data-i="${i}"><b>${esc(x.name)}</b>${x.invoke && x.invoke !== `/${x.name}` ? `<i>${esc(x.invoke)}</i>` : ''}${x.description ? `<small>${esc(x.description)}</small>` : ''}</div>`).join('');
+    slashEl.hidden = false; slashMark();
+  }
+  function slashMark() {
+    if (!sl) return;
+    [...slashEl.children].forEach((el, i) => { el.classList.toggle('on', i === sl.i); el.setAttribute('aria-selected', String(i === sl.i)); });
+    const cur = slashEl.children[sl.i]; if (cur) { ta.setAttribute('aria-activedescendant', cur.id); cur.scrollIntoView({ block: 'nearest' }); }
+  }
+  function slashPick(i) {
+    const x = sl && sl.items[i]; if (!x || sl.name !== target) return slashClose();
+    const ins = `${x.invoke || `/${x.name}`} `, end = Math.max(ta.selectionStart, sl.at);
+    ta.value = ta.value.slice(0, sl.at) + ins + ta.value.slice(end);
+    const p = sl.at + ins.length; slashClose(); ta.focus(); ta.setSelectionRange(p, p); grow();
+  }
+  slashEl.id = 'chat-slash';
+  slashEl.addEventListener('pointerdown', (e) => e.preventDefault()); // the box keeps the focus (and a phone its keyboard)
+  slashEl.addEventListener('click', (e) => { const o = e.target.closest('[data-i]'); if (o) slashPick(Number(o.dataset.i)); });
+  ta.addEventListener('input', slashCheck);
+  ta.addEventListener('keyup', (e) => { if (/^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) slashCheck(); });
+  ta.addEventListener('click', slashCheck);
+  ta.addEventListener('blur', slashClose);
+  $('form', box).addEventListener('submit', slashClose);
+  addEventListener('keydown', (e) => { // first, before the box's Enter-sends and the attachments: with the list up, Enter and Tab pick
+    if (!sl || e.target !== ta || e.isComposing) return;
+    const k = e.key, n = sl.items.length;
+    if (k === 'ArrowDown' || k === 'ArrowUp') { sl.i = (sl.i + (k === 'ArrowDown' ? 1 : n - 1)) % n; slashMark(); }
+    else if ((k === 'Enter' && !e.shiftKey) || (k === 'Tab' && !e.shiftKey)) slashPick(sl.i);
+    else if (k === 'Escape') slashClose();
+    else return;
+    e.preventDefault(); e.stopImmediatePropagation();
+  }, true);
 
   function paintArts() {
     const name = target || who, list = name ? mineOf(name) : [];

@@ -330,6 +330,8 @@ const PERSONA_SET = [
   '    print(json.dumps({"ok": True, "person": {"name": p.get("name", ""), "color": p.get("color", ""), "look": p.get("look")}}))',
 ].join('\n');
 
+// hc tags what a program in a Herdr terminal types with that terminal's id; the office speaks for the owner, never as one
+const OWNER_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['HC_TERMINAL_ID', 'HC_SCOPE', 'HC_TERMINAL_SOCKET'].includes(k)));
 export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: () => the building's theme setting (team office)
   const officeOf = (p) => OFFICES.find((o) => o.port === p) || OFFICES[0];
 
@@ -696,8 +698,9 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
         else if (name) { const o = (await whoIsWho())[name]; if (o) me = { herdrName: name, name: o.name, color: o.color, role: '' }; }
       }
       if (!me) { json(res, 404, { error: name ? 'nobody with that name in this building' : 'there is no superadmin' }); return true; }
-      const person = { herdrName: me.herdrName, name: String(me.name || me.herdrName).split(' ')[0], role: me.role || '', color: me.color || '#fbbf24', admin };
-      const hcTry = (args) => new Promise((resolve) => execFile(path.join(HOME, '.local', 'bin', 'hc'), args, { timeout: 60_000 }, (err, _o, stderr) => resolve({ ok: !err, err: String(stderr || (err && err.message) || '').trim() })));
+      const nm0 = String(me.name || me.herdrName); // a temp keeps its number: "Nora 3 (temp)" (or another floor's "Nora 3") -> "Nora 3"
+      const person = { herdrName: me.herdrName, name: /^\S+ \d+(?: \(temp\)|$)/.test(nm0) ? nm0.replace(/ \(temp\).*$/, '') : nm0.split(' ')[0], role: me.role || '', color: me.color || '#fbbf24', admin };
+      const hcTry = (args) => new Promise((resolve) => execFile(path.join(HOME, '.local', 'bin', 'hc'), args, { timeout: 60_000, env: OWNER_ENV }, (err, _o, stderr) => resolve({ ok: !err, err: String(stderr || (err && err.message) || '').trim() })));
       const hcDo = async (args) => (await hcTry(args)).ok;
       if (p === '/api/chat') {
         json(res, 200, { ...(await chatLog(me.herdrName, Number(q.get('pos')) || 0, q.get('file') || '', String(q.get('worker') || '').replace(/[^A-Za-z0-9]/g, ''))), person });
@@ -715,7 +718,14 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
       } else if (p === '/api/chat/look') { // their name and how they look in the room: `name`, `color` (shirt, chair, desk) and `look` (skin, hair, style, glasses) of their entry in team.json
         const dir = admin ? path.join(HOME, '.omniloy-admin') : TEAM, tf = dir && path.join(dir, 'team.json');
         const pr = tf && ((await readJson(tf, {})).personas || []).find((x) => x && x.herdrName === me.herdrName);
-        if (!pr) { json(res, 404, { error: `${person.name} has no entry of their own in this floor's team.json (a temp looks like the person it copies)` }); return true; }
+        const tp = !admin && dir && !pr ? [].concat(await readJson(path.join(dir, 'temps.json'), [])).find((x) => x && x.herdrName === me.herdrName) : null;
+        if (tp) { // a temp: it looks like the person it copies (`of`) and keeps its hired name, so nothing is saved here
+          const op = ((await readJson(tf, {})).personas || []).find((x) => x && x.herdrName === tp.of), ofName = op ? shortName(op.name || op.herdrName) : '';
+          if (req.method !== 'POST') json(res, 200, { temp: true, name: tp.name || '', of: op ? tp.of : '', ofName });
+          else json(res, 400, { error: `${person.name} is a temp: they look like ${ofName || 'the person they copy'}; change it there.` });
+          return true;
+        }
+        if (!pr) { json(res, 404, { error: `${person.name} has no entry of their own in this floor's team.json` }); return true; }
         if (req.method !== 'POST') { json(res, 200, { name: pr.name || '', color: pr.color || '', look: pr.look || null }); return true; }
         const s = body.set && typeof body.set === 'object' && !Array.isArray(body.set) ? body.set : {}, set = {}, HEXC = /^#[0-9a-f]{6}$/i;
         let bad = !Object.keys(s).length || Object.keys(s).some((k) => !['name', 'color', 'look'].includes(k)) ? 'Send set with name, color or look, and nothing else.' : '';
@@ -731,6 +741,31 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
         const out = await new Promise((resolve) => { const c = execFile('python3', ['-c', PERSONA_SET], { timeout: 20_000 }, (err, o, e) => resolve(String(o || '').trim() || JSON.stringify({ error: clip(e || (err && err.message), 200) || 'no answer' }))); c.stdin.end(JSON.stringify({ dir, who: me.herdrName, set })); });
         let d; try { d = JSON.parse(out); } catch { d = { error: 'could not save it' }; }
         json(res, d.ok ? 200 : 502, d);
+      } else if (p === '/api/chat/skills' || p === '/api/chat/skills/open') { // the skills their harness loads (team-skills): GET the list (or ?summary=<skill>), POST {skill, active} to switch one, POST .../open {skill} to show its folder on this computer
+        const sk = (args, ms = 30_000) => new Promise((resolve) => execFile(path.join(HOME, '.local', 'bin', 'team-skills'), [me.herdrName, ...args], { timeout: ms, maxBuffer: 8e6 }, (err, out, e) => resolve({ ok: !err, out: String(out || ''), err: String(e || (err && err.message) || '').trim() })));
+        const SKILL = /^[A-Za-z0-9._:-]{1,100}$/;
+        const listOf = async () => { const r = await sk(['--json']); let d = null; try { d = JSON.parse(r.out); } catch { /* not json */ } return d && Array.isArray(d.skills) ? d : { error: clip(r.err || r.out, 300) || 'team-skills did not answer' }; };
+        if (req.method !== 'POST') {
+          const one = q.get('summary');
+          if (one === null) { const d = await listOf(); json(res, d.skills ? 200 : 502, d); return true; }
+          if (!SKILL.test(one)) { json(res, 400, { error: 'which skill?' }); return true; }
+          const r = await sk(['--summary', one]);
+          json(res, r.ok ? 200 : 502, r.ok ? { skill: one, text: r.out.slice(0, 200_000) } : { error: clip(r.err || r.out, 300) || 'no summary' }); return true;
+        }
+        const skill = typeof body.skill === 'string' ? body.skill : '';
+        if (!SKILL.test(skill)) { json(res, 400, { error: 'which skill?' }); return true; }
+        if (p === '/api/chat/skills/open') { // only a path from their own list, never one sent by the page
+          const d = await listOf(), it = (d.skills || []).find((x) => x && x.name === skill);
+          if (!it || typeof it.path !== 'string' || !path.isAbsolute(it.path)) { json(res, 400, { error: 'that skill is not in their list' }); return true; }
+          const st = await fs.stat(it.path).catch(() => null);
+          if (!st) { json(res, 404, { error: 'that folder is not there any more' }); return true; }
+          const dir = st.isDirectory() ? it.path : path.dirname(it.path);
+          const ok = await new Promise((resolve) => execFile('open', [dir], { timeout: 15_000 }, (err) => resolve(!err)));
+          json(res, ok ? 200 : 502, ok ? { ok: true, path: dir } : { error: 'could not open it' }); return true;
+        }
+        if (typeof body.active !== 'boolean') { json(res, 400, { error: 'active is true or false' }); return true; }
+        const r = await sk([body.active ? '--on' : '--off', skill], 60_000);
+        json(res, r.ok ? 200 : 502, r.ok ? { ok: true, said: clip(r.out.trim(), 400) } : { error: clip(r.err || r.out, 400) || 'team-skills failed' });
       } else if (p === '/api/chat/status') {
         const t = await termOf(me.herdrName);
         json(res, 200, { person, live: t.state === 'live', working: !!(t.status && t.status.state === 'working') });

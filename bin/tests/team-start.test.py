@@ -156,6 +156,45 @@ class Start(unittest.TestCase):
         self.run_("daniel2", "--model", "sonnet", "--restart"); a = self.terms()["daniel2"]["argv"]; self.assertEqual(a[a.index("--model") + 1], "sonnet")
         x = json.load(open(f"{self.D}/temps.json"))[0]; self.assertNotIn("model", x); self.assertEqual(x["harness"]["claude"]["model"], "sonnet")
 
+    # A runtime whose argv already names a model (its default), and people who chose another one: a temp hired as
+    # Fable before `harness` existed (only its older "model") and a person with harness[runtime].model and effort.
+    def with_default_model(self):
+        t = json.load(open(f"{self.D}/team.json"))
+        t["runtimes"]["claude-personal"] = {"argv": ["claude", "--model", "claude-opus-5-5", "--chrome", "--agent", "{slug}"]}
+        t["personas"][0].update(runtime="claude-personal", harness={"claude-personal": {"model": "claude-fable-5-2", "effort": "high"}})
+        json.dump(t, open(f"{self.D}/team.json", "w"))
+        lst = json.load(open(f"{self.D}/temps.json")); lst[0].update(runtime="claude-personal", model="claude-fable-5-2"); lst[0].pop("harness", None)
+        json.dump(lst, open(f"{self.D}/temps.json", "w"))
+    def assertFable(self, a, effort=None):
+        self.assertEqual(a.count("--model"), 1, f"one --model, the runtime's default replaced: {a}")
+        self.assertEqual(a[a.index("--model") + 1], "claude-fable-5-2", "the saved model, not the runtime's default")
+        if effort: self.assertEqual(a[a.index("--effort") + 1], effort)
+
+    def test_a_temps_legacy_model_replaces_the_runtimes_default_model(self):
+        self.with_default_model()
+        self.run_("daniel2"); self.assertFable(self.terms()["daniel2"]["argv"])
+        self.run_("daniel", "--restart"); self.assertFable(self.terms()["daniel"]["argv"], "high")
+
+    def test_launchers_that_build_their_own_command_line_keep_the_saved_model(self):
+        self.with_default_model()
+        r = subprocess.run([sys.executable, f"{ROOT}/bin/omniloy-team", "start", "daniel"], env={**self.env, "OMNILOY_TEAM_DIR": self.D}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout); self.assertFable(self.terms()["daniel"]["argv"], "high")
+        os.remove(f"{self.H}/terms.json")
+        r = subprocess.run([sys.executable, f"{ROOT}/bin/office-up", "--team", self.D, "--revive", "daniel"], env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout); self.assertFable(self.terms()["daniel"]["argv"], "high")
+        # office-floor on: a parked temp's command line (as Herdr kept it: env, the full path) gets its saved model now
+        probe = ("import ast, os, re, sys, json\nsrc = open(sys.argv[1]).read()\n"
+                 "fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == 'chosen_now')\n"
+                 "ns = {'os': os, 're': re, 'sys': sys, 'team_of': lambda port: sys.argv[2], '__file__': sys.argv[1]}\n"
+                 "exec(compile(ast.Module([fn], []), sys.argv[1], 'exec'), ns)\n"
+                 "argv = ['env', 'TEAM_DIR=' + sys.argv[2], '/somewhere/claude', '--model', 'claude-opus-5-5', '--chrome', '--agent', 'daniel-dev', '--resume', 'sid', 'note']\n"
+                 "print(json.dumps([ns['chosen_now']('4317', 'daniel2', {'labels': {'team.runtime': 'claude-personal'}}, argv),\n"
+                 "                  ns['chosen_now']('4317', 'someone', {'labels': {}}, argv)]))\n")
+        r = subprocess.run([sys.executable, "-c", probe, f"{ROOT}/bin/office-floor", self.D], env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr); temp, other = json.loads(r.stdout)
+        self.assertEqual(temp[:3], ["env", f"TEAM_DIR={self.D}", "/somewhere/claude"]); self.assertFable(temp)
+        self.assertEqual(other[other.index("--model") + 1], "claude-opus-5-5", "not a temp: its command line as parked")
+
     def test_pi_offers_each_model_the_levels_pi_gives_it(self):
         os.makedirs(f"{self.H}/.pi/agent"); json.dump(PI_MODELS, open(f"{self.H}/.pi/agent/models.json", "w"))
         pi = {r["key"]: r for r in json.loads(self.run_("daniel", "--info").stdout)["runtimes"]}["pi"]

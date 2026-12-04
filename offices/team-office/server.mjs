@@ -535,6 +535,7 @@ const WATCH_FIELDS = {
   idleAfter: { def: 120, min: 30, max: 7200 }, activeWithin: { def: 300, min: 60, max: 3600 }, subagentWithin: { def: 1800, min: 300, max: 14400 },
   graceAfter: { def: 300, min: 0, max: 3600 }, repeatAfter: { def: 1800, min: 60, max: 86400 }, maxPings: { def: 2, min: 1, max: 10 },
   ownerAfter: { def: 3600, min: 300, max: 86400 }, quietAfter: { def: 1200, min: 300, max: 43200 }, interval: { def: 60, min: 15, max: 600 },
+  leadCheckInAfter: { def: 600, min: 120, max: 14400 },
 };
 const WATCH_CONFIG = path.join(HOME, '.omniloy-team', 'watch-config.json');
 async function writeWatchConfig(c) { // written whole, then renamed: team-watch never reads half a file (that read as "nobody paused")
@@ -545,8 +546,8 @@ async function watchdogConfig(team) {
   let c = {}; try { c = await readJson(WATCH_CONFIG); } catch {}
   const values = Object.fromEntries(Object.entries(WATCH_FIELDS).map(([k, f]) => [k, Number.isFinite(Number(c[k])) ? Number(c[k]) : f.def]));
   const h = Array.isArray(c.hours) && c.hours.length === 2 ? c.hours.map(Number) : null;
-  return { on: !(c.paused || []).includes(team.name), team: team.name, values: { ...values, quiet: c.quiet !== false, hours: h },
-    defaults: { ...Object.fromEntries(Object.entries(WATCH_FIELDS).map(([k, f]) => [k, f.def])), quiet: true, hours: null }, limits: WATCH_FIELDS };
+  return { on: !(c.paused || []).includes(team.name), team: team.name, values: { ...values, quiet: c.quiet !== false, leadCheckIn: c.leadCheckIn !== false, hours: h },
+    defaults: { ...Object.fromEntries(Object.entries(WATCH_FIELDS).map(([k, f]) => [k, f.def])), quiet: true, leadCheckIn: true, hours: null }, limits: WATCH_FIELDS };
 }
 // Only the known fields, each a whole number within its limits; anything else in the file (paused, newer fields) is kept.
 function cleanWatchValues(v) {
@@ -557,6 +558,7 @@ function cleanWatchValues(v) {
     if (!Number.isFinite(n) || n < f.min || n > f.max) bad.push(`${k} must be between ${f.min} and ${f.max}`); else out[k] = n;
   }
   if (v.quiet !== undefined) out.quiet = !!v.quiet;
+  if (v.leadCheckIn !== undefined) { if (typeof v.leadCheckIn === 'boolean') out.leadCheckIn = v.leadCheckIn; else bad.push('leadCheckIn must be true or false'); }
   if (v.hours !== undefined) {
     if (v.hours === null) out.hours = null;
     else if (Array.isArray(v.hours) && v.hours.length === 2 && v.hours.every((x) => Number.isInteger(Number(x)) && Number(x) >= 0 && Number(x) <= 24) && Number(v.hours[0]) !== Number(v.hours[1])) out.hours = v.hours.map(Number);

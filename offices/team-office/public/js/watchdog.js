@@ -10,6 +10,7 @@ const FIELDS = [ // [key, label, help, unit]  unit: 'min' (stored in seconds), '
   ['repeatAfter', 'Time between nudges', 'The least time between two nudges about the same person.', 'min'],
   ['maxPings', 'Nudges per card a day', 'The first nudge goes to the person, the next to the floor\'s lead. Then no more about that card until tomorrow.', ''],
   ['ownerAfter', 'Tell me after', 'You get a note only when the lead was told and the person has still shown no sign of work for this long.', 'min'],
+  ['leadCheckInAfter', 'Lead check-in after', 'With the check-in on: once someone (not the lead) has been caught stopped this long, their lead is asked once to check in with them. Counts from when they stopped, so it never comes before Idle after.', 'min'],
   ['quietAfter', 'Quiet floor after', 'When the whole floor is stopped with nothing pending for this long, the lead is asked whether a hand-over was lost.', 'min'],
   ['interval', 'Check every', 'How often the watchdog looks.', 's'],
 ];
@@ -57,8 +58,10 @@ export async function openWatchdog({ api, toast, status, onSaved }) {
     <div class="row"><label for="wd-on">On for this office (${esc(cfg.team)})</label><span class="in"><input type="checkbox" id="wd-on" ${cfg.on ? 'checked' : ''}></span><small>Off: nobody on this floor is watched or nudged. The other floors keep their own switch.</small></div>
     <div class="scope">For the whole building</div>
     ${FIELDS.slice(0, 7).map(num).join('')}
+    <div class="row"><label for="wd-lci">Lead check-in on idle</label><span class="in"><input type="checkbox" id="wd-lci" ${v.leadCheckIn !== false ? 'checked' : ''}></span><small>When someone has been stopped on their own move for the time below, their lead gets one message for that idle spell: who, for how long, what they hold and the last thing they wrote, asking the lead to see whether they are blocked or done, give them the next thing or tell them to stop, and teach them how not to get stuck that way again.</small></div>
+    ${FIELDS.slice(7, 8).map(num).join('')}
     <div class="row"><label for="wd-quiet">Quiet-floor check</label><span class="in"><input type="checkbox" id="wd-quiet" ${v.quiet ? 'checked' : ''}></span><small>Ask the lead when the whole floor has gone quiet with nothing pending (a lost hand-over looks like that).</small></div>
-    ${FIELDS.slice(7).map(num).join('')}
+    ${FIELDS.slice(8).map(num).join('')}
     <div class="row"><label>Send only between</label><span class="in"><input type="number" id="wd-h0" min="0" max="24" step="1" value="${h[0]}" placeholder="–"> and <input type="number" id="wd-h1" min="0" max="24" step="1" value="${h[1]}" placeholder="–"> h</span><small>Outside these hours people are still marked as stopped in the office, but nobody is messaged. Leave both empty to send at any hour.</small></div>
     <div class="err" id="wd-err"></div>
     <div class="foot"><button class="left" id="wd-def">Defaults</button><button id="wd-cancel">Cancel</button><button class="primary" id="wd-save">Save</button></div>
@@ -73,7 +76,7 @@ export async function openWatchdog({ api, toast, status, onSaved }) {
   $('#wd-cancel').onclick = close;
   $('#wd-def').onclick = () => {
     for (const [k, , , unit] of FIELDS) { const i = $(`#wd-${k}`); i.value = shown(cfg.defaults[k], unit); i.classList.toggle('changed', cfg.defaults[k] !== v[k]); }
-    $('#wd-quiet').checked = true; $('#wd-h0').value = ''; $('#wd-h1').value = '';
+    $('#wd-quiet').checked = true; $('#wd-lci').checked = cfg.defaults.leadCheckIn !== false; $('#wd-h0').value = ''; $('#wd-h1').value = '';
   };
   $('#wd-save').onclick = async () => {
     err.textContent = '';
@@ -84,6 +87,7 @@ export async function openWatchdog({ api, toast, status, onSaved }) {
       values[k] = n;
     }
     values.quiet = $('#wd-quiet').checked;
+    values.leadCheckIn = $('#wd-lci').checked;
     const a = $('#wd-h0').value, b = $('#wd-h1').value;
     if ((a === '') !== (b === '')) { err.textContent = 'Give both hours, or leave both empty.'; return; }
     values.hours = a === '' ? null : [Number(a), Number(b)];

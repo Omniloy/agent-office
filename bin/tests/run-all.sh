@@ -26,9 +26,10 @@ step "office-new-floor: suggest, plan, apply (local board + mstack, Jira without
 step "new-floor wizard: one question file; LLM suggestion and its fallback; hub plan/create need the confirm token; installer --new-floor" python3 bin/tests/new-floor-wizard.test.py
 step "wizard live fixes: repo found without install.json; --start leaves off floors off; floorList keeps look.dark; the stand-in reads the registry; suggestions pick an unused colour" python3 bin/tests/wizard-live-fixes.test.py
 step "floor props: one recipe validator (Python = page), library and Claude Code with fallback, written on apply, covered by the confirm token, served to the room" python3 bin/tests/floor-props.test.py
-step "watchdog: conversation and background subagents count as work, card grace, person then lead, per-card daily limit, owner after an hour" python3 bin/tests/team-watch.test.py
+step "watchdog: conversation and background subagents count as work, card grace, person then lead, per-card daily limit, owner after an hour, lead check-in once per idle spell" python3 bin/tests/team-watch.test.py
 step "team-queue: turns in order, N at a time, only the people on it, builds refused, re-entrant, dead entries cleared, unused queues reported, an adopted metal-slot queue" python3 bin/tests/team-queue.test.py
 step "team-start: anyone on any runtime their team lists, saved where they live, never ending a session without --restart, resuming their own conversation" python3 -W ignore bin/tests/team-start.test.py
+step "team-skills: what each CLI loads for one person, one skill off or on for them only, team-start passes each CLI's own switch" python3 -W ignore bin/tests/team-skills.test.py
 step "the office reads every CLI's conversation (Codex, opencode, pi, Hermes), finds the one that is theirs and tells working from idle where Herdr cannot" node --no-warnings --test offices/team-office/convo.test.mjs
 step "team-activity: the command as typed out of the runtime's wrapper shell, a log's last lines as a terminal shows them" python3 bin/tests/team-activity.test.py
 step "watchdog settings popup API: values, defaults and limits; only known fields within limits; on/off per office" bash bin/tests/watchdog-config.test.sh

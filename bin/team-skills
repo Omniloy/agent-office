@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+"""team-skills: which agent skills one person's CLI loads, and turning one off or on for that person only.
+
+  team-skills <who> [--runtime R] --json        the skills their CLI loads for them (as JSON, for the office)
+  team-skills <who> [--runtime R] --off NAME    turn one off for them (saved; their next start honours it)
+  team-skills <who> [--runtime R] --on NAME     turn it back on
+  team-skills <who> [--runtime R] --summary NAME   the skill's SKILL.md (its first 4000 characters)
+  team-skills <who> [--runtime R]               the same list as text
+
+<who> is a Herdr name (a person or a temp). The runtime is theirs (team.json / temps.json) unless --runtime names
+another of the team's runtimes. Their session runs from the floor's team folder, so "project" skills are that
+folder's (source "floor") and its parents' (source "project").
+
+What each CLI loads, and how one skill is turned off for one session (from each CLI's own docs or source):
+  claude    <config dir>/skills (the runtime's wrapper may set CLAUDE_CONFIG_DIR: claude-personal), .claude/skills
+            from the team folder up to (not including) home, enabled plugins' skills (/plugin:skill), claude.ai
+            synced skills (/anthropic-skills:name). Same name: user beats project. Off: `--settings
+            {"skillOverrides": {"name": "off"}}` (hidden from Claude and from /name).
+  codex     .agents/skills from the team folder up to the repo root, ~/.agents/skills, $CODEX_HOME/skills (and its
+            .system built-ins), /etc/codex/skills, enabled plugins' skills. Same name: both are kept. Off:
+            `-c 'skills.config=[{name="x",enabled=false}]'` (every skill of that name).
+  opencode  ~/.claude/skills and ~/.agents/skills, .claude/.agents skills from the team folder up, its own config
+            folders' skill(s)/, the built-in customize-opencode. Same name: the later source wins. Off:
+            OPENCODE_CONFIG_CONTENT={"permission":{"skill":{"x":"deny"}}} (hidden from the model; /x still types it).
+  pi        .pi/skills, .agents/skills from the team folder up (to the repo root), ~/.pi/agent/skills,
+            ~/.agents/skills. Same name: the first found wins. Off: `--no-skills` and `--skill <dir>` for each one kept.
+  hermes    $HERMES_HOME/skills (~/.hermes/skills) and config.yaml skills.external_dirs. No per-session way: its
+            skills.disabled list is shared by every Hermes session.
+  agy       .agents/skills (or .agent, _agents, _agent) from the team folder up to the repo root, ~/.gemini/config/
+            skills, its built-ins. No per-skill setting.
+
+The choice is kept where the person lives, per runtime: "skillsOff": {"<runtime>": ["name", ...]}; team-start passes
+it to the CLI at the next start (nothing changes in a running session: applyOn "restart")."""
+import glob, json, os, re, sys
+sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import teamlib as L
+HOME = L.HOME
+NAME = re.compile(r"[A-Za-z0-9._:-]{1,100}")
+
+def start_tool():
+    """team-start, next to this tool, as a module: find(), runtimes and the lock are the one source."""
+    import importlib.machinery, importlib.util
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "team-start")
+    l = importlib.machinery.SourceFileLoader("team_start", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
+
+def die(msg): print(msg, file=sys.stderr); sys.exit(1)
+
+# ---------------------------------------------------------------- SKILL.md
+def front(f):
+    """(frontmatter dict, body) of a SKILL.md: plain `key: value`, quoted values and folded/literal blocks."""
+    try:
+        with open(f, encoding="utf-8", errors="replace") as h: text = h.read(65536)
+    except OSError: return {}, ""
+    if not text.startswith("---"): return {}, text
+    end = text.find("\n---", 3)
+    if end < 0: return {}, text
+    head, body = text[3:end], text[end + 4:].split("\n", 1)[-1]
+    out, lines, i = {}, head.splitlines(), 0
+    while i < len(lines):
+        m = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", lines[i]); i += 1
+        if not m: continue
+        k, v = m.group(1), m.group(2).strip()
+        if v[:1] in (">", "|"):
+            block = []
+            while i < len(lines) and (not lines[i].strip() or lines[i][:1] in (" ", "\t")): block.append(lines[i].strip()); i += 1
+            v = (" " if v[0] == ">" else "\n").join(x for x in block if x)
+        elif len(v) >= 2 and v[0] == v[-1] == '"': v = v[1:-1].replace('\\"', '"').replace("\\n", " ")
+        elif len(v) >= 2 and v[0] == v[-1] == "'": v = v[1:-1].replace("''", "'")
+        out[k] = v
+    return out, body
+
+def one_line(s, n=300):
+    s = " ".join(str(s or "").split())
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+def walk(root, stop=True, dots=False, depth=6):
+    """Every SKILL.md under root: a folder with a SKILL.md is a skill (with stop, nothing below it is looked at);
+    folders starting with a dot and node_modules are skipped unless dots. Sorted, as the CLIs list them."""
+    out = []
+    def go(d, n):
+        f = os.path.join(d, "SKILL.md")
+        if os.path.isfile(f):
+            out.append(f)
+            if stop: return
+        if n >= depth: return
+        try: names = sorted(os.listdir(d))
+        except OSError: return
+        for x in names:
+            if x == "node_modules" or (x.startswith(".") and not dots): continue
+            p = os.path.join(d, x)
+            if os.path.isdir(p): go(p, n + 1)
+    if os.path.isdir(root): go(root, 0)
+    return out
+
+def one_level(root, skip=()):
+    return [f for f in sorted(glob.glob(os.path.join(root, "*", "SKILL.md"))) if os.path.basename(os.path.dirname(f)) not in skip]
+
+def ups(cwd, stop_at_repo=True, stop_before=None):
+    """cwd and its parents: up to the git repo root (when there is one and stop_at_repo), else to / ; never
+    `stop_before` itself or above it."""
+    dirs, d = [], os.path.abspath(cwd)
+    root = d   # the git repo root, or None
+    while not os.path.exists(os.path.join(root, ".git")):
+        if os.path.dirname(root) == root: root = None; break
+        root = os.path.dirname(root)
+    while True:
+        if stop_before and os.path.abspath(d) == os.path.abspath(stop_before): break
+        dirs.append(d)
+        if stop_at_repo and root and d == root: break
+        p = os.path.dirname(d)
+        if p == d: break
+        d = p
+    return dirs, root
+
+def skill(f, source, name=None, prefix=""):
+    fm, _ = front(f)
+    n = name or fm.get("name") or os.path.basename(os.path.dirname(f))
+    return {"name": prefix + n, "description": one_line(fm.get("description")), "path": os.path.dirname(f), "file": f,
+            "source": source, "hasDescription": bool(fm.get("description"))}
+
+# ---------------------------------------------------------------- discovery per CLI
+def src_of(dirpath, d, shared=()):
+    """floor (the team folder), shared (a folder every CLI reads), or project (a parent of the team folder)."""
+    a = os.path.abspath(dirpath)
+    if any(a == os.path.abspath(s) for s in shared): return "shared"
+    if a.startswith(os.path.abspath(d) + os.sep): return "floor"
+    return "project"
+
+def disc_claude(d, rt, argv0):
+    cfg = L.cfgdir(argv0)
+    out = []
+    for f in one_level(f"{cfg}/skills", skip=("synced",)): out.append(skill(f, "user"))
+    for base in ups(d, stop_at_repo=False, stop_before=HOME)[0]:
+        for f in one_level(f"{base}/.claude/skills"): out.append(skill(f, "floor" if base == d else "project"))
+    # claude.ai synced skills: one folder per account; the newest is this config dir's account
+    best = (-1, None)
+    for acct in glob.glob(f"{cfg}/skills/synced/*/"):
+        m = L.read_quiet(f"{acct}manifest.json", {}) or {}
+        at = m.get("lastUpdated", 0) if isinstance(m, dict) else 0
+        if isinstance(at, (int, float)) and at > best[0]: best = (at, acct)
+    if best[1]:
+        for f in one_level(best[1]): out.append(skill(f, "plugin:anthropic-skills", name=os.path.basename(os.path.dirname(f)), prefix="anthropic-skills:"))
+    # enabled plugins (user settings, then the team folder's own): their skills are /plugin:skill
+    enabled = {}
+    for s in (f"{cfg}/settings.json", f"{d}/.claude/settings.json", f"{d}/.claude/settings.local.json"):
+        e = (L.read_quiet(s, {}) or {}).get("enabledPlugins") if os.path.exists(s) else None
+        if isinstance(e, dict): enabled.update(e)
+    inst = (L.read_quiet(f"{cfg}/plugins/installed_plugins.json", {}) or {}).get("plugins") or {}
+    for key, on in enabled.items():
+        if on is not True or not isinstance(inst.get(key), list) or not inst[key]: continue
+        ip = (inst[key][-1] or {}).get("installPath") or ""
+        pname = key.split("@")[0]
+        for root in plugin_skill_roots(ip):
+            for f in one_level(root): out.append(skill(f, f"plugin:{pname}", prefix=f"{pname}:"))
+    for pd in glob.glob(f"{cfg}/plugins/synced/*/*/"):
+        pname = os.path.basename(pd.rstrip("/"))
+        for root in plugin_skill_roots(pd.rstrip("/")):
+            for f in one_level(root): out.append(skill(f, f"plugin:{pname}", prefix=f"{pname}:"))
+    # same name: personal (user) beats project; plugin skills have their own namespace
+    rank = {"user": 0, "floor": 1, "project": 2}
+    return resolve(out, lambda s: rank.get(s["source"], 3), "Claude Code keeps the personal (user) skill over a project one")
+
+def plugin_skill_roots(ip):
+    if not ip or not os.path.isdir(ip): return []
+    roots = [f"{ip}/skills"]
+    pj = L.read_quiet(f"{ip}/.claude-plugin/plugin.json", {}) or {}
+    extra = pj.get("skills") if isinstance(pj, dict) else None
+    for x in ([extra] if isinstance(extra, str) else extra if isinstance(extra, list) else []):
+        if isinstance(x, str): roots.append(os.path.normpath(os.path.join(ip, x)))
+    return roots
+
+def toml_load(f):
+    try:
+        import tomllib
+        with open(f, "rb") as h: return tomllib.load(h)
+    except Exception: return {}
+
+def disc_codex(d, rt, argv0):
+    ch = os.path.expanduser(os.environ.get("CODEX_HOME") or f"{HOME}/.codex")
+    out = []
+    dirs, _root = ups(d, stop_at_repo=True)
+    repo = [x for x in dirs] if _root else [d]
+    shared = f"{HOME}/.agents/skills"
+    for base in repo:
+        p = f"{base}/.agents/skills"
+        if os.path.abspath(p) == os.path.abspath(shared): continue
+        for f in walk(p): out.append(skill(f, "floor" if base == d else "project"))
+    for f in walk(shared): out.append(skill(f, "shared"))
+    for f in walk(f"{ch}/skills"): out.append(skill(f, "user"))
+    for f in walk(f"{ch}/skills/.system"): out.append(skill(f, "builtin"))
+    for f in walk("/etc/codex/skills"): out.append(skill(f, "project"))
+    cfg = toml_load(f"{ch}/config.toml")
+    for key, v in (cfg.get("plugins") or {}).items():
+        if not isinstance(v, dict) or v.get("enabled") is not True or "@" not in key: continue
+        pname, market = key.split("@", 1)
+        vers = sorted(glob.glob(f"{ch}/plugins/cache/{market}/{pname}/*/"), key=lambda p: [(0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.split(r"[.-]", os.path.basename(p.rstrip("/")))])
+        if vers:
+            for f in walk(f"{vers[-1]}skills"): out.append(skill(f, f"plugin:{pname}", prefix=f"{pname}:"))
+    # skills.config entries already in config.toml (the last matching one wins)
+    pre = {}
+    for e in ((cfg.get("skills") or {}).get("config") or []) if isinstance(cfg.get("skills"), dict) else []:
+        if isinstance(e, dict) and "enabled" in e: pre[(e.get("name"), e.get("path"))] = bool(e["enabled"])
+    for s in out:
+        for (n, p), en in pre.items():
+            if (n and n == s["name"]) or (p and os.path.abspath(os.path.expanduser(p)) in (s["file"], s["path"])):
+                if not en: s["active"] = False; s["why"] = "disabled in ~/.codex/config.toml (skills.config)"; s["canToggle"] = False
+    for s in out:   # agents/openai.yaml policy.allow_implicit_invocation: false = only when called by $name
+        try: y = open(f"{s['path']}/agents/openai.yaml", errors="ignore").read(8000)
+        except OSError: continue
+        if re.search(r"^\s*allow_implicit_invocation:\s*false\b", y, re.M): s["why"] = "explicit only: not offered to the model, only when called by $name"
+    names = {}
+    for s in out: names.setdefault(s["name"], []).append(s)
+    for n, lst in names.items():
+        if len(lst) > 1:
+            for s in lst: s.setdefault("why", f"{len(lst)} skills named {n}: Codex keeps all of them; turning it off turns off every one")
+    return out
+
+def disc_opencode(d, rt, argv0):
+    """Its own order; the source registered later wins a name (opencode's docs; its loader overwrites by name)."""
+    seen, out = set(), []
+    def add(f, src):
+        if f in seen: return
+        seen.add(f); out.append(skill(f, src))
+    claude_off = os.environ.get("OPENCODE_DISABLE_CLAUDE_CODE") or os.environ.get("OPENCODE_DISABLE_CLAUDE_CODE_SKILLS")
+    ext_off = os.environ.get("OPENCODE_DISABLE_EXTERNAL_SKILLS")
+    kinds = ([] if claude_off else [".claude"]) + [".agents"]
+    shared = [f"{HOME}/.claude/skills", f"{HOME}/.agents/skills"]
+    if not ext_off:
+        for k in kinds:
+            for f in walk(f"{HOME}/{k}/skills", stop=False, dots=True): add(f, "shared")
+        dirs, root = ups(d, stop_at_repo=True)
+        for base in dirs:
+            for k in kinds:
+                p = f"{base}/{k}/skills"
+                for f in walk(p, stop=False, dots=True): add(f, src_of(p, d, shared) if base != d else "floor")
+    cfgdirs = [(os.path.expanduser(os.environ.get("XDG_CONFIG_HOME") or f"{HOME}/.config") + "/opencode", "user")]
+    for base in reversed(ups(d, stop_at_repo=True)[0]):
+        cfgdirs.append((f"{base}/.opencode", "floor" if base == d else "project"))
+    for cd, src in cfgdirs:
+        for sub in ("skill", "skills"):
+            for f in walk(f"{cd}/{sub}", stop=False, dots=False): add(f, src)
+    for cfgf in (f"{cfgdirs[0][0]}/opencode.json", f"{d}/opencode.json"):
+        c = L.read_quiet(cfgf, {}) if os.path.exists(cfgf) else {}
+        for p in ((c or {}).get("skills") or {}).get("paths") or [] if isinstance((c or {}).get("skills"), dict) else []:
+            p = os.path.expanduser(p) if str(p).startswith("~/") else (p if os.path.isabs(p) else os.path.join(d, p))
+            for f in walk(p, stop=False, dots=False): add(f, "user")
+    out.insert(0, {"name": "customize-opencode", "description": "opencode's own skill for editing its configuration", "path": "<built-in>",
+                   "file": "", "source": "builtin", "hasDescription": True})
+    # later wins
+    last = {}
+    for i, s in enumerate(out): last[s["name"]] = i
+    for i, s in enumerate(out):
+        if last[s["name"]] != i:
+            w = out[last[s["name"]]]
+            n = sum(1 for x in out if x["name"] == s["name"])
+            s.update(active=False, canToggle=False, why=f"{n} skills named {s['name']}: opencode loads one of them and which one can change "
+                     f"from start to start (it reads them in parallel; the last one read wins). Listed as loaded: {w['path']}")
+    return out
+
+def disc_pi(d, rt, argv0):
+    agent = os.path.expanduser(os.environ.get("PI_CODING_AGENT_DIR") or f"{HOME}/.pi/agent")
+    shared = f"{HOME}/.agents/skills"
+    out = []
+    def root_md(p, src):
+        for f in sorted(glob.glob(f"{p}/*.md")):
+            fm, _ = front(f)
+            out.append({**skill(f, src, name=fm.get("name") or os.path.basename(f)[:-3]), "path": f})
+    root_md(f"{d}/.pi/skills", "floor")
+    for f in walk(f"{d}/.pi/skills"): out.append(skill(f, "floor"))
+    dirs, _ = ups(d, stop_at_repo=True)
+    for base in dirs:
+        p = f"{base}/.agents/skills"
+        if os.path.abspath(p) == os.path.abspath(shared): continue
+        for f in walk(p): out.append(skill(f, "floor" if base == d else "project"))
+    root_md(f"{agent}/skills", "user")
+    for f in walk(f"{agent}/skills"): out.append(skill(f, "user"))
+    for f in walk(shared): out.append(skill(f, "shared"))
+    for sf, base, src in ((f"{d}/.pi/settings.json", f"{d}/.pi", "floor"), (f"{agent}/settings.json", agent, "user")):
+        s = L.read_quiet(sf, {}) if os.path.exists(sf) else {}
+        for p in (s or {}).get("skills") or [] if isinstance(s, dict) else []:
+            if not isinstance(p, str) or p[:1] in "!+-" or any(c in p for c in "*?["): continue
+            p = os.path.expanduser(p) if p.startswith("~") else (p if os.path.isabs(p) else os.path.join(base, p))
+            if os.path.isfile(p) and p.endswith(".md"): out.append({**skill(p, src), "path": p})
+            for f in walk(p): out.append(skill(f, src))
+    out = [s for s in out if s["hasDescription"]]   # pi does not load a skill without a description
+    return resolve(out, None, "pi keeps the first one found")
+
+def disc_hermes(d, rt, argv0):
+    hh = os.path.expanduser(os.environ.get("HERMES_HOME") or f"{HOME}/.hermes")
+    out = [skill(f, "user") for f in walk(f"{hh}/skills")]
+    cfg = {}
+    try:
+        import yaml  # optional: only for skills.external_dirs and skills.disabled
+        with open(f"{hh}/config.yaml") as h: cfg = yaml.safe_load(h) or {}
+    except Exception: pass
+    sc = cfg.get("skills") if isinstance(cfg, dict) and isinstance(cfg.get("skills"), dict) else {}
+    for p in sc.get("external_dirs") or []:
+        if isinstance(p, str): out += [skill(f, "shared") for f in walk(os.path.expanduser(p))]
+    off = set(sc.get("disabled") or []) if isinstance(sc.get("disabled"), list) else set()
+    for s in out:
+        if s["name"] in off: s.update(active=False, why="disabled for every Hermes session in config.yaml (skills.disabled)")
+    return resolve(out, None, "Hermes keeps ~/.hermes/skills before external dirs")
+
+def disc_agy(d, rt, argv0):
+    out = []
+    dirs, root = ups(d, stop_at_repo=True)
+    for base in (dirs if root else [d]):
+        for k in (".agents", ".agent", "_agents", "_agent"):
+            for f in one_level(f"{base}/{k}/skills"): out.append(skill(f, "floor" if base == d else "project"))
+    for f in one_level(f"{HOME}/.gemini/config/skills"): out.append(skill(f, "user"))
+    for f in one_level(f"{HOME}/.gemini/antigravity-cli/builtin/skills"): out.append(skill(f, "builtin"))
+    return resolve(out, None, "Antigravity: the workspace beats global, global beats built-in")
+
+def resolve(out, key, rule):
+    """Mark the ones a same-named skill hides: the first by `key` (or by order) wins."""
+    order = sorted(range(len(out)), key=(lambda i: (key(out[i]), i)) if key else (lambda i: i))
+    win = {}
+    for i in order:
+        s = out[i]
+        if s["name"] in win:
+            if s.get("active", True): s.update(active=False, canToggle=False, why=f"shadowed by {win[s['name']]['path']} ({rule})")
+        elif s.get("active", True): win[s["name"]] = s
+    return out
+
+DISCOVER = {"claude": disc_claude, "codex": disc_codex, "opencode": disc_opencode, "pi": disc_pi, "hermes": disc_hermes, "agy": disc_agy}
+HOW = {   # invokeHint, can it be turned off for one session, why not
+    "claude": ("/name (a plugin's: /plugin:name)", True, ""),
+    "codex": ("$name (or /skills to pick one)", True, ""),
+    "opencode": ("/name (or ask for it: the model loads it with its skill tool)", True, ""),
+    "pi": ("/skill:name", True, ""),
+    "hermes": ("/name", False, "Hermes reads disabled skills only from config.yaml (skills.disabled), which every Hermes session shares; it has no per-session switch"),
+    "agy": ("/name (type / for the menu; /skills lists them)", False, "Antigravity has no per-skill setting (settings.json, --settings or flags); only a skills.json exclude in the team folder, which is the whole floor's"),
+}
+def invoke_of(cli, n):
+    return {"codex": f"${n}", "pi": f"/skill:{n}"}.get(cli, f"/{n}")
+
+def skills_for(cli, d, rt, argv0, off=()):
+    """[skill] as the CLI loads them for a session in team folder d, with this person's `off` applied."""
+    fn = DISCOVER.get(cli)
+    if not fn: return []
+    _hint, can, why = HOW[cli]
+    out = fn(d, rt, argv0)
+    for s in out:
+        s.setdefault("active", True)
+        if not can: s.setdefault("canToggle", False); s.setdefault("why", why)
+        s.setdefault("canToggle", True)
+        if s["name"] in off and can and s["canToggle"]:
+            s["active"] = False
+            s["why"] = "off for this person" + (" (hidden from the model; typing /name still sends its text)" if cli == "opencode" else "")
+        s["invoke"] = invoke_of(cli, s["name"])
+    return out
+
+def public(s):
+    return {k: s[k] for k in ("name", "description", "path", "source", "active", "canToggle", "why", "invoke") if k in s}
+
+def kept_dirs(cli, d, rt, argv0, off):
+    """pi: the folders of the skills that stay on (for --skill after --no-skills)."""
+    return [s["path"] for s in skills_for(cli, d, rt, argv0, off) if s["active"]]
+
+# ---------------------------------------------------------------- the person
+def off_of(p, rtk):
+    v = (p.get("skillsOff") or {}).get(rtk) if isinstance(p.get("skillsOff"), dict) else None
+    return [x for x in v if isinstance(x, str) and NAME.fullmatch(x)] if isinstance(v, list) else []
+
+def save_off(TS, d, who, temp, rtk, name, turn_off):
+    def change(x):
+        so = x.get("skillsOff") if isinstance(x.get("skillsOff"), dict) else {}
+        lst = [n for n in (so.get(rtk) or []) if n != name] + ([name] if turn_off else [])
+        if lst: so[rtk] = sorted(lst)
+        else: so.pop(rtk, None)
+        if so: x["skillsOff"] = so
+        else: x.pop("skillsOff", None)
+    if temp:
+        with TS.Lock(f"{d}/.temps.lock"):
+            lst = L.load(f"{d}/temps.json", None)
+            if not isinstance(lst, list): die(f"{L.short(d)}/temps.json cannot be read: nothing changed")
+            for x in lst:
+                if x.get("herdrName") == who: change(x)
+            L.save(f"{d}/temps.json", lst, indent=2)
+    else:
+        with TS.Lock(f"{d}/.team.lock"):
+            t = L.load(f"{d}/team.json", None)
+            if not isinstance(t, dict) or not isinstance(t.get("personas"), list): die(f"{L.short(d)}/team.json cannot be read: nothing changed")
+            for x in t["personas"]:
+                if x.get("herdrName") == who: change(x)
+            L.save(f"{d}/team.json", t, indent=2)
+
+def main(a):
+    if not a or a[0] in ("-h", "--help", "help"): print(__doc__); return
+    who = a[0]
+    def val(f):
+        if f not in a: return None
+        i = a.index(f)
+        if i + 1 >= len(a): die(f"{f} needs a value")
+        return a[i + 1]
+    rtk, off, on, summ = val("--runtime"), val("--off"), val("--on"), val("--summary")
+    for f, v in (("--off", off), ("--on", on), ("--summary", summ), ("--runtime", rtk)):
+        if v is not None and not NAME.fullmatch(v): die(f"{f} {v[:40]!r}: 1-100 of letters, digits and . _ : - only")
+    if sum(v is not None for v in (off, on, summ)) > 1: die("one of --off, --on, --summary at a time")
+    TS = start_tool()
+    hit = TS.find(who) or die(f"{who} is not on any floor (team-start ls lists everyone)")
+    d, t, p, temp = hit
+    rtk = rtk or p.get("runtime")
+    rts = t.get("runtimes") or {}
+    if rtk not in rts: die(f"{t.get('name')} has no runtime {rtk!r}; its runtimes are: {', '.join(rts)}")
+    rt = rts[rtk]; cli = TS.cli_of(rt)
+    if cli not in DISCOVER: die(f"{rtk} runs {cli}: team-skills does not know where that CLI keeps its skills")
+    argv0 = rt["argv"][0]
+    mine = off_of(p, rtk)
+    lst = skills_for(cli, d, rt, argv0, mine)
+    names = {s["name"] for s in lst}
+    if off is not None or on is not None:
+        n = off if off is not None else on
+        hint, can, why = HOW[cli]
+        if not can: die(f"{cli} cannot turn one skill off for one session: {why}")
+        if n not in names and not (on is not None and n in mine): die(f"{cli} loads no skill named {n!r} for {who} (team-skills {who} --json lists them)")
+        if off is not None and n in names and not any(s["name"] == n and s["canToggle"] for s in lst):
+            die(f"{n}: {next(s.get('why', '') for s in lst if s['name'] == n)}")
+        if (off is not None) == (n in mine):
+            print(f"{who} on {rtk}: {n} was already {'off' if off is not None else 'on'}"); return
+        save_off(TS, d, who, temp, rtk, n, off is not None)
+        print(f"{who} on {rtk}: {n} {'off' if off is not None else 'on'} (saved; applies when {who} is next started: team-start {who} --restart)")
+        return
+    if summ is not None:
+        hits = [s for s in lst if s["name"] == summ]
+        hits.sort(key=lambda s: not s["active"])
+        if not hits: die(f"{cli} loads no skill named {summ!r} for {who}")
+        s = hits[0]
+        if not s.get("file"): print(s["description"]); return
+        _, body = front(s["file"])
+        print(body.strip()[:4000]); return
+    running = TS.live(TS.terms().get(who))
+    lst.sort(key=lambda s: (not s["active"], s["name"].lower(), s["path"]))
+    if "--json" in a:
+        print(json.dumps({"who": who, "runtime": rtk, "cli": cli, "running": running, "applyOn": "restart",
+                          "invokeHint": HOW[cli][0], "skills": [public(s) for s in lst]}, ensure_ascii=False)); return
+    print(f"{who} on {rtk} ({cli}{', running' if running else ''}): {sum(s['active'] for s in lst)} of {len(lst)} skills on; invoke: {HOW[cli][0]}")
+    for s in lst:
+        print(f"  {'on ' if s['active'] else 'off'} {s['name']:34} {s['source']:22} {L.short(s['path'])}" + (f"  ({s['why']})" if not s["active"] and s.get("why") else ""))
+
+if __name__ == "__main__": main(sys.argv[1:])
