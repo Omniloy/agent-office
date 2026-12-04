@@ -276,6 +276,75 @@ export async function conversation(kind, file) {
   cache.delete(file); cache.set(file, hit); if (cache.size > 60) cache.delete(cache.keys().next().value);
   return hit.items;
 }
+// ---------------------------------------------------------------- the model and reasoning level a session runs on
+// What the CLI itself last used, so a change made inside it (/model, /effort) shows too:
+//   Claude Code: each request it sent (api-request: params.model, params.output_config.effort)
+//   Codex: each turn's turn_context (model, effort)        pi: model_change, thinking_level_change, assistant .model
+//   opencode: its last answer (modelID, variant)           Hermes: the session's model and model_config
+// A growing file is read from where the last look stopped; the first look reads its end, and before it if that did not say.
+const SEEN = {
+  claude: (o, h) => {
+    if (o.type === 'api-request' && o.params && (!o.querySource || /main_thread/.test(o.querySource))) { if (o.params.model) h.model = o.params.model; h.effort = (o.params.output_config && o.params.output_config.effort) || h.effort || ''; }
+    else if (o.type === 'assistant' && o.message && o.message.model && o.message.model !== '<synthetic>' && !h.fromReq) h.model = o.message.model;
+    if (o.type === 'api-request') h.fromReq = true;
+  },
+  codex: (o, h) => { if (o.type === 'turn_context' && o.payload) { const p = o.payload; if (p.model) h.model = p.model; h.effort = p.effort || (p.collaboration_mode && p.collaboration_mode.settings && p.collaboration_mode.settings.reasoning_effort) || h.effort || ''; } },
+  pi: (o, h) => {
+    if (o.type === 'model_change') { h.model = o.modelId; h.provider = o.provider; }
+    else if (o.type === 'thinking_level_change') h.effort = o.thinkingLevel;
+    else if (o.type === 'message' && o.message && o.message.role === 'assistant' && o.message.model) { h.model = o.message.model; h.provider = o.message.provider; }
+  },
+};
+const MARK = { claude: /"(api-request|assistant)"/, codex: /"turn_context"/, pi: /"(model_change|thinking_level_change|assistant)"/ };
+const harnessCache = new Map(); // file -> { pos, h }
+async function readRange(file, from, to) {
+  const fh = await fs.open(file, 'r');
+  try { const buf = Buffer.alloc(Math.max(0, to - from)); await fh.read(buf, 0, buf.length, from); return buf; } finally { await fh.close(); }
+}
+function scan(kind, buf, h, skipFirst) {
+  const text = buf.toString('utf8'), end = text.lastIndexOf('\n') + 1;
+  let a = skipFirst ? text.indexOf('\n') + 1 : 0;
+  for (let b; a < end && (b = text.indexOf('\n', a)) >= 0; a = b + 1) {
+    const line = text.slice(a, b); if (!MARK[kind].test(line)) continue;
+    try { SEEN[kind](JSON.parse(line), h); } catch { /* half-written */ }
+  }
+  return Buffer.byteLength(text.slice(0, end));
+}
+export async function harnessOf(kind, file) {
+  if (!file) return null;
+  try {
+    if (kind === 'hermes' || kind === 'opencode') {
+      const [db, id] = splitId(file);
+      return await fromDb(db, `h:${id}`, (d) => {
+        if (kind === 'hermes') {
+          const r = d.prepare('SELECT model, model_config FROM sessions WHERE id = ?').get(id) || {};
+          let c = {}; try { c = JSON.parse(r.model_config || '{}') || {}; } catch { /* none */ }
+          const eff = c.reasoning_effort || (c.reasoning_config && (c.reasoning_config.effort || (c.reasoning_config.enabled === false ? 'none' : ''))) || '';
+          return { model: String(r.model || ''), effort: String(eff || '') };
+        }
+        const r = d.prepare("SELECT data FROM message WHERE session_id = ? AND json_extract(data, '$.role') = 'assistant' ORDER BY id DESC LIMIT 1").get(id);
+        let m = {}; try { m = JSON.parse((r && r.data) || '{}'); } catch { /* none */ }
+        return { model: String(m.modelID || ''), provider: String(m.providerID || ''), effort: String(m.variant || '') };
+      });
+    }
+    if (!SEEN[kind]) return null;
+    const st = await fs.stat(file).catch(() => null); if (!st) return null;
+    let hit = harnessCache.get(file);
+    if (!hit || st.size < hit.pos) {
+      const h = {}, from = Math.max(0, st.size - 4_000_000);
+      const pos = from + scan(kind, await readRange(file, from, st.size), h, from > 0);
+      if (from && !(h.model && h.effort)) { // named only at a turn's start (Codex) or once (pi): what came before, up to 64 MB
+        const early = {}; scan(kind, await readRange(file, Math.max(0, from - 64_000_000), from), early, from > 64_000_000);
+        for (const k of ['model', 'effort', 'provider']) if (!h[k] && early[k]) h[k] = early[k];
+      }
+      hit = { pos, h };
+    } else if (st.size > hit.pos) hit.pos += scan(kind, await readRange(file, hit.pos, st.size), hit.h, false);
+    harnessCache.delete(file); harnessCache.set(file, hit); if (harnessCache.size > 80) harnessCache.delete(harnessCache.keys().next().value);
+    const { model = '', effort = '', provider = '' } = hit.h;
+    return { model, effort, provider };
+  } catch { return null; }
+}
+
 export async function findSession(kind, t, name) {
   const r = READERS[kind]; if (!r) return '';
   try { return (await r.find(t, name)) || ''; } catch { return ''; }

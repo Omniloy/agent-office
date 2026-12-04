@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { createPeers } from './peers.mjs';
 import { menuInstance, parseMenu } from './menu.mjs';
 import { draftsRoute } from './drafts-api.mjs';
-import { busyFrom, cliOf, conversation, findSession, herdrKnows } from './convo.mjs';
+import { busyFrom, cliOf, conversation, findSession, harnessOf, herdrKnows } from './convo.mjs';
 
 const APP = path.dirname(fileURLToPath(import.meta.url)); // this office app's folder
 const HOME = os.homedir(), SHARED = path.join(HOME, '.omniloy-team'), PUSH = path.join(SHARED, 'push');
@@ -212,7 +212,7 @@ async function cliLog(t, name, pos, known, kind, live, working, blocked, menu) {
     else if (x.role === 'assistant') { out.push({ role: 'them', text: clipLong(x.text), ts: x.ts }); now = ''; }
     else { out.push({ role: 'step', text: x.tool || 'tool', ts: x.ts }); now = x.text; }
   }
-  return { file: id, pos: items.length, reset: first, messages: first ? out.slice(-60) : out, live, working, blocked, workers: [], ...(now !== undefined ? { now } : {}), menu, cli: kind };
+  return { file: id, pos: items.length, reset: first, messages: first ? out.slice(-60) : out, live, working, blocked, workers: [], ...(now !== undefined ? { now } : {}), menu, cli: kind, harness: { cli: kind, ...((await harnessOf(kind, file)) || {}) } };
 }
 const endedAt = new Map(); // log -> { key, done }
 async function endedLog(file, st) { // no "finished" mark: it is over when its last word is a closed answer
@@ -301,7 +301,8 @@ async function chatLog(name, pos, known, worker) {
       out.splice(at < 0 ? out.length : at, 0, { role: 'menu', text: `✓ ${x.answer} · ${x.title}`, ts });
     }
   }
-  return { file: id, pos: from + end, reset: first, messages: first ? out.slice(-60) : out, live, working: side ? !side.done : working, blocked: side ? false : blocked, workers, ...(now !== undefined ? { now } : {}), menu };
+  const harness = side ? null : { cli: 'claude', ...((await harnessOf('claude', main)) || {}) }; // the model and level it runs on, for the header
+  return { file: id, pos: from + end, reset: first, messages: first ? out.slice(-60) : out, live, working: side ? !side.done : working, blocked: side ? false : blocked, workers, ...(now !== undefined ? { now } : {}), menu, ...(harness ? { harness } : {}) };
 }
 const clipLong = (s) => (s.length > 12000 ? `${s.slice(0, 12000)}\n…` : s);
 
@@ -676,6 +677,17 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
       const hcDo = async (args) => (await hcTry(args)).ok;
       if (p === '/api/chat') {
         json(res, 200, { ...(await chatLog(me.herdrName, Number(q.get('pos')) || 0, q.get('file') || '', String(q.get('worker') || '').replace(/[^A-Za-z0-9]/g, ''))), person });
+      } else if (p === '/api/chat/harness') { // their runtime, model and reasoning level: what team-start has for them (GET), or a change (POST: saved, and they start again on it)
+        const ts = (args, ms) => new Promise((resolve) => execFile(path.join(HOME, '.local', 'bin', 'team-start'), [me.herdrName, ...args], { timeout: ms, maxBuffer: 2e6 }, (err, out, e) => resolve({ ok: !err, out: String(out || '').trim(), err: String(e || (err && err.message) || '').trim() })));
+        if (req.method !== 'POST') { const r = await ts(['--info'], 20_000); let info = null; try { info = JSON.parse(r.out); } catch { /* not json */ } json(res, info ? 200 : 502, info || { error: clip(r.err, 300) || 'team-start did not answer' }); return true; }
+        const ok = (v) => typeof v === 'string' && /^[A-Za-z0-9._:/@+-]{0,100}$/.test(v);
+        if (!ok(body.runtime) || !body.runtime || (body.model !== undefined && !ok(body.model)) || (body.effort !== undefined && !ok(body.effort))) { json(res, 400, { error: 'runtime, model or level not valid' }); return true; }
+        const t = await termOf(me.herdrName), args = ['--runtime', body.runtime];
+        if (body.model !== undefined) args.push('--model', body.model);
+        if (body.effort !== undefined) args.push('--effort', body.effort);
+        if (body.restart === false) args.push('--save-only'); else if (t.state === 'live') args.push('--restart');
+        const r = await ts(args, 180_000);
+        json(res, r.ok ? 200 : 502, r.ok ? { ok: true, said: clip(r.out, 400) } : { error: clip(r.err || r.out, 400) || 'team-start failed' });
       } else if (p === '/api/chat/status') {
         const t = await termOf(me.herdrName);
         json(res, 200, { person, live: t.state === 'live', working: !!(t.status && t.status.state === 'working') });

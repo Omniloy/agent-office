@@ -6,6 +6,8 @@
   team-start <who> --restart                end the session they are running first (needed when they are running)
   team-start <who> --fresh                  a new conversation (by default Claude resumes the one they last ran)
   team-start <who> --runtime R --save-only  only record the runtime (for a switch someone already made by hand)
+  team-start <who> --model M --effort E     the model and reasoning level for their runtime (saved; "" = the CLI's default)
+  team-start <who> --info                   as JSON: their runtime, model and level, and what each runtime offers
   team-start <who> --dry                    print what it would run, change nothing
   team-start ls                             everyone it can start: floor, runtime, running or not
 
@@ -21,6 +23,10 @@ What it starts, in the floor's Herdr space and tab, from the team folder:
     instructions file and start message are its first message, so nothing like an AGENTS.md is needed (one in the team
     folder would also reach every Codex reviewer there). The runtime says how that message goes in: as the last argument
     (default), after "promptFlag" (opencode: "--prompt"), or typed in once it is up ("firstMessage": "type", Hermes).
+
+The model and reasoning level are kept per runtime (`harness` in their entry: {"codex": {"model": "gpt-6.2-sol",
+"effort": "high"}}), so moving someone back to a runtime brings back what they had there. Each CLI takes them its own
+way (KNOWN below); a runtime can say otherwise with "modelArgs"/"effortArgs" ({model}, {effort}) and list "models"/"efforts".
 
 Ending a session is a restart of a paid session: background jobs, subagents and monitors die with it. Before --restart
 on someone at work, have them write their handover. Ask the owner before restarting anyone's session."""
@@ -60,22 +66,64 @@ def find(who):
             if p.get("herdrName") == who and p.get("state") not in ("released", "gone"): return d, t, p, True
     return None
 
-def save_runtime(d, who, temp, rt):
-    """Write the runtime where the person lives (under the same lock their own tools take)."""
+def save_runtime(d, who, temp, rt, model=None, effort=None):
+    """Write the runtime (and the model and level chosen for it, when given) where the person lives, under the same
+    lock their own tools take."""
+    def change(x):
+        x["runtime"] = rt
+        if model is None and effort is None: return
+        h = x.setdefault("harness", {}).setdefault(rt, {})
+        for k, v in (("model", model), ("effort", effort)):
+            if v is None: continue
+            if v: h[k] = v
+            else: h.pop(k, None)
+        if model is not None: x.pop("model", None)   # a temp's older Claude model gives way to the choice
+        if not h: x["harness"].pop(rt)
+        if not x["harness"]: x.pop("harness")
     if temp:
         with Lock(f"{d}/.temps.lock"):
             lst = L.load(f"{d}/temps.json", None)
             if not isinstance(lst, list): die(f"{L.short(d)}/temps.json cannot be read: nothing changed")
             for x in lst:
-                if x.get("herdrName") == who: x["runtime"] = rt
+                if x.get("herdrName") == who: change(x)
             L.save(f"{d}/temps.json", lst, indent=2)
     else:
         with Lock(f"{d}/.team.lock"):
             t = L.load(f"{d}/team.json", None)
             if not isinstance(t, dict) or not isinstance(t.get("personas"), list): die(f"{L.short(d)}/team.json cannot be read: nothing changed")
             for p in t["personas"]:
-                if p.get("herdrName") == who: p["runtime"] = rt
+                if p.get("herdrName") == who: change(p)
             L.save(f"{d}/team.json", t, indent=2)
+
+# How each CLI takes a model and a reasoning level on its command line, and the levels it knows (a runtime's own
+# "modelArgs", "effortArgs", "models" and "efforts" win). No effortArgs: that CLI sets its level in its own settings.
+KNOWN = {
+    "claude": {"modelArgs": ["--model", "{model}"], "effortArgs": ["--effort", "{effort}"], "efforts": ["low", "medium", "high", "xhigh", "max"],
+               "models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]},
+    "codex": {"modelArgs": ["-m", "{model}"], "effortArgs": ["-c", 'model_reasoning_effort="{effort}"'], "efforts": ["minimal", "low", "medium", "high", "xhigh", "max"]},
+    "opencode": {"modelArgs": ["-m", "{model}"], "efforts": []},
+    "pi": {"modelArgs": ["--model", "{model}"], "effortArgs": ["--thinking", "{effort}"], "efforts": ["off", "minimal", "low", "medium", "high", "xhigh"]},
+    "hermes": {"modelArgs": ["-m", "{model}"], "efforts": []},
+}
+def cli_of(rt):
+    b = os.path.basename(rt["argv"][0])
+    return "claude" if b.startswith("claude") else b
+def caps(rt):
+    """What a runtime offers: its CLI, how a model and a level go in, and the choices to show (Codex: its own list)."""
+    c = {**KNOWN.get(cli_of(rt), {"efforts": []}), **{k: rt[k] for k in ("modelArgs", "effortArgs", "models", "efforts") if k in rt}}
+    c["cli"] = cli_of(rt); c.setdefault("models", [])
+    if c["cli"] == "codex" and not rt.get("models"):
+        cache = L.read_quiet(f"{os.environ.get('CODEX_HOME') or HOME + '/.codex'}/models_cache.json", {}) or {}
+        ms = [m for m in (cache.get("models") if isinstance(cache, dict) else cache) or [] if isinstance(m, dict) and m.get("visibility", "list") == "list"]
+        if ms:
+            c["models"] = [m["slug"] for m in ms if m.get("slug")]
+            c["effortsBy"] = {m["slug"]: [x.get("effort") for x in m.get("supported_reasoning_levels") or [] if x.get("effort")] for m in ms if m.get("slug")}
+    return c
+def chosen(p, rtk, rt):
+    """The model and level saved for this runtime ({} = the CLI's own default). A temp's older "model" is a Claude one."""
+    h = dict(((p.get("harness") or {}).get(rtk)) or {})
+    if not h.get("model") and p.get("model") and cli_of(rt) == "claude": h["model"] = p["model"]
+    return h
 
 def own_conversation(cmd, d, p, temp):
     """The newest Claude conversation that is this person's, on the account `cmd` uses, or None. A temp shares its
@@ -128,9 +176,12 @@ def plan(d, t, p, temp, rtk, fresh, term):
     """(argv, how, Claude session id or None, a first message to type in once it is up or None)"""
     rt = t["runtimes"][rtk]; n = p["herdrName"]; team = L.short(d)
     argv = [s.replace("{slug}", p.get("agentSlug") or p["slug"]).replace("{teamDir}", d) for s in rt["argv"]]
-    if temp and p.get("model") and not rt.get("promptFromFile") and os.path.basename(argv[0]).startswith("claude"):
-        if "--model" in argv: argv[argv.index("--model") + 1] = p["model"]
-        else: argv[1:1] = ["--model", p["model"]]
+    c, h = caps(rt), chosen(p, rtk, rt)
+    for k, key in (("model", "modelArgs"), ("effort", "effortArgs")):
+        args = c.get(key)
+        if not h.get(k) or not args: continue
+        if args[0] in argv[1:] and len(args) == 2 and args[0] != "-c": argv[argv.index(args[0], 1) + 1] = args[1].replace("{" + k + "}", h[k])   # the runtime already names one
+        else: argv[1:1] = [x.replace("{" + k + "}", h[k]) for x in args]
     if temp: kick = TEMP_KICKOFF.format(name=n, of=p.get("of", ""), ticket=p.get("ticket", ""), team=team, why="")
     else: kick = (p.get("kickoff") or KICKOFF).replace("{team}", team)
     if rt.get("promptFromFile"):   # any CLI but Claude Code: the instructions and the start message are its first message
@@ -166,17 +217,49 @@ def cmd_ls():
             x = tm.get(p["herdrName"]); now = f'running ({x.get("agent") or "?"})' if live(x) else "-"
             print(f'  {p["herdrName"]:10} {p["name"]:22} {p.get("runtime", ""):16} {now}')
 
+def info(d, t, p, temp, who):
+    x = terms().get(who); rts = []
+    for k, rt in t.get("runtimes", {}).items():
+        c = caps(rt); h = chosen(p, k, rt)
+        rts.append({"key": k, "cli": c["cli"], "models": c["models"], "efforts": c["efforts"], "effortsBy": c.get("effortsBy", {}),
+                    "takesModel": bool(c.get("modelArgs")), "takesEffort": bool(c.get("effortArgs")), "model": h.get("model", ""), "effort": h.get("effort", ""), "notes": rt.get("notes", "")})
+    print(json.dumps({"who": who, "name": p["name"], "temp": temp, "runtime": p.get("runtime"), "running": live(x),
+                       "runtimes": rts}))
+
+def opt(a, f):
+    if f not in a: return None
+    i = a.index(f)
+    if i + 1 >= len(a): die(f"{f} needs a value (\"\" for the CLI's default)")
+    v = a[i + 1].strip()
+    if v and not re.fullmatch(r"[A-Za-z0-9._:/@+-]{1,100}", v): die(f"{f} {v!r}: letters, digits and . _ : / @ + - only")
+    return v
+
 def main(a):
     if not a or a[0] in ("-h", "--help", "help"): print(__doc__); return
     if a[0] == "ls": cmd_ls(); return
     who = a[0]; flags = set(a[1:])
     rtk = a[a.index("--runtime") + 1] if "--runtime" in a and a.index("--runtime") + 1 < len(a) else None
+    model, effort = opt(a, "--model"), opt(a, "--effort")
     hit = find(who) or die(f"{who} is not on any floor (team-start ls lists everyone)")
     d, t, p, temp = hit
+    if "--info" in flags: info(d, t, p, temp, who); return
     rtk = rtk or p.get("runtime")
     if rtk not in t.get("runtimes", {}): die(f"{t.get('name')} has no runtime {rtk!r}; its runtimes are: {', '.join(t.get('runtimes', {}))} (team.json `runtimes`)")
+    c = caps(t["runtimes"][rtk])
+    if model and not c.get("modelArgs"): die(f"{rtk} takes no model on its command line (team.json `runtimes.{rtk}.modelArgs`)")
+    if effort and not c.get("effortArgs"): die(f"{c['cli']} sets its reasoning level in its own settings, not on its command line")
+    if effort and c.get("efforts") and effort not in c["efforts"]: die(f"{c['cli']} levels: {', '.join(c['efforts'])}")
+    changed = model is not None or effort is not None
+    if changed:   # what plan() reads: the choice as it will be saved
+        h = dict(((p.get("harness") or {}).get(rtk)) or {})
+        for k, v in (("model", model), ("effort", effort)):
+            if v is None: continue
+            if v: h[k] = v
+            else: h.pop(k, None)
+        p = {**p, "harness": {**(p.get("harness") or {}), rtk: h}}
+        if model is not None and temp: p.pop("model", None)
     if "--save-only" in flags:
-        if "--dry" not in flags: save_runtime(d, who, temp, rtk)
+        if "--dry" not in flags: save_runtime(d, who, temp, rtk, model, effort)
         print(f"{who} -> {rtk} (saved; not started)"); return
     term = terms().get(who)
     if live(term) and "--restart" not in flags:
@@ -187,7 +270,7 @@ def main(a):
     if "--dry" in flags:
         print(f"{who} ({p['name']}) on {rtk}: {how}" + (" after ending the running session" if live(term) else ""))
         print("  cwd " + L.short(d) + "\n  " + " ".join(x if len(x) < 80 else x[:60] + "…" for x in argv)); return
-    if rtk != p.get("runtime"): save_runtime(d, who, temp, rtk)
+    if rtk != p.get("runtime") or changed: save_runtime(d, who, temp, rtk, model, effort)
     if live(term) and not stop(who): die(f"{who}'s session did not end (hc kill {who}); nothing was started")
     sh(HC, "kill", who)   # a finished terminal with the same name would take the name
     space = space_of(t)
