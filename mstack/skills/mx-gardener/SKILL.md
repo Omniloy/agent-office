@@ -21,7 +21,7 @@ The lever: `__TEAM_DIR__/.claude/skills/mx-gardener/scripts/smells/smells.mjs` (
 2. **Smells.** In a `team-lanes` lane (or `work/<repo>` at main, read-only): `smells diff <base>..<head> --repo <checkout> --json --team __TEAM_DIR__`.
    Exit 0 none, 1 findings, 2 usage.
    **Worktrees.** `team-lanes audit --findings > worktrees.json` lists the worktrees outside the lanes that the ledger
-   does not have yet, as `worktree-outside-lanes` rows for step 6. Each goes to its owner (`temps/<name>`) as a `fix`.
+   does not have yet, as `worktree-outside-lanes` rows for step 6. A row whose owner is `temps/<name>` is a `fix` for that person; any other folder is an `ask` for the lead to assign.
 3. **Comments.** Every `justification-comment` hit goes to the read-only subagent `mx-comment-sicko` with the file and
    line; its `MUST KILL` flags join the findings.
 4. **Classify** each finding: `fix`, `dismiss` or `ask`. Security, auth, billing, data, migration and concurrency are

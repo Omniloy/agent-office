@@ -12,7 +12,9 @@ path (the same formula the kit control CLIs use). Agent checkouts never live in 
   team-lanes audit [--json | --findings]
         every worktree of the clones under <team>/work/ that is not a lane (outside work/lanes): path, owner, branch,
         card, changed and untracked counts, age. Exit 1 while any exists: code checkouts live only in lanes. Read-only.
-        --findings prints the ones not yet in <team>/garden/ledger.tsv as rows for 'smells ledger add --file'.
+        --findings prints the ones not yet in <team>/garden/ledger.tsv as rows for 'smells ledger add --file' and exits 0:
+        class fix for an owner temps/<name>, ask for any other folder (no person to send it to). Clones outside
+        <team>/work/ (a full clone under temps, say) are not seen.
   team-lanes remove --slug SLUG [--force] [--dry-run]
         removes only lanes it created with exactly that slug (work/lanes/lanes.json); refuses a lane with uncommitted
         changes unless --force; evidence is never touched
@@ -161,8 +163,9 @@ def c_audit(a):
     if a.findings:
         try: seen = {os.path.realpath(l.split("\t")[4].rsplit(":", 1)[0]) for l in open(os.path.join(TD, "garden/ledger.tsv")) if l.split("\t")[3:4] == ["worktree-outside-lanes"]}
         except FileNotFoundError: seen = set()
-        print(json.dumps([{"repo": os.path.basename(r["clone"]), "pr": "-", "smell": "worktree-outside-lanes", "file": r["path"], "line": 0, "class": "fix", "card": r["card"] or "-"}
+        print(json.dumps([{"repo": os.path.basename(r["clone"]), "pr": "-", "smell": "worktree-outside-lanes", "file": r["path"], "line": 0, "class": "fix" if r["owner"].startswith("temps/") else "ask", "card": r["card"] or "-"}
                           for r in out if os.path.realpath(r["path"]) not in seen]))
+        sys.exit(0)
     elif a.json: print(json.dumps({"ok": not out, "outside": out}))
     else:
         for r in out:
