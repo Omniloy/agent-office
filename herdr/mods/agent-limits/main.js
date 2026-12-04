@@ -1,4 +1,4 @@
-// Agent limits: per account (Claude work, Claude personal, Codex) session/weekly
+// Agent limits: per account (Claude work, Claude personal, Codex, Antigravity) session/weekly
 // usage, time to reset, and spend. Accounts come from ~/.omniloy-team/team.json. After each fetch the percentages
 // and reset times (no token, no money) are saved to ~/.omniloy-team/limits.json for the office's Usage panel.
 // Open: herdr-app do tab.new --name Limits --mod agent-limits
@@ -104,8 +104,7 @@ async function loadClaude(acc) {
       status: ex.is_enabled ? "extra usage on" : "extra usage off",
     };
   }
-  const breakdown = (u.seven_day_breakdown?.rows ?? []).filter((r) => r.percent > 0).map((r) => `${r.display_name} ${r.percent}%`).join(" · ");
-  return { state: "ok", plan, rows, spend, breakdown, asOf: Date.now() };
+  return { state: "ok", plan, rows, spend, asOf: Date.now() };
 }
 
 // ---------- Codex ----------
@@ -152,15 +151,104 @@ async function loadCodex(acc) {
   return { state: "ok", plan: rl?.plan_type ?? "", rows, spend, asOf: Number(mtime) * 1000, stale: true };
 }
 
+// ---------- Antigravity ----------
+// What agy itself reports: `agy usage --json`, with the sign-in agy already has (no new login, no token read here),
+// run with the env the office starts agy with (team.json runtimes.antigravity.env, e.g. AGY_ADC_AUTH=true) and its log
+// sent to /dev/null so the poll leaves no log files and does not move ~/.gemini/antigravity-cli/cli.log.
+// On Google Cloud ADC agy has no plan quota ("no quota summary is available"): tokens are billed to the ADC quota
+// project, which is shown instead of made-up percentages.
+const AGY_BIN = "~/.local/bin/agy";
+
+// The office's accounts list may not name Antigravity: when the team has an antigravity runtime, it goes right after Codex.
+export function withAntigravity(accounts, team) {
+  const list = Array.isArray(accounts) ? accounts.slice() : [];
+  const rt = team?.runtimes?.antigravity;
+  if (!rt || list.some((a) => a.kind === "antigravity")) return list;
+  const acc = { id: "antigravity", name: "Antigravity", kind: "antigravity", env: rt.env ?? {} };
+  let at = -1;
+  list.forEach((a, i) => { if (a.kind === "codex") at = i; });
+  list.splice(at < 0 ? list.length : at + 1, 0, acc);
+  return list;
+}
+
+const agyTime = (v) => (v == null ? null : typeof v === "string" ? Date.parse(v) || null : typeof v === "number" ? (v < 1e12 ? v * 1000 : v) : v.seconds != null ? Number(v.seconds) * 1000 : null);
+
+// Quota buckets anywhere in agy's JSON: an object with remainingFraction (protobuf drops it at 0, so a bucket with an
+// id and a reset time but no fraction is used up) or a used percent. Label: the bucket's name, its group's name, its window.
+export function parseAgyUsage(json) {
+  const rows = [];
+  const walk = (o, group) => {
+    if (Array.isArray(o)) return o.forEach((x) => walk(x, group));
+    if (!o || typeof o !== "object") return;
+    const name = o.displayName ?? o.display_name;
+    const frac = o.remainingFraction ?? o.remaining_fraction;
+    const used = o.usedPercent ?? o.used_percent;
+    const reset = o.resetTime ?? o.reset_time ?? o.quotaResetTime ?? o.quota_reset_time;
+    const isBucket = typeof frac === "number" || typeof used === "number" || ((o.bucketId ?? o.bucket_id) != null && reset != null);
+    if (isBucket) {
+      const win = o.refreshWindowLabel ?? o.refresh_window_label;
+      const base = name ?? o.bucketId ?? o.bucket_id ?? group ?? "Quota";
+      const label = [group && name && group !== name ? `${group} · ${base}` : base, win ? `(${win})` : ""].filter(Boolean).join(" ");
+      const pct = typeof used === "number" ? used : Math.round((1 - (typeof frac === "number" ? frac : 0)) * 1000) / 10;
+      rows.push({ label, pct: Math.max(0, Math.min(100, pct)), reset: agyTime(reset) });
+      return;
+    }
+    for (const v of Object.values(o)) walk(v, name ?? group);
+  };
+  walk(json, null);
+  return rows;
+}
+
+async function adcProject(env) {
+  if (env.GOOGLE_CLOUD_PROJECT) return env.GOOGLE_CLOUD_PROJECT;
+  const f = env.GOOGLE_APPLICATION_CREDENTIALS || `${expand(env.CLOUDSDK_CONFIG || "~/.config/gcloud")}/application_default_credentials.json`;
+  const raw = await readTextFile(expand(f)).catch(() => null);
+  try {
+    return (raw && JSON.parse(raw).quota_project_id) || null; // only the project id is kept, nothing else from that file
+  } catch {
+    return null;
+  }
+}
+
+export async function loadAntigravity(acc) {
+  const env = acc.env ?? {};
+  const bin = expand(acc.bin ?? AGY_BIN);
+  const adc = String(env.AGY_ADC_AUTH ?? "") === "true";
+  const pairs = Object.entries(env).map(([k, v]) => `${k}=${v}`);
+  const r = await exec("env", [...pairs, bin, "--log-file", "/dev/null", "usage", "--json"]).catch((e) => ({ code: 127, stdout: "", stderr: String(e?.message ?? e) }));
+  const err = (r.stderr || r.stdout || "").trim().replace(/^Error:\s*/, "").split("\n")[0].slice(0, 120);
+  if (r.code === 0) {
+    let j;
+    try {
+      j = JSON.parse(r.stdout);
+    } catch {
+      return { state: "error", note: "Could not parse agy usage" };
+    }
+    const rows = parseAgyUsage(j);
+    const plan = adc ? "Google Cloud ADC" : (j.tier ?? j.plan ?? j.userTier ?? "");
+    if (rows.length) return { state: "ok", plan: typeof plan === "string" ? plan : "", rows, asOf: Date.now() };
+    return { state: "ok", plan: typeof plan === "string" ? plan : "", rows: [], info: "agy reports no quota buckets for this account.", asOf: Date.now() };
+  }
+  if (/no quota summary/i.test(err) && adc) {
+    const project = await adcProject(env);
+    return { state: "ok", plan: "Google Cloud ADC", rows: [], asOf: Date.now(),
+      info: `Billed per token to GCP project ${project ?? "(ADC quota project)"}; no plan quota to show.` };
+  }
+  if (/sign in/i.test(err)) return { state: "logout", note: "Not signed in. Run agy and sign in (or use Google Cloud ADC: AGY_ADC_AUTH=true)." };
+  if (r.code === 127 || /no such file|not found/i.test(err)) return { state: "logout", note: "agy not installed (~/.local/bin/agy)." };
+  return { state: "error", note: err ? `agy usage: ${err}` : `agy usage exited ${r.code}` };
+}
+
 // ---------- Snapshot for the office ----------
 // The office's Usage panel shows the same numbers without asking anyone again: after each fetch, the percentages and
 // reset times (never a token, never money) go to ~/.omniloy-team/limits.json. Written whole, then renamed.
-function snapshot(accounts, data, now = Date.now()) {
+export function snapshot(accounts, data, now = Date.now()) {
   return {
     asOf: now,
     accounts: accounts.map((a) => {
       const d = data[a.id] || {};
       return { id: a.id, name: a.name, kind: a.kind, state: d.state || "unknown", plan: d.plan || "", asOf: d.asOf || null, stale: !!d.stale,
+        ...(d.info ? { note: d.info } : {}),
         rows: (d.rows || []).filter((r) => !r.sub).map((r) => ({ label: r.label, pct: r.pct ?? null, reset: r.reset ?? null })) };
     }),
   };
@@ -188,13 +276,14 @@ export default class Limits extends View {
     cx.spawn(async (cx) => {
       try {
         const raw = await readTextFile(`${home()}/.omniloy-team/team.json`).catch(() => null);
-        const acc = raw ? JSON.parse(raw).accounts : null;
-        if (Array.isArray(acc) && acc.length) this.accounts = acc;
+        const team = raw ? JSON.parse(raw) : null;
+        const acc = team?.accounts;
+        this.accounts = withAntigravity(Array.isArray(acc) && acc.length ? acc : DEFAULT_ACCOUNTS, team);
       } catch {}
       await Promise.all(
         this.accounts.map(async (a) => {
           try {
-            this.data[a.id] = a.kind === "codex" ? await loadCodex(a) : await loadClaude(a);
+            this.data[a.id] = a.kind === "codex" ? await loadCodex(a) : a.kind === "antigravity" ? await loadAntigravity(a) : await loadClaude(a);
           } catch (e) {
             this.data[a.id] = { state: "error", note: String(e?.message ?? e).slice(0, 120) };
           }
@@ -244,7 +333,7 @@ export default class Limits extends View {
               .child(div().text_color(t.muted).child("Spend"))
               .child(div().text_color(t.foreground).child(d.spend.pct != null ? `${d.spend.used} / ${d.spend.limit}` : `${d.spend.used} · ${d.spend.limit}`)))
             .child(div().text_size(11).text_color(t.dim).child(d.spend.status))))
-        .when(!!d.breakdown, (el) => el.child(div().text_size(11).text_color(t.dim).child(`This week: ${d.breakdown}`)))
+        .when(!!d.info, (el) => el.child(div().text_size(12).text_color(t.muted).child(d.info)))
         .child(div().text_size(10.5).text_color(t.dim).child(d.stale ? `From last Codex session · ${ago(d.asOf, now)}` : `Updated ${ago(d.asOf, now)}`));
     }
     return v_flex().id(`card-${a.id}`).gap(10).p(12).rounded(8).bg(t.background).border(1).border_color(t.border).child(head).child(body);

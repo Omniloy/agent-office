@@ -24,6 +24,11 @@ try {
   await fs.writeFile(f, JSON.stringify({ asOf: now - 30 * 60000, accounts: [{ id: 'claude', name: 'Claude', kind: 'claude', state: 'ok', plan: 'max', rows: [{ label: 'Session (5h)', pct: 20, reset: now + 3 * H }] }] }));
   const l = await readLimits(f, now);
   assert.equal(l.ageMin, 30); assert.equal(l.accounts[0].rows[0].pace.state, 'on pace');
+  assert.equal(l.accounts[0].note, '');
+  // Antigravity on Google Cloud ADC: no rows, a note (the Limits tab's snapshot) comes through to the panel
+  await fs.writeFile(f, JSON.stringify({ asOf: now, accounts: [{ id: 'antigravity', name: 'Antigravity', kind: 'antigravity', state: 'ok', plan: 'Google Cloud ADC', note: 'Billed per token to GCP project p-1; no plan quota to show.', rows: [] }] }));
+  const g = (await readLimits(f, now)).accounts[0];
+  assert.equal(g.note, 'Billed per token to GCP project p-1; no plan quota to show.'); assert.deepEqual(g.rows, []);
   await fs.writeFile(f, '{broken'); assert.deepEqual(await readLimits(f, now), { missing: true });
 } finally { await fs.rm(tmp, { recursive: true, force: true }); }
 console.log('usage.test.mjs: all good');
