@@ -249,6 +249,15 @@ class Start(unittest.TestCase):
         self.assertEqual(a[4:9], ["--effort", "xhigh", "--model", "gemini-4-neon", "--dangerously-skip-permissions"])
         self.assertEqual(a[-2], "-i"); self.assertIn("You are Daniel, a developer.", a[-1])
 
+    def test_other_clis_get_the_featured_skills_note(self):
+        B = f"{self.H}/.local/bin"
+        open(f"{B}/team-skills", "w").write('#!/bin/sh\n[ "$1" = note ] && [ -n "$2" ] && echo "Featured skills on this floor: mx-tdd"\nexit 0\n'); os.chmod(f"{B}/team-skills", 0o755)
+        self.run_("daniel", "--runtime", "opencode")
+        self.assertTrue(self.terms()["daniel"]["argv"][-1].endswith("Featured skills on this floor: mx-tdd"), "Claude gets it from its hook; the others in their first message")
+        open(f"{B}/team-skills", "w").write('#!/bin/sh\necho "(no featured skills on this floor)"\n'); os.chmod(f"{B}/team-skills", 0o755)
+        self.run_("daniel", "--runtime", "opencode", "--restart")
+        self.assertNotIn("featured skills", self.terms()["daniel"]["argv"][-1])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -357,7 +357,16 @@ class Run:
         n = self.tree(f"{MSTACK}/skills", f"{d}/.claude/skills", backup=True, tokens=tok)
         n += self.tree(f"{MSTACK}/subagents", f"{d}/.claude/agents", backup=True, tokens=tok)
         self.say(f"{d}: mstack skills and helpers, {n} file(s) written to .claude/")
+        self.agents_link(d)
         self.work_dirs(d)
+    def agents_link(self, d):
+        """The same skills for every CLI, not only Claude Code: Antigravity, Codex and pi read .agents/skills (opencode
+        reads both), so <team>/.agents/skills is a link to .claude/skills: one copy, an update reaches them all. A real
+        .agents/skills folder someone made is left alone."""
+        if self.dry or os.path.lexists(f"{d}/.agents/skills"): return
+        os.makedirs(f"{d}/.agents", exist_ok=True)
+        os.symlink("../.claude/skills", f"{d}/.agents/skills")
+        self.say(f"{d}/.agents/skills -> .claude/skills (the floor's skills for Antigravity, Codex, pi, opencode)")
     def work_dirs(self, d):
         """The folders a floor works in (handovers, reports), and for a floor that writes code (a `verification` block in
         its team.json) the ones the levers write to. office-new-floor calls this for a floor built without mstack."""
