@@ -508,6 +508,7 @@ body.embed #chat { display: none !important; }`;
     card.innerHTML = `${note ? `<span class="new">${esc(note)}</span>` : ''}<div class="q">${esc(m.title || m.question)}</div>${m.title && m.title !== m.question ? `<div class="mq">${esc(m.question)}</div>` : ''}`
       + (ctx.length ? `<pre>${esc(ctx.slice(0, 6).join('\n'))}${ctx.length > 6 ? `\n… ${ctx.length - 6} líneas más en Live screen` : ''}</pre>` : '') // as written, never as a Run button
       + `<div class="acts" role="group" aria-label="${esc(m.title || m.question)}">${m.options.map((o) => `<button type="button" data-menu-answer="${esc(o)}"${multi && BOX.test(o) ? ` class="${ticked(o) ? 'on' : ''}" aria-pressed="${ticked(o)}"` : ''}>${esc(multi ? o.replace(BOX, (_, n, b) => `${n}${ticked(`${n}${b}`) ? '☑' : '☐'} `) : o)}</button>`).join('')}</div>`
+      + (m.stop ? '<div class="hint">Nothing is waiting in their terminal: these buttons do not press keys. Carry on types a message to them; Move restarts them on that runtime.</div>' : '')
       + (multi ? '<div class="hint">Varias respuestas: cada toque marca o desmarca una casilla. Para confirmar, pulsa Enter en Live screen.</div>' : free ? `<div class="hint">O escribe abajo: tu texto se envía con «${esc(free)}».</div>` : '')
       + (target ? '<button type="button" class="mlive" data-live>Live screen ›</button>' : '');
     log.append(card);

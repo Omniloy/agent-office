@@ -12,7 +12,8 @@ export function terminalId(t) {
 // What is on screen decides the id: the context (the command, the file) is part of it, so two "Do you want to
 // proceed?" in a row (a git push, then a gh pr create) are two different menus.
 export function menuInstance(t, menu) {
-  const terminal = terminalId(t), key = `${terminal}|${t && t.turn || ''}|${t && t.status_ms || ''}|${menu.question}\n${(menu.context || []).join('\n')}\n${menu.options.join('\n')}`;
+  // A stop card (stop.mjs) brings its own `sig`: its context holds a countdown and its options the accounts' use.
+  const terminal = terminalId(t), key = `${terminal}|${t && t.turn || ''}|${t && t.status_ms || ''}|${menu.sig ? `stop:${menu.sig}` : `${menu.question}\n${(menu.context || []).join('\n')}\n${menu.options.join('\n')}`}`;
   return { ...menu, id: `m${hash(key)}`, terminalId: terminal };
 }
 

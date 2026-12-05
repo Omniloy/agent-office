@@ -12,8 +12,9 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { createHub, OFFICES, withFloors } from './hub.mjs';
+import { createHub, OFFICES, OWNER_ENV, withFloors } from './hub.mjs';
 import { menuInstance, parseMenu, terminalId, maskSecrets } from './menu.mjs';
+import { menuOrStop, stopAction } from './stop.mjs';
 import { catalogueCache, readFocus, validateFocus, saveFocus } from './skills.mjs';
 import { stepOf, verifyOf } from './steps.mjs';
 import { readLimits, usageRunner } from './usage.mjs';
@@ -503,7 +504,7 @@ async function buildAgent(p, team, names, shared) {
   ]);
   if (scr.ok) {
     agent.screen = screenLines(scr.stdout);
-    const parsed = status === 'blocked' ? parseMenu(scr.stdout) : null;
+    const parsed = status === 'blocked' ? await menuOrStop(parseMenu(scr.stdout), scr.stdout, hn, stopDirs(), LIMITS_FILE) : null; // a menu, or a stop with nothing to answer (stop.mjs)
     agent.menu = parsed ? menuInstance(term, parsed) : null;
   }
   let items = [];
@@ -757,6 +758,9 @@ async function cardTokens(key) {
 // The superadmin (Zeus, ~/.omniloy-admin) sits on no floor. The Dev floor watches him too (one `hc get` per round), so
 // a question he waits on in his terminal reaches For you and the phone, and can be answered from there.
 const ADMIN_DIR = path.join(HOME, '.omniloy-admin');
+// Where a stopped person's runtimes are read (stop.mjs): this floor first, then every other floor, then the superadmin's.
+const stopDirs = () => [...new Set([TEAM_DIR, ...OFFICES.map((o) => path.join(HOME, o.dir)), ADMIN_DIR])];
+const LIMITS_FILE = path.join(HOME, '.omniloy-team', 'limits.json');
 async function adminPersona() {
   const t = await readJsonOr(path.join(ADMIN_DIR, 'team.json'), null), list = (t && t.personas) || [];
   return list.find((x) => x.herdrName === t.lead) || list[0] || null;
@@ -773,7 +777,7 @@ async function refreshAdmin() {
     status, statusSince: t ? t.status_ms : 0, statusMsg: (t && t.status && t.status.msg) || '', address: t ? t.address : '', turn: t ? t.turn : 0, menu: null, lastSaid: '' };
   if (status === 'blocked') {
     const r = await run(HC, ['read', p.herdrName, '--lines', '40']);
-    const parsed = r.ok ? parseMenu(r.stdout) : null;
+    const parsed = r.ok ? await menuOrStop(parseMenu(r.stdout), r.stdout, p.herdrName, [ADMIN_DIR, ...stopDirs()], LIMITS_FILE) : null;
     a.menu = parsed ? menuInstance(t, parsed) : null;
     if (a.menu && !a.menu.said) a.menu.said = saidOf(a);
   }
@@ -969,7 +973,7 @@ const saidOf = (a) => {
 function menuItem(p, m, { said = '', created = 0, floor = '' } = {}) {
   return { id: `menu:${p.herdrName}`, kind: 'request', from: p.herdrName, name: shortName(p.name || p.herdrName), role: p.role || '', color: p.color || '#888',
     title: m.title || m.question, question: m.question, context: m.context || [], said, body: '', options: m.options, menuId: m.id, terminalId: m.terminalId,
-    notifyId: `menu:${p.herdrName}:${m.id}`, created: new Date(created || Date.now()).toISOString(), menu: true, floor };
+    notifyId: `menu:${p.herdrName}:${m.id}`, created: new Date(created || Date.now()).toISOString(), menu: true, floor, ...(m.stop ? { stop: true } : {}) };
 }
 const personaByName = async (name) => (await loadTeam()).personas.find((p) => p.herdrName === name);
 
@@ -989,7 +993,7 @@ async function liveMenu(name) {
   if (!g.ok || !t) return { ok: false, menu: null };
   if (!t.status || !['blocked', 'error'].includes(t.status.state)) return { ok: true, menu: null }; // not waiting on anything
   const r = await run(HC, ['read', name, '--lines', '40']);
-  const parsed = r.ok ? parseMenu(r.stdout) : null;
+  const parsed = r.ok ? await menuOrStop(parseMenu(r.stdout), r.stdout, name, stopDirs(), LIMITS_FILE) : null;
   return r.ok ? { ok: true, menu: parsed ? menuInstance(t, parsed) : null, terminalId: terminalId(t) } : { ok: false, menu: null };
 }
 const menuAnswers = new Map();
@@ -1020,6 +1024,7 @@ async function answerMenu(body) {
     const live = await liveMenu(name), menu = live.menu;
     if (!live.ok || !menu || menu.id !== String(body.menuId || '') || live.terminalId !== String(body.terminalId || '')) return { code: 409, body: { error: 'That question is no longer on the screen (already answered, or it changed).', stale: true } };
     const label = String(body.text || '').trim(), m = /^(?:([1-9])\.\s)/.exec(label), digit = m && m[1];
+    if (menu.actions) return await answerStop(name, menu, digit, body); // a stop with nothing to answer: an action, no key
     if (!digit || !menu.options.includes(label)) return { code: 400, body: { error: 'That option is no longer on screen.' } };
     const n = Number(digit), keys = menu.nav ? [...Array(Math.abs(n - menu.nav)).fill(n > menu.nav ? 'down' : 'up'), 'enter'] : [digit]; // no numbers: walk the cursor there and confirm
     const key = await run(HC, ['keys', name, ...keys], { timeout: 30000 });
@@ -1061,6 +1066,22 @@ async function answerMenu(body) {
     if (menuAnswers.get(name) === lock) menuAnswers.delete(name);
     await unlock();
   }
+}
+
+// A stop card answered (stop.mjs): its options are actions. Picked by number only (the labels carry the accounts' use,
+// which may have changed since the card was painted); logged like any menu answer.
+async function answerStop(name, menu, digit, body) {
+  const action = digit && menu.actions[Number(digit) - 1], label = action ? menu.options[Number(digit) - 1] : '';
+  if (!action) return { code: 400, body: { error: 'That option is no longer on screen.' } };
+  const r = await stopAction(name, action, { env: OWNER_ENV });
+  if (!r.ok) return { code: 502, body: { error: clip(oneLine(r.error), 240) || 'That did not work; check it on Live screen.' } };
+  const a = state.agents.find((x) => x.herdrName === name);
+  if (a) { a.menu = null; if (a.status === 'blocked') { a.status = 'working'; a.nowDoing = action === 'resume' ? 'Carrying on' : 'Moving to another runtime'; } }
+  const via = ['office', 'phone', 'chat'].includes(body.via) ? body.via : 'office';
+  const log = await run(TEAM_ASK, ['menu-log', '--from', name, '--title', clip(menu.title || menu.question, 200), '--answer', label, '--body', clip((menu.context || []).join('\n'), 1500),
+    '--via', via, '--menu-id', menu.id], { timeout: 15000 });
+  scheduleRefresh();
+  return { code: 200, body: { ok: true, gone: true, sent: action === 'resume', logged: log.ok, action, ...(r.runtime ? { runtime: r.runtime } : {}), answered: { from: name, title: menu.title || menu.question, answer: label }, next: null } };
 }
 
 // Why a message did not reach someone, in words the owner can act on: "not running" only when that is the case.

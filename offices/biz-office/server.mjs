@@ -11,8 +11,12 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createHub, OFFICES, withFloors } from './hub.mjs';
+import { createHub, OFFICES, OWNER_ENV, withFloors } from './hub.mjs';
 import { menuInstance, parseMenu, terminalId } from './menu.mjs';
+import { menuOrStop, stopAction } from './stop.mjs';
+// Where a stopped person's runtimes are read (stop.mjs): this floor first, then the others.
+const stopDirs = () => [...new Set([process.env.TEAM_DIR || path.join(os.homedir(), '.omniloy-biz'), ...OFFICES.map((o) => path.join(os.homedir(), o.dir))])];
+const LIMITS_FILE = path.join(os.homedir(), '.omniloy-team', 'limits.json');
 
 const HOME = os.homedir();
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -359,7 +363,7 @@ async function buildAgent(p, team, names) {
   ]);
   if (scr.ok) {
     agent.screen = screenLines(scr.stdout);
-    const parsed = status === 'blocked' ? parseMenu(scr.stdout) : null;
+    const parsed = status === 'blocked' ? await menuOrStop(parseMenu(scr.stdout), scr.stdout, hn, stopDirs(), LIMITS_FILE) : null; // a menu, or a stop with nothing to answer
     agent.menu = parsed ? menuInstance(term, parsed) : null;
   }
   let items = [];
@@ -500,7 +504,7 @@ async function liveMenu(name) {
   if (!g.ok || !t) return { ok: false, menu: null };
   if (!t.status || !['blocked', 'error'].includes(t.status.state)) return { ok: true, menu: null }; // not waiting on anything
   const r = await run(HC, ['read', name, '--lines', '40']);
-  const parsed = r.ok ? parseMenu(r.stdout) : null;
+  const parsed = r.ok ? await menuOrStop(parseMenu(r.stdout), r.stdout, name, stopDirs(), LIMITS_FILE) : null;
   return r.ok ? { ok: true, menu: parsed ? menuInstance(t, parsed) : null, terminalId: terminalId(t) } : { ok: false, menu: null };
 }
 const menuAnswers = new Map();
@@ -510,8 +514,16 @@ async function answerMenu(body) {
   const lock = Symbol(name); menuAnswers.set(name, lock);
   try {
     const live = await liveMenu(name), menu = live.menu;
-    if (!live.ok || !menu || menu.question !== question || JSON.stringify(menu.options) !== JSON.stringify(options) || menu.id !== String(body.menuId || '') || live.terminalId !== String(body.terminalId || '')) return { code: 409, body: { error: 'The question changed; open Live screen.' } };
+    if (!live.ok || !menu || menu.question !== question || (!menu.actions && JSON.stringify(menu.options) !== JSON.stringify(options)) || menu.id !== String(body.menuId || '') || live.terminalId !== String(body.terminalId || '')) return { code: 409, body: { error: 'The question changed; open Live screen.' } };
     const label = String(body.text || '').trim(), m = /^(?:([1-9])\.\s)/.exec(label), digit = m && m[1];
+    if (menu.actions) { // a stop with nothing to answer (stop.mjs): an action, picked by number, no key pressed
+      const action = digit && menu.actions[Number(digit) - 1];
+      if (!action) return { code: 400, body: { error: 'That option is no longer on screen.' } };
+      const r = await stopAction(name, action, { env: OWNER_ENV });
+      if (!r.ok) return { code: 502, body: { error: clip(oneLine(r.error), 240) || 'That did not work; open Live screen.' } };
+      scheduleRefresh();
+      return { code: 200, body: { ok: true, gone: true, sent: action === 'resume', action } };
+    }
     if (!digit || !menu.options.includes(label)) return { code: 400, body: { error: 'That option is no longer on screen.' } };
     const n = Number(digit), keys = menu.nav ? [...Array(Math.abs(n - menu.nav)).fill(n > menu.nav ? 'down' : 'up'), 'enter'] : [digit]; // no numbers: walk the cursor there and confirm
     const key = await run(HC, ['keys', name, ...keys], { timeout: 30000 });
