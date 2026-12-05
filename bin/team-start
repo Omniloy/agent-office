@@ -115,6 +115,7 @@ def env_of(rt):
     project), as KEY=VALUE words for `env`. Only plain names and values: it is a command line, not a shell."""
     e = rt.get("env") if isinstance(rt.get("env"), dict) else {}
     return [f"{k}={v}" for k, v in e.items() if re.fullmatch(r"[A-Z_][A-Z0-9_]*", str(k)) and re.fullmatch(r"[A-Za-z0-9._:/@+=,-]*", str(v))]
+CLI_LABEL = {"codex": "Codex", "agy": "Antigravity", "opencode": "opencode", "pi": "pi", "hermes": "Hermes"}   # the tab's suffix for a CLI that is not Claude Code
 def cli_of(rt):
     b = os.path.basename(rt["argv"][0])
     return "claude" if b.startswith("claude") else b
@@ -466,7 +467,7 @@ def main(a):
             s = L.read_quiet(f"{d}/sessions.json", {}) or {}; s[who] = {"id": sid, "runtime": rtk, "at": L.now()}; L.save(f"{d}/sessions.json", s)
     tab = p.get("tabName") or (f'{p["name"].replace(" (temp)", "")} · temp' if temp else None)
     if tab or codex:
-        time.sleep(1.5); sh(f"{L.BIN}/herdr-app", "do", "tab.rename", json.dumps({"id": f"{prefix}{who}", "name": (tab or p["name"]) + (" · Codex" if codex else "")}), timeout=20)
+        time.sleep(1.5); sh(f"{L.BIN}/herdr-app", "do", "tab.rename", json.dumps({"id": f"{prefix}{who}", "name": (tab or p["name"]) + (f" · {CLI_LABEL.get(cli_of(t['runtimes'][rtk]), cli_of(t['runtimes'][rtk]))}" if codex else "")}), timeout=20)
     print(f"{who} ({p['name']}) started on {rtk}: {how}")
 
 if __name__ == "__main__": main(sys.argv[1:])
