@@ -175,29 +175,41 @@ export function withAntigravity(accounts, team) {
 const agyTime = (v) => (v == null ? null : typeof v === "string" ? Date.parse(v) || null : typeof v === "number" ? (v < 1e12 ? v * 1000 : v) : v.seconds != null ? Number(v.seconds) * 1000 : null);
 
 // Quota buckets anywhere in agy's JSON: an object with remainingFraction (protobuf drops it at 0, so a bucket with an
-// id and a reset time but no fraction is used up) or a used percent. Label: the bucket's name, its group's name, its window.
+// id and a reset time but no fraction is used up) or a used percent. A group ({name, buckets}) names its buckets.
+// Signed in with a Google plan, agy reports groups of models that share a 5-hour and a weekly limit: the first group
+// (Gemini) gives the card's main "Session (5h)" and "Weekly" rows, like Claude and Codex; other groups are sub rows.
+// A reset time at the epoch (an untouched bucket) is no reset time.
+const AGY_WINDOW = { "5h": "Session (5h)", weekly: "Weekly" };
 export function parseAgyUsage(json) {
-  const rows = [];
+  const found = [];
   const walk = (o, group) => {
     if (Array.isArray(o)) return o.forEach((x) => walk(x, group));
     if (!o || typeof o !== "object") return;
-    const name = o.displayName ?? o.display_name;
+    const name = o.displayName ?? o.display_name ?? (Array.isArray(o.buckets) ? o.name : undefined);
     const frac = o.remainingFraction ?? o.remaining_fraction;
     const used = o.usedPercent ?? o.used_percent;
     const reset = o.resetTime ?? o.reset_time ?? o.quotaResetTime ?? o.quota_reset_time;
-    const isBucket = typeof frac === "number" || typeof used === "number" || ((o.bucketId ?? o.bucket_id) != null && reset != null);
+    const isBucket = typeof frac === "number" || typeof used === "number" || ((o.bucketId ?? o.bucket_id ?? (o.window != null ? o.id : null)) != null && reset != null);
     if (isBucket) {
+      const pct = typeof used === "number" ? used : Math.round((1 - (typeof frac === "number" ? frac : 0)) * 1000) / 10;
+      const r = agyTime(reset);
+      const row = { pct: Math.max(0, Math.min(100, pct)), reset: r && r > 0 ? r : null };
+      const window = AGY_WINDOW[String(o.window ?? "").toLowerCase()];
+      if (window) return found.push({ ...row, group, window });
       const win = o.refreshWindowLabel ?? o.refresh_window_label;
       const base = name ?? o.bucketId ?? o.bucket_id ?? group ?? "Quota";
-      const label = [group && name && group !== name ? `${group} · ${base}` : base, win ? `(${win})` : ""].filter(Boolean).join(" ");
-      const pct = typeof used === "number" ? used : Math.round((1 - (typeof frac === "number" ? frac : 0)) * 1000) / 10;
-      rows.push({ label, pct: Math.max(0, Math.min(100, pct)), reset: agyTime(reset) });
+      found.push({ ...row, label: [group && name && group !== name ? `${group} · ${base}` : base, win ? `(${win})` : ""].filter(Boolean).join(" ") });
       return;
     }
     for (const v of Object.values(o)) walk(v, name ?? group);
   };
   walk(json, null);
-  return rows;
+  const first = found.find((b) => b.window)?.group;
+  const rows = found.map(({ group, window, ...r }) => !window ? r
+    : group === first ? { label: window, ...r } : { label: `${window} · ${group ?? "Other models"}`, ...r, sub: true });
+  if (first === undefined) return rows;
+  const order = (r) => (r.sub ? 2 : 0) + (String(r.label).startsWith("Session (5h)") ? 0 : 1);
+  return rows.sort((x, y) => order(x) - order(y));
 }
 
 async function adcProject(env) {
@@ -226,7 +238,7 @@ export async function loadAntigravity(acc) {
       return { state: "error", note: "Could not parse agy usage" };
     }
     const rows = parseAgyUsage(j);
-    const plan = adc ? "Google Cloud ADC" : (j.tier ?? j.plan ?? j.userTier ?? "");
+    const plan = adc ? "Google Cloud ADC" : (j.tier ?? j.plan ?? j.userTier ?? "Google account · plan quota");
     if (rows.length) return { state: "ok", plan: typeof plan === "string" ? plan : "", rows, asOf: Date.now() };
     return { state: "ok", plan: typeof plan === "string" ? plan : "", rows: [], info: "agy reports no quota buckets for this account.", asOf: Date.now() };
   }

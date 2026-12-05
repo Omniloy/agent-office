@@ -165,9 +165,11 @@ needs its own install and sign-in, which the user does in their own terminal. As
   `~/.pi/agent/models.json` under `providers.openrouter.models`, with a `thinkingLevelMap` that hides the levels the
   model ignores (team-start and the office's Setup tab offer only the levels left) and
   `compat.openRouterRouting: {"sort": "throughput"}` for the fastest provider.
-- Antigravity (`agy`): `curl -fsSL https://antigravity.google/cli/install.sh | bash`. To bill a Google Cloud project:
-  `gcloud auth application-default login --project <id>` with Vertex AI enabled there; the runtime sets
-  `AGY_ADC_AUTH=true` (`runtimes.antigravity.env`). `agy models` lists the models it can use; agy names each one
+- Antigravity (`agy`): `curl -fsSL https://antigravity.google/cli/install.sh | bash`, then run `agy` once in your own
+  terminal and sign in with the Google account that has the plan (Google AI Pro/Ultra): sessions run on its 5-hour and
+  weekly quota (Herdr's Limits tab shows them) with no per-token bill. Do not set `AGY_ADC_AUTH=true`
+  (`runtimes.antigravity.env`) unless you mean to bill a Google Cloud project per token through the gcloud ADC
+  (`gcloud auth application-default login --project <id>`, Vertex AI enabled); signed in, it would override the plan. `agy models` lists the models it can use; agy names each one
   once per level (gemini-4-neon-high), and team-start offers it as one model with those levels (`--effort`).
   Its first interactive run shows a one-time setup (theme, then Google's terms): the user runs `agy` once in their own
   terminal and finishes it, or every session started by team-start waits on that screen.
