@@ -111,3 +111,14 @@ test('answering a runtime runs team-start <name> --runtime X --restart', async (
   assert.equal((await stopAction('ana', 'shutdown', { home: n.h })).ok, false);
   assert.deepEqual(n.calls(), [], 'nothing runs for an unknown action');
 });
+
+test('a runtime whose account is signed out or broken is not offered', async () => {
+  const lim = path.join(H, 'limits-out.json');
+  fs.writeFileSync(lim, JSON.stringify({ asOf: Date.now(), accounts: [
+    { id: 'claude-work', state: 'ok', rows: [{ label: 'Weekly', pct: 50 }] },
+    { id: 'claude-personal', state: 'logout', rows: [] },
+    { id: 'codex', state: 'error', rows: [] }] }));
+  const m = await menuOrStop(parseMenu(quota('1h')), quota('1h'), 'ana', dirs, lim);
+  assert.deepEqual(m.actions, ['resume', 'runtime:claude-work']);
+});
+

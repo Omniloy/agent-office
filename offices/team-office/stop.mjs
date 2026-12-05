@@ -50,7 +50,7 @@ export async function stopContext(name, dirs, limitsFile) {
     if (!a) continue;
     const row = (l) => (a.rows || []).find((r) => r.label === l);
     const wk = row('Weekly'), s5 = row('Session (5h)');
-    usage[rt] = { weekly: wk && wk.pct != null ? Math.round(wk.pct) : null, windowFull: !!(s5 && s5.pct != null && s5.pct >= 100) };
+    usage[rt] = { weekly: wk && wk.pct != null ? Math.round(wk.pct) : null, windowFull: !!(s5 && s5.pct != null && s5.pct >= 100), unusable: ['logout', 'error'].includes(a.state) };
   }
   return { current, runtimes, names, usage };
 }
@@ -62,7 +62,7 @@ export function stopMenu(screen, ctx = {}) {
   const warn = stopLine(screen); if (!warn) return null;
   const { current = '', runtimes = [], names = {}, usage = {} } = ctx;
   const options = ['1. Tell them to carry on (after a reset, or if it was a passing error)'], actions = ['resume'];
-  for (const rt of runtimes.filter((r) => r !== current).slice(0, 8)) {
+  for (const rt of runtimes.filter((r) => r !== current && !(usage[r] || {}).unusable).slice(0, 8)) { // not signed in or broken: not offered
     const u = usage[rt] || {};
     options.push(`${options.length + 1}. Move them to ${rtName(rt, names)} now (a new conversation)${u.windowFull ? ' · its 5-hour window is used up' : ''}${u.weekly != null ? ` · ${u.weekly}% of its week used` : ''}`);
     actions.push(`runtime:${rt}`);
