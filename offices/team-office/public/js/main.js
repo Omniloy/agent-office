@@ -561,6 +561,7 @@ function answerActs(x) {
   if (x.menu) {
     const multi = isMulti(x), free = opts.find((o) => FREE.test(o)), arm = menuArming(x.menuId);
     return `<div class="acts${arm ? ' arming' : ''}" role="group" aria-label="${esc(x.title || x.question || '')}"${arm ? ` style="animation-duration:${arm}ms"` : ''}>${opts.map((o, i) => `<button type="button" class="${multi ? (ticked(o) ? 'on' : '') : i ? '' : 'pri'}" data-answer="${esc(o)}"${multi && BOX.test(o) ? ` aria-pressed="${ticked(o)}"` : ''}>${esc(multi ? o.replace(BOX, (_, n, b) => `${n}${ticked(`${n}${b}`) ? '☑' : '☐'} `) : o)}</button>`).join('')}</div>`
+      + (x.stop ? '<div class="mhint">Nothing is waiting in their terminal: these buttons do not press keys. Carry on types a message to them; Move restarts them on that runtime.</div>' : '')
       + (multi ? '<div class="mhint">Varias respuestas: cada toque marca o desmarca una casilla. Para confirmar, pulsa Enter en Live screen.</div>' : '')
       + (free ? `<div class="acts mfree" hidden><input placeholder="Tu respuesta para ${esc(x.name || '')}…" aria-label="Tu respuesta"><button type="button" class="pri" data-free="${esc(free)}">Enviar</button></div>` : '')
       + `<div class="acts"><button type="button" class="mlive" data-live="${esc(x.from)}">Live screen ›</button></div>`;

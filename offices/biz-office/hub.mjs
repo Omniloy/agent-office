@@ -16,6 +16,7 @@ import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createPeers } from './peers.mjs';
 import { menuInstance, parseMenu } from './menu.mjs';
+import { menuOrStop } from './stop.mjs';
 import { draftsRoute } from './drafts-api.mjs';
 import { busyFrom, cliOf, conversation, findSession, harnessOf, helpersOf, herdrKnows } from './convo.mjs';
 import { sessionTokens, COST_FROM } from './tokens.mjs';
@@ -289,7 +290,8 @@ async function chatLog(name, pos, known, worker) {
   const file = main ? (side ? side.file : main) : '';
   // the screen: the whole chat when it is not Claude Code, and where the menu they are stopped on is read
   const screen = live && !side && (blocked || !file) ? (await hcOut(['read', name, '--lines', file ? '40' : '80'])).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/[ \t]+$/gm, '').trim() : '';
-  const parsed = blocked && !side ? parseMenu(screen) : null;
+  // a menu, or a stop with nothing to answer (a quota, a rate limit, an API error: stop.mjs), on any CLI
+  const parsed = blocked && !side ? await menuOrStop(parseMenu(screen), screen, name, [process.env.TEAM_DIR, ...OFFICES.map((o) => path.join(HOME, o.dir)), path.join(HOME, '.omniloy-admin')], path.join(SHARED, 'limits.json')) : null;
   const menu = parsed ? menuInstance(t, parsed) : null;
   if (!file) { // not Claude Code: its own session file when convo.mjs knows the CLI, else the screen is all there is
     const other = found ? await cliLog(t, name, pos, known, kind, live, working, blocked, side ? null : menu, side, workers, found).catch(() => null) : null;
@@ -377,7 +379,7 @@ const PERSONA_SET = [
 ].join('\n');
 
 // hc tags what a program in a Herdr terminal types with that terminal's id; the office speaks for the owner, never as one
-const OWNER_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['HC_TERMINAL_ID', 'HC_SCOPE', 'HC_TERMINAL_SOCKET'].includes(k)));
+export const OWNER_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['HC_TERMINAL_ID', 'HC_SCOPE', 'HC_TERMINAL_SOCKET'].includes(k)));
 // Antigravity holds a message that arrives mid-turn until the turn ends (it can be many minutes); the owner's message
 // is meant to be read now, so the office presses agy's own "send now" key (alt+m) after typing it. Teammates' hc sends
 // are not touched: they wait for the turn, as before.
@@ -417,8 +419,8 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
       // a terminal menu: its readable title ("¿Ejecutar `git push …`?") goes to the phone; the rest lets the Dev floor list and answer it
       // push: what makes a phone notification new. The menu id also changes with Herdr's status time while the same
       // question stays on screen; the question, its context and options in this terminal and turn do not.
-      if (a.menu) return [{ id: `menu:${a.herdrName}:${a.menu.id}`, push: `menu:${a.herdrName}:${hash([a.menu.terminalId, a.turn || '', a.menu.question, ...(a.menu.context || []), ...(a.menu.options || [])].join('\n'))}`, port, kind: 'request', who: shortName(a.name || a.herdrName), name: a.name || a.herdrName, role: a.role || '', from: a.herdrName, color: a.color || '#f87171', title: clip(a.menu.title || a.menu.question, 140), created: new Date(a.statusSince || t).toISOString(),
-        menu: { id: a.menu.id, terminalId: a.menu.terminalId, question: a.menu.question, title: a.menu.title || a.menu.question, context: a.menu.context || [], options: a.menu.options, said: a.menu.said || '' } }];
+      if (a.menu) return [{ id: `menu:${a.herdrName}:${a.menu.id}`, push: `menu:${a.herdrName}:${hash([a.menu.terminalId, a.turn || '', a.menu.question, ...(a.menu.sig ? [a.menu.sig] : [...(a.menu.context || []), ...(a.menu.options || [])])].join('\n'))}`, port, kind: 'request', who: shortName(a.name || a.herdrName), name: a.name || a.herdrName, role: a.role || '', from: a.herdrName, color: a.color || '#f87171', title: clip(a.menu.title || a.menu.question, 140), created: new Date(a.statusSince || t).toISOString(),
+        menu: { id: a.menu.id, terminalId: a.menu.terminalId, question: a.menu.question, title: a.menu.title || a.menu.question, context: a.menu.context || [], options: a.menu.options, said: a.menu.said || '', ...(a.menu.stop ? { stop: true, sig: a.menu.sig, actions: a.menu.actions } : {}) } }];
       if (Date.now() - t <= 15_000) return []; // a short stop is not a wait
       return [{ id: `b${port}-${a.herdrName}-${t}`, port, kind: 'stuck', who: shortName(a.name || a.herdrName), from: a.herdrName, color: a.color || '#f87171', title: clip(a.nowDoing || a.statusMsg || 'Needs your answer in the terminal', 140), created: new Date(t).toISOString() }];
     });
