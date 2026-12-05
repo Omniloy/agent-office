@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { createPeers } from './peers.mjs';
 import { menuInstance, parseMenu } from './menu.mjs';
 import { draftsRoute } from './drafts-api.mjs';
-import { busyFrom, cliOf, conversation, findSession, harnessOf, herdrKnows } from './convo.mjs';
+import { busyFrom, cliOf, conversation, findSession, harnessOf, helpersOf, herdrKnows } from './convo.mjs';
 import { sessionTokens, COST_FROM } from './tokens.mjs';
 import { roomCostRunner, API_EQUIV } from './roomcost.mjs';
 const CHAT_TAG = '[__OWNER__ · chat] '; // what the office puts before a message typed in a person's chat tab
@@ -174,6 +174,18 @@ async function sessionLog(t) {
 // The helpers someone has running: the sub-agents and workflow agents of their Claude Code session. Each one keeps
 // its own log next to the session's (subagents/agent-<id>.jsonl, subagents/workflows/<run>/agent-<id>.jsonl).
 const logAt = new Map(); // herdrName -> { file, at }
+// Someone's helpers, whatever they run: Claude Code's sub-agents and workflow agents (workersOf), else the CLI's own
+// (convo.mjs helpersOf). The CLI's session is looked up again at most every 20 s.
+const cliAt = new Map(); // name -> { kind, file, at }
+async function helpersFor(name) {
+  const main = await logOf(name); if (main) return workersOf(main);
+  let hit = cliAt.get(name);
+  if (!hit || Date.now() - hit.at > 20_000) {
+    const t = await termOf(name), kind = t.state === 'live' ? cliOf(t) : '';
+    hit = { kind, file: kind && kind !== 'claude' ? await findSession(kind, t, name) : '', at: Date.now() }; cliAt.set(name, hit);
+  }
+  return hit.file ? helpersOf(hit.kind, hit.file) : [];
+}
 async function logOf(name) {
   const hit = logAt.get(name);
   if (hit && Date.now() - hit.at < 20_000) return hit.file;
@@ -203,19 +215,26 @@ async function termOf(name) {
   return t;
 }
 // Someone running another CLI (Codex...): its own session file, read by convo.mjs. pos counts messages.
-async function cliLog(t, name, pos, known, kind, live, working, blocked, menu) {
-  const file = await findSession(kind, t, name), items = file ? await conversation(kind, file) : null;
+// side: one of their helpers (convo.mjs helpersOf), whose own log is shown instead; its first message is its brief.
+async function cliLog(t, name, pos, known, kind, live, working, blocked, menu, side = null, workers = [], found = null) {
+  const file = side ? side.file : found ?? await findSession(kind, t, name);
+  let items = file ? await conversation(kind, file) : null;
   if (!items) return null;
-  if (live && !working && !herdrKnows(t)) working = busyFrom(items); // Herdr does not know this CLI's turns
-  const id = `${kind}:${path.basename(file)}`, first = id !== known || !pos || pos > items.length;
+  if (side) { // a Codex helper's file starts with a copy of its parent's history: only what it did itself
+    items = items.filter((x) => !x.ts || x.ts >= side.started - 2000);
+    if (side.brief && !items.some((x) => x.role === 'user')) items = [{ role: 'user', text: side.brief, ts: side.started }, ...items];
+    working = !side.done; blocked = false;
+  } else if (live && !working && !herdrKnows(t)) working = busyFrom(items); // Herdr does not know this CLI's turns
+  const id = `${kind}:${side ? side.id : path.basename(file)}`, first = id !== known || !pos || pos > items.length;
   const who = await whoIsWho(), out = [];
-  let now;
+  let now, briefed = !side;
   for (const x of first ? items.slice(-120) : items.slice(pos)) {
-    if (x.role === 'user') { const m = userMessage(x.text, x.ts, who, name); if (m) out.push(m); }
+    if (x.role === 'user' && !briefed) { briefed = true; out.push({ role: 'peer', from: 'Brief', color: '#9aa4bd', text: clipLong(x.text), ts: x.ts }); }
+    else     if (x.role === 'user') { const m = userMessage(x.text, x.ts, who, name); if (m) out.push(m); }
     else if (x.role === 'assistant') { out.push({ role: 'them', text: clipLong(x.text), ts: x.ts }); now = ''; }
     else { out.push({ role: 'step', text: x.tool || 'tool', ts: x.ts }); now = x.text; }
   }
-  return { file: id, pos: items.length, reset: first, messages: first ? out.slice(-60) : out, live, working, blocked, workers: [], ...(now !== undefined ? { now } : {}), menu, cli: kind, harness: { cli: kind, ...((await harnessOf(kind, file)) || {}) } };
+  return { file: id, pos: items.length, reset: first, messages: first ? out.slice(-60) : out, live, working, blocked, workers, ...(now !== undefined ? { now } : {}), menu, cli: kind, harness: { cli: kind, ...((await harnessOf(kind, file)) || {}) } };
 }
 const endedAt = new Map(); // log -> { key, done }
 async function endedLog(file, st) { // no "finished" mark: it is over when its last word is a closed answer
@@ -254,7 +273,7 @@ async function workersOf(file) {
   }
   return out.sort((a, b) => a.started - b.started).slice(-30);
 }
-const publicWorkers = (list) => list.map(({ file: _file, ...w }) => w);
+const publicWorkers = (list) => list.map(({ file: _file, brief: _brief, ...w }) => w);
 const doingOf = (x) => { // what a tool call is about, in a few words
   const i = x.input || {}, hint = i.description || (i.file_path && path.basename(String(i.file_path))) || i.pattern || i.query || i.url || i.skill || '';
   return `${String(x.name || '').replace(/^mcp__/, '').replace(/__/g, ' · ')}${hint ? `: ${String(hint).replace(/\s+/g, ' ').slice(0, 90)}` : ''}`;
@@ -262,16 +281,18 @@ const doingOf = (x) => { // what a tool call is about, in a few words
 async function chatLog(name, pos, known, worker) {
   const t = await termOf(name);
   const live = t.state === 'live', working = !!(t.status && t.status.state === 'working'), blocked = !!(t.status && ['blocked', 'error'].includes(t.status.state));
-  const main = live ? await sessionLog(t) : '', helpers = await workersOf(main), side = worker ? helpers.find((x) => x.id === worker) : null, workers = publicWorkers(helpers);
+  const main = live ? await sessionLog(t) : '';
+  // not Claude Code: the CLI's own session (convo.mjs) and the helpers it started, when convo.mjs knows the CLI
+  const kind = live && !main ? cliOf(t) : '', found = kind && kind !== 'claude' ? await findSession(kind, t, name) : '';
+  const helpers = main ? await workersOf(main) : await helpersOf(kind, found), side = worker ? helpers.find((x) => x.id === worker) : null, workers = publicWorkers(helpers);
   if (worker && !side) return { file: '', pos: 0, messages: [], live, working: false, blocked: false, workers, gone: true }; // that helper is no longer listed
-  const file = side ? side.file : main;
+  const file = main ? (side ? side.file : main) : '';
   // the screen: the whole chat when it is not Claude Code, and where the menu they are stopped on is read
   const screen = live && !side && (blocked || !file) ? (await hcOut(['read', name, '--lines', file ? '40' : '80'])).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/[ \t]+$/gm, '').trim() : '';
   const parsed = blocked && !side ? parseMenu(screen) : null;
   const menu = parsed ? menuInstance(t, parsed) : null;
   if (!file) { // not Claude Code: its own session file when convo.mjs knows the CLI, else the screen is all there is
-    const kind = live && !side ? cliOf(t) : '';
-    const other = kind && kind !== 'claude' ? await cliLog(t, name, pos, known, kind, live, working, blocked, menu).catch(() => null) : null;
+    const other = found ? await cliLog(t, name, pos, known, kind, live, working, blocked, side ? null : menu, side, workers, found).catch(() => null) : null;
     if (other) return other;
     return { file: '', pos: 0, messages: [], live, working, blocked, screen, workers, menu, cli: kind };
   }
@@ -752,7 +773,7 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
     }
     if (p === '/api/workers') { // the helpers each person on this floor has running: the room draws them as tiny copies of the person
       const byName = {};
-      await Promise.all(((agents ? agents() : []) || []).filter((a) => a.herdrName && a.status !== 'offline').map(async (a) => { const list = publicWorkers(await workersOf(await logOf(a.herdrName))); if (list.length) byName[a.herdrName] = list; }));
+      await Promise.all(((agents ? agents() : []) || []).filter((a) => a.herdrName && a.status !== 'offline').map(async (a) => { const list = publicWorkers(await helpersFor(a.herdrName)); if (list.length) byName[a.herdrName] = list; }));
       json(res, 200, { byName }); return true;
     }
     if (p === '/api/chat' || p.startsWith('/api/chat/')) { // a chat with one person: someone on this floor (?name=), or the superadmin above the building (no name), the same from every floor

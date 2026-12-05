@@ -9,7 +9,7 @@ import path from 'node:path';
 const H = fs.mkdtempSync(path.join(os.tmpdir(), 'convo-'));
 process.env.CODEX_HOME = path.join(H, 'codex'); process.env.PI_CODING_AGENT_DIR = path.join(H, 'pi');
 process.env.HERMES_HOME = path.join(H, 'hermes'); process.env.AGY_HOME = path.join(H, 'agy'); process.env.XDG_DATA_HOME = path.join(H, 'share');
-const { busyFrom, cliOf, findSession, conversation, harnessOf } = await import('./convo.mjs');
+const { busyFrom, cliOf, findSession, conversation, harnessOf, helpersOf } = await import('./convo.mjs');
 const { DatabaseSync } = await import('node:sqlite');
 const T0 = Date.now(), cwd = path.join(H, 'team'); fs.mkdirSync(cwd);
 const term = { cwd, created_ms: T0 - 5000 };
@@ -148,3 +148,70 @@ test('the model and reasoning level each session last used', async () => {
 const splitDb = (x) => x.slice(0, x.lastIndexOf('@'));
 
 test.after(() => fs.rmSync(H, { recursive: true, force: true }));
+
+test('Antigravity: a conversation that later quotes someone else\'s start message is still not theirs', async () => {
+  const d = path.join(H, 'agy', 'brain', 'quoter', '.system_generated', 'logs'); fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, 'transcript_full.jsonl'), jl([
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: iso(T0), content: '<USER_REQUEST>\nYour Herdr name is `lead`. go\n</USER_REQUEST>' },
+    { step_index: 1, source: 'MODEL', type: 'GENERIC', created_at: iso(T0), content: 'their handover says: Your Herdr name is `dan`. carry on' }]));
+  assert.equal(await findSession('agy', term, 'dan'), '');
+  assert.match(await findSession('agy', term, 'lead'), /quoter/);
+});
+
+// Helpers: the sub-agents a session started, from each CLI's own record (convo.mjs helpersOf)
+const AG = path.join(H, 'agy-helpers'), PID = '11111111-1111-1111-1111-111111111111';
+const agyConv = (id, rows) => { const d = path.join(AG, 'brain', id, '.system_generated', 'logs'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'transcript_full.jsonl'), jl(rows)); return path.join(d, 'transcript_full.jsonl'); };
+const fromParent = (pid, brief) => ({ step_index: 0, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', created_at: iso(T0 - 60_000), content: `<SYSTEM_MESSAGE>\n[Message] timestamp=x sender=${pid} priority=MESSAGE_PRIORITY_HIGH content=${brief}\n</SYSTEM_MESSAGE>` });
+const parentFile = agyConv(PID, [{ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: iso(T0), content: '<USER_REQUEST>\nYour Herdr name is `ines`.\n</USER_REQUEST>' }]);
+const C1 = '22222222-2222-2222-2222-222222222222', C2 = '33333333-3333-3333-3333-333333333333', C3 = '44444444-4444-4444-4444-444444444444';
+agyConv(C1, [fromParent(PID, 'Investigate (since Dec 3) repo A\nthen write it up'), { step_index: 1, type: 'PLANNER_RESPONSE', created_at: iso(T0), tool_calls: [{ name: 'run_command', args: { CommandLine: 'gh api x' } }] }]);
+agyConv(C2, [fromParent(PID, 'Check repo B'), { step_index: 1, type: 'PLANNER_RESPONSE', created_at: iso(T0), content: 'Summary: B is fine' }]);
+agyConv(C3, [fromParent('99999999-9999-9999-9999-999999999999', 'not ours')]);
+const age = (f, ms) => { const t = new Date(Date.now() - ms); fs.utimesSync(f, t, t); };
+
+test('Antigravity helpers: children whose first message is from the parent; done when their turn ended', async () => {
+  age(path.join(AG, 'brain', C2, '.system_generated', 'logs', 'transcript_full.jsonl'), 60_000);
+  const w = await helpersOf('agy', parentFile);
+  assert.deepEqual(w.map((x) => [x.label, x.done]), [['Investigate repo A', false], ['Check repo B', true]], 'the "(since …)" aside is dropped from the label');
+  assert.equal(w[0].type, 'subagent'); assert.match(w[0].brief, /then write it up/);
+  assert.deepEqual((await conversation('agy', w[0].file)).map((x) => x.text), ['Running gh api x']);
+});
+
+test('Antigravity helpers: its own index, when there, says whose they are and whether they run', async () => {
+  const db = new DatabaseSync(path.join(AG, 'conversation_summaries.db'));
+  db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT, status TEXT, not_fully_idle NUMERIC, killed NUMERIC)');
+  const ins = db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)');
+  ins.run(C1, PID, 'CASCADE_RUN_STATUS_IDLE', 0, 0); ins.run(C2, PID, 'CASCADE_RUN_STATUS_RUNNING', 1, 0); db.close();
+  assert.deepEqual((await helpersOf('agy', parentFile)).map((x) => [x.label, x.done]), [['Investigate repo A', true], ['Check repo B', false]]);
+  fs.rmSync(path.join(AG, 'conversation_summaries.db'));
+});
+
+test('Codex helpers: rollouts that name the parent thread; done on task_complete; nickname and path as the label', async () => {
+  const d = new Date(), dir = path.join(H, 'codex', 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
+  fs.mkdirSync(dir, { recursive: true });
+  const roll = (n, payload, rest = []) => { const f = path.join(dir, n); fs.writeFileSync(f, jl([{ timestamp: iso(T0 - 60_000), type: 'session_meta', payload: { timestamp: iso(T0 - 60_000), ...payload } }, ...rest])); return f; };
+  const parent = roll('rollout-p.jsonl', { id: 'thread-p', cwd, originator: 'codex-tui' });
+  roll('rollout-a.jsonl', { id: 'thread-a', parent_thread_id: 'thread-p', agent_nickname: 'Turing', agent_path: '/root/red_test', agent_role: 'worker' },
+    [{ timestamp: iso(T0), type: 'event_msg', payload: { type: 'task_started' } }]);
+  roll('rollout-b.jsonl', { id: 'thread-b', source: { subagent: { thread_spawn: { parent_thread_id: 'thread-p', agent_nickname: 'Popper', agent_path: '/root/safety' } } } },
+    [{ timestamp: iso(T0), type: 'event_msg', payload: { type: 'task_started' } }, { timestamp: iso(T0), type: 'event_msg', payload: { type: 'task_complete' } }]);
+  roll('rollout-c.jsonl', { id: 'thread-c', parent_thread_id: 'thread-other' });
+  const w = await helpersOf('codex', parent);
+  assert.deepEqual(w.map((x) => [x.label, x.type, x.done]).sort(), [['Popper · safety', '', true], ['Turing · red_test', 'worker', false]]);
+});
+
+test('opencode helpers: sessions with the parent_id; done when the last answer did not stop for a tool', async () => {
+  const f = path.join(H, 'oc-helpers.db'), db = new DatabaseSync(f);
+  db.exec('CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, time_created INTEGER, time_updated INTEGER); CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT)');
+  const s = db.prepare('INSERT INTO session VALUES (?, ?, ?, ?, ?)'), m = db.prepare('INSERT INTO message VALUES (?, ?, ?)');
+  s.run('ses_a', 'ses_p', 'Find the config (@explore subagent)', T0 - 60_000, T0 - 60_000); m.run('m1', 'ses_a', JSON.stringify({ role: 'assistant', time: { completed: 1 }, finish: 'stop' }));
+  s.run('ses_b', 'ses_p', 'Map the UI (@explore subagent)', T0 - 60_000, T0 - 60_000); m.run('m2', 'ses_b', JSON.stringify({ role: 'assistant', time: { completed: 1 }, finish: 'tool-calls' }));
+  s.run('ses_c', 'ses_x', 'Elsewhere', T0, T0); db.close();
+  assert.deepEqual((await helpersOf('opencode', `${f}@ses_p`)).map((x) => [x.label, x.type, x.done, x.file.endsWith('@' + (x.done ? 'ses_a' : 'ses_b'))]),
+    [['Find the config', 'explore', true, true], ['Map the UI', 'explore', false, true]]);
+});
+
+test('helpers: none for a CLI without sub-agents or without a session', async () => {
+  assert.deepEqual(await helpersOf('pi', '/nope'), []); assert.deepEqual(await helpersOf('agy', ''), []);
+});
+

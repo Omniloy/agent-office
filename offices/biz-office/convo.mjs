@@ -162,6 +162,13 @@ const agyCall = (c) => {
   const word = /read|view/i.test(n) ? 'Reading' : /write|edit|replace|create/i.test(n) ? 'Editing' : /search|grep|find/i.test(n) ? 'Searching' : /list/i.test(n) ? 'Listing' : n.replace(/_/g, ' ');
   return { role: 'tool', tool: n, text: `${word} ${clip(oneLine(/^\//.test(what) ? path.basename(what) : what), 60)}`.trim() };
 };
+const firstAgyInput = (head) => {
+  for (const line of head.split('\n')) {
+    let o; try { o = JSON.parse(line); } catch { continue; }
+    if (o.type === 'USER_INPUT') return String(o.content || '');
+  }
+  return '';
+};
 const agy = {
   async find(t, name) {
     const brain = path.join(process.env.AGY_HOME || path.join(HOME, '.gemini', 'antigravity-cli'), 'brain'), since = (t.created_ms || 0) - 120_000, cands = [];
@@ -170,7 +177,8 @@ const agy = {
       if (st && st.mtimeMs >= since) cands.push({ f, m: st.mtimeMs });
     }
     cands.sort((a, b) => b.m - a.m);
-    for (const c of cands.slice(0, 40)) if (namesThem(await headOf(c.f, 200_000).catch(() => ''), name)) return c.f;
+    // only the first message counts: a conversation that later quotes someone else's start message is not theirs
+    for (const c of cands.slice(0, 40)) if (namesThem(firstAgyInput(await headOf(c.f, 200_000).catch(() => '')), name)) return c.f;
     return '';
   },
   parse(text) {
@@ -394,4 +402,113 @@ export async function harnessOf(kind, file) {
 export async function findSession(kind, t, name) {
   const r = READERS[kind]; if (!r) return '';
   try { return (await r.find(t, name)) || ''; } catch { return ''; }
+}
+
+// ---------------------------------------------------------------- helpers: the sub-agents a session started
+// Claude Code's are read in hub.mjs (workersOf). For the others, each CLI's own record of a child session:
+//   Antigravity  a conversation whose first step is a message from the parent conversation (sender=<parent id>);
+//                done when its turn ends (a last answer with no tool call)
+//   Codex        a rollout whose session_meta names the parent (parent_thread_id); done on task_complete. Its file
+//                starts with a copy of the parent's history: the chat shows only what came after `started`
+//   opencode     a session with parent_id; done when its last answer finished with something other than a tool call
+//   Hermes       a session with parent_session_id (when the database has that column); done when it has ended_at
+//   pi           has no sub-agents of its own
+// One shape for all: { id, kind: 'agent', label, type, done, started, ended, file, brief }, like hub.mjs's workersOf;
+// finished more than 10 minutes ago or silent for 6 hours: left out. `file` is what conversation(kind, file) reads.
+const HOUR6 = 6 * 3600e3, idleDone = (idle) => idle > 45 * 60e3;
+const keep = (w, now) => !(w.done && now - (w.ended || 0) > 10 * 60e3);
+const tailOf = async (file, bytes = 64_000) => { const st = await fs.stat(file); return (await readRange(file, Math.max(0, st.size - bytes), st.size)).toString('utf8'); };
+const childHead = new Map(); // child file -> { parent, label, brief, born, role }
+async function headOnce(f, make) {
+  let h = childHead.get(f);
+  if (!h) { h = await make().catch(() => null) || { parent: '' }; childHead.set(f, h); if (childHead.size > 2000) childHead.delete(childHead.keys().next().value); }
+  return h;
+}
+const HELPERS = {
+  async agy(file, now) {
+    // agy's own index (conversation_summaries.db: parent_conversation_id, run status) when it is there; else the
+    // conversations whose first step is a message from the parent, done when their turn ended
+    const home = path.resolve(file, '..', '..', '..', '..', '..'), brain = path.join(home, 'brain'), pid = path.basename(path.resolve(file, '..', '..', '..')), out = [];
+    let index = null; const db = await openDb(path.join(home, 'conversation_summaries.db'));
+    if (db) { try { index = new Map(db.prepare('SELECT conversation_id AS id, status, not_fully_idle AS busy, killed FROM conversation_summaries WHERE parent_conversation_id = ?').all(pid).map((r) => [r.id, r])); } catch { index = null; } finally { db.close(); } }
+    for (const id of index ? [...index.keys()] : await fs.readdir(brain).catch(() => [])) {
+      if (id === pid) continue;
+      const f = path.join(brain, id, '.system_generated', 'logs', 'transcript_full.jsonl'), st = await fs.stat(f).catch(() => null);
+      if (!st || now - st.mtimeMs > HOUR6) continue;
+      const h = await headOnce(f, async () => {
+        const head = await headOf(f, 64_000), first = head.slice(0, head.indexOf('\n') + 1 || head.length);
+        const o = JSON.parse(first), c = String(o.content || ''), m = /sender=([0-9a-f-]{36})[^\n]*?content=([\s\S]*?)(?:<\/SYSTEM_MESSAGE>|$)/.exec(c);
+        if (!m) return { parent: '', born: Date.parse(o.created_at) || st.birthtimeMs };
+        const brief = m[2].trim(), lead = oneLine(brief.split('\n')[0].replace(/\s*\([^)]*\)/g, ''));
+        return { parent: m[1], brief, label: clip(lead, 90), born: Date.parse(o.created_at) || st.birthtimeMs };
+      });
+      const row = index && index.get(id);
+      if (!row && h.parent !== pid) continue;
+      let done = !!(row && row.killed) || idleDone(now - st.mtimeMs);
+      if (!done && row) done = !/RUNNING/.test(row.status || '') && !Number(row.busy);
+      else if (!done && now - st.mtimeMs > 6000) {
+        const lines = (await tailOf(f).catch(() => '')).split('\n').filter(Boolean);
+        let last = null; for (let i = lines.length - 1; i >= 0 && !last; i--) { try { last = JSON.parse(lines[i]); } catch { /* cut */ } }
+        done = !!last && last.type === 'PLANNER_RESPONSE' && !(Array.isArray(last.tool_calls) && last.tool_calls.length);
+      }
+      out.push({ id: id.replace(/-/g, '').slice(0, 24), kind: 'agent', label: h.label || 'helper', type: 'subagent', done, started: h.born, ended: done ? st.mtimeMs : 0, file: f, brief: h.brief });
+    }
+    return out;
+  },
+  async codex(file, now) {
+    const meta = (f) => headOnce(f, async () => {
+      const head = await headOf(f, 400_000), p = JSON.parse(head.slice(0, head.indexOf('\n'))).payload || {};
+      const sp = (p.source && p.source.subagent && p.source.subagent.thread_spawn) || {};
+      const nick = p.agent_nickname || sp.agent_nickname || '', where = path.basename(String(p.agent_path || sp.agent_path || ''));
+      return { self: p.id || '', parent: p.parent_thread_id || sp.parent_thread_id || '', label: [nick, where].filter(Boolean).join(' · ') || 'helper', role: p.agent_role || sp.agent_role || '', born: Date.parse(p.timestamp) || 0 };
+    });
+    const me = await meta(file); if (!me.self) return [];
+    const root = path.join(process.env.CODEX_HOME || path.join(HOME, '.codex'), 'sessions'), out = [];
+    for (let back = 0; back < 3; back++) {
+      const d = new Date(now - back * 86400000);
+      const dir = path.join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
+      for (const n of await fs.readdir(dir).catch(() => [])) {
+        if (!n.endsWith('.jsonl')) continue;
+        const f = path.join(dir, n); if (f === file) continue;
+        const st = await fs.stat(f).catch(() => null); if (!st || now - st.mtimeMs > HOUR6) continue;
+        const h = await meta(f); if (h.parent !== me.self) continue;
+        let done = idleDone(now - st.mtimeMs);
+        if (!done) { const t = await tailOf(f).catch(() => ''); done = t.lastIndexOf('"type":"task_complete"') > t.lastIndexOf('"type":"task_started"'); }
+        out.push({ id: h.self.replace(/-/g, '').slice(0, 24), kind: 'agent', label: h.label, type: h.role, done, started: h.born || st.birthtimeMs, ended: done ? st.mtimeMs : 0, file: f });
+      }
+    }
+    return out;
+  },
+  async opencode(x, now) {
+    const [file, id] = splitId(x); const db = await openDb(file); if (!db) return [];
+    try {
+      return db.prepare('SELECT id, title, time_created AS c, time_updated AS u FROM session WHERE parent_id = ? AND time_updated >= ?').all(id, now - HOUR6).map((r) => {
+        let done = idleDone(now - r.u);
+        if (!done && now - r.u > 6000) {
+          const m = db.prepare("SELECT data FROM message WHERE session_id = ? AND json_extract(data, '$.role') = 'assistant' ORDER BY id DESC LIMIT 1").get(r.id);
+          let d = {}; try { d = JSON.parse((m && m.data) || '{}'); } catch { /* none */ }
+          done = !!(d.time && d.time.completed) && d.finish !== 'tool-calls';
+        }
+        return { id: String(r.id).replace(/[^A-Za-z0-9]/g, '').slice(-24), kind: 'agent', label: clip(oneLine(String(r.title || 'helper').replace(/\s*\(@\w+ subagent\)$/, '')), 90), type: (/\(@(\w+) subagent\)/.exec(r.title || '') || [])[1] || '', done, started: r.c, ended: done ? r.u : 0, file: `${file}@${r.id}` };
+      });
+    } catch { return []; } finally { db.close(); }
+  },
+  async hermes(x, now) {
+    const [file, id] = splitId(x); const db = await openDb(file); if (!db) return [];
+    try {
+      const cols = db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
+      if (!cols.includes('parent_session_id')) return [];
+      const ended = cols.includes('ended_at') ? 'ended_at' : 'NULL', title = cols.includes('title') ? 'title' : 'NULL';
+      return db.prepare(`SELECT id, ${title} AS title, started_at AS s, ${ended} AS e, (SELECT MAX(timestamp) FROM messages WHERE session_id = sessions.id) AS u FROM sessions WHERE parent_session_id = ?`).all(id).map((r) => {
+        const u = Math.round((r.u || r.e || r.s || 0) * 1000); if (now - u > HOUR6) return null;
+        const done = !!r.e || idleDone(now - u);
+        const label = r.title || firstUser(db, "SELECT content AS t FROM messages WHERE session_id = ? AND role = 'user' ORDER BY id LIMIT 1", r.id) || 'helper';
+        return { id: String(r.id).replace(/[^A-Za-z0-9]/g, '').slice(-24), kind: 'agent', label: clip(oneLine(label), 90), type: '', done, started: Math.round((r.s || 0) * 1000), ended: done ? u : 0, file: `${file}@${r.id}` };
+      }).filter(Boolean);
+    } catch { return []; } finally { db.close(); }
+  },
+};
+export async function helpersOf(kind, file, now = Date.now()) {
+  const f = HELPERS[kind]; if (!f || !file) return [];
+  try { return (await f(file, now)).filter((w) => keep(w, now)).sort((a, b) => a.started - b.started).slice(-30); } catch { return []; }
 }
