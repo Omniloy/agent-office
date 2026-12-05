@@ -55,6 +55,11 @@ class T(unittest.TestCase):
             for s in ("mx-statechart/scripts/statechart", "mx-show-me-your-work/scripts/log.sh", "mx-mode/scripts/watch-pr/watch-pr", "mx-mode/scripts/worktree-audit.sh"):
                 self.assertTrue(os.access(f"{d}/{s}", os.X_OK), (rel, s))
             self.assertFalse(os.access(f"{d}/mx-help/SKILL.md", os.X_OK))
+    def test_every_cli_sees_the_floor_skills(self):
+        for rel in self.FLOORS.values():
+            link = f"{H}/{rel}/.agents/skills"
+            self.assertEqual(os.readlink(link), "../.claude/skills", rel)
+            self.assertTrue(os.path.isfile(f"{link}/mx-mode/SKILL.md"), rel)
     def test_misc_has_no_jira_block(self):
         t = json.load(open(f"{H}/.omniloy-misc/team.json")); self.assertNotIn("jira", t); self.assertIn("localBoard", t)
     def test_absent_runtime_falls_back(self):

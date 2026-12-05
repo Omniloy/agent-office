@@ -333,6 +333,15 @@ def skill_env(p, rtk, rt):
     if not off or cli_of(rt) != "opencode": return []
     return ["OPENCODE_CONFIG_CONTENT=" + json.dumps({"permission": {"skill": {n: "deny" for n in off}}}, separators=(",", ":"))]
 
+def featured_note(d):
+    """The floor's featured-skills note (`team-skills note <team dir>`), or "" when there is none or it fails."""
+    exe = program("team-skills")
+    if not exe: return ""
+    try: r = subprocess.run([exe, "note", d], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+    except Exception: return ""
+    t = (r.stdout or "").strip()
+    return "" if r.returncode or not t or t.startswith("(no featured skills") else t
+
 def plan(d, t, p, temp, rtk, fresh, term):
     """(argv, how, Claude session id or None, a first message to type in once it is up or None)"""
     rt = t["runtimes"][rtk]; n = p["herdrName"]; team = L.short(d)
@@ -342,6 +351,8 @@ def plan(d, t, p, temp, rtk, fresh, term):
     else: kick = (p.get("kickoff") or KICKOFF).replace("{team}", team)
     if rt.get("promptFromFile"):   # any CLI but Claude Code: the instructions and the start message are its first message
         first = f"Your Herdr name is `{n}`.\n\n" + instructions(p) + "\n\n" + kick
+        note = featured_note(d)   # what Claude Code gets from team-skills' SessionStart hook; other CLIs have no hook
+        if note: first += "\n\n" + note
         how = f"new conversation ({os.path.basename(argv[0])} starts fresh)"
         if rt.get("firstMessage") == "type": return argv, how + "; the first message is typed in once it is up", None, first
         return argv + ([rt["promptFlag"], first] if rt.get("promptFlag") else [first]), how, None, None
