@@ -66,6 +66,23 @@ test('agy usage --json: buckets with a remaining fraction become used % rows wit
   assert.deepEqual(mod.parseAgyUsage({}), []);
 });
 
+test('agy signed in to a Google plan: the first model group gives the main 5-hour and weekly rows, others are sub rows', () => {
+  const rows = mod.parseAgyUsage({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [
+    { name: 'Gemini Models', buckets: [
+      { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.986, reset_time: '2026-12-12T20:24:11Z' },
+      { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', reset_time: '2026-12-06T01:24:11Z' }, // fraction dropped at 0: used up
+    ] },
+    { name: 'Claude and GPT models', buckets: [
+      { id: '3p-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' },
+    ] },
+  ] } } });
+  assert.deepEqual(rows, [
+    { label: 'Session (5h)', pct: 100, reset: Date.parse('2026-12-06T01:24:11Z') },
+    { label: 'Weekly', pct: 1.4, reset: Date.parse('2026-12-12T20:24:11Z') },
+    { label: 'Weekly · Claude and GPT models', pct: 0, reset: null, sub: true }, // an epoch reset is no reset
+  ]);
+});
+
 test('Antigravity on Google Cloud ADC: no made-up percentages, the GCP project it is billed to', async () => {
   const calls = [];
   H.exec = async (cmd, args) => { calls.push([cmd, ...args]); return { code: 1, stdout: '', stderr: 'Error: no quota summary is available for this account\n' }; };
