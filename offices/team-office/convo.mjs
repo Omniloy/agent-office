@@ -24,7 +24,8 @@ export function cliOf(t) {
 
 // Is this session the one started for `name`? team-start writes "Your Herdr name is `name`" into the first message of
 // any CLI that is not Claude Code, and an AGENTS.md written by hand usually says "You are name".
-const namesThem = (text, name) => text.includes(`Herdr name is \`${name}\``) || new RegExp(`You are \\**${name}\\**[\\s.,:]`).test(text);
+// Only the first "Herdr name is" counts: a temp's start message names the temp, then quotes the person it copies.
+const namesThem = (text, name) => { const m = /Herdr name is `([^`]+)`/.exec(text); return m ? m[1] === name : new RegExp(`You are \\**${name}\\**[\\s.,:]`).test(text); };
 
 // ---------------------------------------------------------------- Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl
 const codexHead = new Map(); // file -> { cwd, tui, named: Set of names checked }
@@ -58,18 +59,23 @@ const codex = {
         const f = path.join(dir, n), st = await fs.stat(f).catch(() => null);
         if (!st || st.mtimeMs < since) continue;
         let h = codexHead.get(f);
-        if (!h) {
+        // read again while the file is still shorter than a head: one seen in its first second has no first message yet
+        if (!h || (h.size < 400_000 && st.size > h.size)) {
           const head = await headOf(f).catch(() => ''), first = head.slice(0, head.indexOf('\n') + 1 || head.length);
           let meta = {}; try { meta = JSON.parse(first).payload || {}; } catch { /* not a session */ }
-          h = { cwd: meta.cwd || '', tui: !/exec/i.test(`${meta.originator || ''} ${meta.source || ''}`), head, born: Date.parse(meta.timestamp) || st.birthtimeMs };
-          codexHead.set(f, h); if (codexHead.size > 400) codexHead.delete(codexHead.keys().next().value);
+          const sub = !!(meta.parent_thread_id || (meta.source && typeof meta.source === 'object' && meta.source.subagent) || meta.thread_source === 'subagent');
+          h = { cwd: meta.cwd || '', tui: !/exec/i.test(`${meta.originator || ''} ${typeof meta.source === 'string' ? meta.source : ''}`), sub, head, size: st.size, born: Date.parse(meta.timestamp) || st.birthtimeMs };
+          codexHead.delete(f); codexHead.set(f, h); if (codexHead.size > 400) codexHead.delete(codexHead.keys().next().value);
         }
-        if (h.tui) cands.push({ f, m: st.mtimeMs, h });
+        // a sub-agent's rollout starts with a copy of its parent's history (their name included): never the person's own
+        if (h.tui && !h.sub) cands.push({ f, m: st.mtimeMs, h });
       }
     }
     cands.sort((a, b) => b.m - a.m);
     // the one that names them, else the newest started in their terminal's folder after the terminal was
-    return (cands.find((c) => namesThem(c.h.head, name)) || cands.find((c) => c.h.cwd === t.cwd && c.h.born >= since) || {}).f || '';
+    // the one that names them, else the newest started in their terminal's folder after the terminal was that names
+    // nobody (an AGENTS.md session): one started for someone else is never theirs
+    return (cands.find((c) => namesThem(c.h.head, name)) || cands.find((c) => c.h.cwd === t.cwd && c.h.born >= since && !/Herdr name is `/.test(c.h.head)) || {}).f || '';
   },
   parse(text) {
     const out = [];

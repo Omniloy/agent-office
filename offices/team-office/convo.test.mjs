@@ -215,3 +215,21 @@ test('helpers: none for a CLI without sub-agents or without a session', async ()
   assert.deepEqual(await helpersOf('pi', '/nope'), []); assert.deepEqual(await helpersOf('agy', ''), []);
 });
 
+test('Codex: a temp quoting the person it copies, a sub-agent with the parent\'s history, a session seen in its first second', async () => {
+  const d = new Date(), dir = path.join(H, 'codex', 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
+  fs.mkdirSync(dir, { recursive: true });
+  const t2 = { cwd: path.join(H, 'team2'), created_ms: T0 - 5000 }; fs.mkdirSync(t2.cwd, { recursive: true });
+  const meta = (id, extra = {}) => ({ timestamp: iso(T0), type: 'session_meta', payload: { id, timestamp: iso(T0), cwd: t2.cwd, originator: 'codex-tui', ...extra } });
+  const said = (text) => ({ timestamp: iso(T0), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } });
+  const put = (n, rows) => { const f = path.join(dir, n); fs.writeFileSync(f, jl(rows)); return f; };
+  const temp = put('rollout-temp.jsonl', [meta('t-temp'), said('Your Herdr name is `dev7`.\n\nYou are Dev. Your Herdr name is `dev`.')]);
+  const lead = put('rollout-lead.jsonl', [meta('t-lead'), said('Your Herdr name is `lead`. go')]);
+  put('rollout-lead-sub.jsonl', [meta('t-sub', { parent_thread_id: 't-lead', source: { subagent: { thread_spawn: { parent_thread_id: 't-lead' } } } }), said('Your Herdr name is `lead`. go')]);
+  const fresh = put('rollout-dev.jsonl', [{ ...meta('t-dev'), payload: { ...meta('t-dev').payload, timestamp: iso(T0 - 600_000) } }]); // started before the terminal: the fallback cannot pick it
+  assert.equal(await findSession('codex', t2, 'dev'), '', 'the temp quotes them, but it is not theirs; their own has no first message yet');
+  fs.appendFileSync(fresh, jl([said('Your Herdr name is `dev`. go')]));
+  assert.equal(await findSession('codex', t2, 'dev'), fresh, 'read again once it grew');
+  assert.equal(await findSession('codex', t2, 'dev7'), temp);
+  assert.equal(await findSession('codex', t2, 'lead'), lead, 'never the sub-agent that copied their history');
+});
+
