@@ -190,6 +190,7 @@ export function parseAgyUsage(json) {
     const used = o.usedPercent ?? o.used_percent;
     const reset = o.resetTime ?? o.reset_time ?? o.quotaResetTime ?? o.quota_reset_time;
     const isBucket = typeof frac === "number" || typeof used === "number" || ((o.bucketId ?? o.bucket_id ?? (o.window != null ? o.id : null)) != null && reset != null);
+    if (isBucket && o.disabled === true) return;   // a bucket that does not apply now (the group's weekly limit is hit): its 0% would read as room left
     if (isBucket) {
       const pct = typeof used === "number" ? used : Math.round((1 - (typeof frac === "number" ? frac : 0)) * 1000) / 10;
       const r = agyTime(reset);
@@ -397,7 +398,7 @@ export function snapshot(accounts, data, now = Date.now()) {
       const d = data[a.id] || {};
       return { id: a.id, name: a.name, kind: a.kind, state: d.state || "unknown", plan: d.plan || "", asOf: d.asOf || null, stale: !!d.stale,
         ...(d.info ? { note: d.info } : {}),
-        rows: (d.rows || []).filter((r) => !r.sub).map((r) => ({ label: r.label, pct: r.pct ?? null, reset: r.reset ?? null })) };
+        rows: (d.rows || []).map((r) => ({ label: r.label, pct: r.pct ?? null, reset: r.reset ?? null, ...(r.sub ? { sub: true } : {}) })) };
     }),
   };
 }
