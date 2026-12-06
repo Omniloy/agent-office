@@ -116,11 +116,13 @@
     "antigravity": {
       "argv": [
         "agy",
+        "--model",
+        "gemini-4-neon",
         "--dangerously-skip-permissions"
       ],
       "promptFromFile": true,
       "promptFlag": "-i",
-      "notes": "Antigravity CLI (agy; curl -fsSL https://antigravity.google/cli/install.sh | bash). Runs on the Google plan (AI Pro/Ultra) signed in with `agy` (no per-token bill). Never set AGY_ADC_AUTH=true: that bills the gcloud ADC project per token. The person's instructions go in as the first message (-i)."
+      "notes": "Antigravity CLI (agy; curl -fsSL https://antigravity.google/cli/install.sh | bash). Runs on the Google plan (AI Pro/Ultra) signed in with `agy` (no per-token bill). Never set AGY_ADC_AUTH=true: that bills the gcloud ADC project per token. The person's instructions go in as the first message (-i). It starts on Gemini 4 Neon (--model): agy's own /model is saved as the default for every later session, so a model is always passed."
     }
   },
   "gmailAccount": ""
