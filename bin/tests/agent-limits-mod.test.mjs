@@ -182,3 +182,18 @@ test('no account is read as Claude unless it is one; a busy usage API (429) keep
   assert.equal(mod.keepOnBusy(prev, fresh), fresh);
   assert.ok(!src.includes('this.data[a.id] = a.kind === "codex"'));
 });
+
+test('a model group used up for the week reaches the office; a bucket that does not apply is not "0% used"', () => {
+  const live = { command: { data: { groups: [
+    { name: 'Gemini Models', buckets: [
+      { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.4987950026988983, reset_time: '2026-12-12T22:05:12Z' },
+      { id: 'gemini-5h', window: '5h', remaining_fraction: 1, reset_time: '2026-12-06T14:12:16Z' }] },
+    { name: 'Claude and GPT models', buckets: [
+      { id: '3p-weekly', window: 'weekly', remaining_fraction: 0, reset_time: '2026-12-12T23:07:50Z' },
+      { id: '3p-5h', window: '5h', disabled: true, remaining_fraction: 1 }] }] } } };
+  const rows = mod.parseAgyUsage(live);
+  assert.deepEqual(rows.map((r) => [r.label, r.pct, !!r.sub]), [
+    ['Session (5h)', 0, false], ['Weekly', 50.1, false], ['Weekly · Claude and GPT models', 100, true]]);
+  const snap = mod.snapshot([{ id: 'antigravity', name: 'Antigravity', kind: 'agy' }], { antigravity: { state: 'ok', rows } });
+  assert.deepEqual(snap.accounts[0].rows.map((r) => [r.label, r.pct, !!r.sub]), rows.map((r) => [r.label, r.pct, !!r.sub]), 'per-model rows are written for the office too');
+});

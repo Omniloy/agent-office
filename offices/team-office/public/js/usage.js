@@ -30,7 +30,7 @@ html.phone #usage .pp { width: 100vw; height: 100dvh; max-height: none; border-r
 #usage .acc { margin: 8px 0 12px; } #usage .acc .nm { font-weight: 600; font-size: 14px; } #usage .acc .nm small { font-weight: 400; color: var(--muted, #8d97b0); margin-left: 6px; }
 #usage .q { margin: 8px 0; } #usage .q .l { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
 #usage .q .bar { height: 7px; border-radius: 4px; background: rgba(255,255,255,.08); margin: 5px 0 3px; overflow: hidden; } #usage .q .bar i { display: block; height: 100%; border-radius: 4px; background: #4ade80; }
-#usage .q .bar i.w { background: #fbbf24; } #usage .q .bar i.r { background: #f87171; }
+#usage .q .bar i.w { background: #fbbf24; } #usage .q .bar i.r { background: #f87171; } #usage .q.sub { padding-left: 10px; opacity: .85; } #usage .q.sub .l { font-size: 12px; }
 #usage .q .p { font-size: 12px; color: var(--muted, #8d97b0); } #usage .q .p.bad { color: #fca5a5; }
 #usage .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 #usage .grid div { padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.04); } #usage .grid b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
@@ -66,7 +66,7 @@ html.phone #usage .pp { width: 100vw; height: 100dvh; max-height: none; border-r
             : pc.state === 'on pace' ? `on pace · about ${pc.atReset}% at reset · resets in ${span(r.reset - Date.now())}`
               : pc.state === 'runs out' ? `runs out ${at(pc.runsOutAt)} at this pace · resets in ${span(pc.resetsIn)}`
                 : pc.state === 'at cap' ? `at the cap · resets in ${span(pc.resetsIn)}` : 'reset due';
-          parts.push(`<div class="q"><div class="l"><span>${esc(r.label)}</span><b>${r.pct == null ? '—' : `${Math.round(r.pct)}%`}</b></div><div class="bar"><i class="${cls}" style="width:${p}%"></i></div><div class="p${pc && ['runs out', 'at cap'].includes(pc.state) ? ' bad' : ''}">${esc(pt)}</div></div>`);
+          parts.push(`<div class="q${r.sub ? ' sub' : ''}"><div class="l"><span>${esc(r.label)}</span><b>${r.pct == null ? '—' : `${Math.round(r.pct)}%`}</b></div><div class="bar"><i class="${cls}" style="width:${p}%"></i></div><div class="p${pc && ['runs out', 'at cap'].includes(pc.state) ? ' bad' : ''}">${esc(pt)}</div></div>`);
         }
         parts.push('</div>');
       }
