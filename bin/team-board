@@ -23,6 +23,7 @@ Evidence gate (only when team.json has "localBoard": {..., "evidenceGate": true}
   Passed (Verification) runs `team-evidence check KEY` and is refused (exit 3) until the evidence is complete. A move
   of a Feature or Implementation card with a repo-<name> label into Ready for development runs
   `team-verify ready-check KEY` (the kit rule). Rejected and Duplicated are never gated.
+  With `localBoard.taskValidation: true` and the evidence gate enabled, Task Validation is gated and appears on the Dev Board.
   team-board move KEY 'Status' --override "reason"   __OWNER__'s only: moves anyway, writes the comment
         "GATE OVERRIDE: reason" and a line in <team>/board/gate-overrides.jsonl."""
 import sys, json, os, re, fcntl, datetime, shutil, subprocess
@@ -67,12 +68,28 @@ TYPES = CFG.get("types") or {
     "Validation": [("Validation Plan", N), ("Approved Plan", N), ("In Progress", I), ("Issues", I), ("Validated", D)],
     "Verification": [("Discovery", N), ("Ready for development", N), ("Test Design", I), ("In execution", I), ("Failed", I), ("Passed", D), ("Rejected", D), ("Duplicated", D)],
 }
+TASK_VALIDATION = CFG.get("taskValidation") is True and bool(CFG.get("evidenceGate")) and "Task" in TYPES
+if TASK_VALIDATION and "Validation" not in dict(TYPES["Task"]):
+    task_statuses = TYPES["Task"]
+    position = next((i + 1 for i, (status, _) in enumerate(task_statuses) if status == "Verification"), len(task_statuses))
+    TYPES["Task"] = [*task_statuses[:position], ("Validation", I), *task_statuses[position:]]
 BOARDS = {
     "product": {"name": "Product board", "types": ["Validation", "Feature", "Implementation"],
                 "columns": [("Later", ["Later"]), ("Next", ["Next"]), ("Discovery", ["Discovery", "Validation Plan"]), ("Ready for development", ["Ready for development", "Approved Plan"]), ("In Progress", ["In Progress", "Issues", "Reopened"]), ("Verification", ["Verification"]), ("Validation", ["Validation"]), ("Ready for release", ["Ready for release"]), ("Released", ["Released", "Validated", "Rejected"])]},
     "dev": {"name": "Dev Board", "types": ["Task", "Bug", "Verification", "Sub-task"],
             "columns": [("To Do", ["Discovery", "Reopened"]), ("Ready for development", ["Ready for development"]), ("In Progress", ["In Progress", "Blocked", "Test Design", "In execution", "Failed"]), ("Verification", ["Verification"]), ("Finished", ["Done", "Passed", "Rejected", "Duplicated"])]},
 }
+if TASK_VALIDATION:
+    BOARDS["dev"]["columns"].insert(-1, ("Validation", ["Validation"]))
+
+def board_status(view, card):
+    status = card["status"]
+    if view != "dev" or status != "Validation":
+        return status
+    if card["type"] != "Task":
+        return None
+    return status if TASK_VALIDATION else "Verification"
+
 def now(): return datetime.datetime.now().isoformat(timespec="seconds")
 def cat(c): return dict(TYPES.get(c["type"], [])).get(c["status"], I)
 def tname(t):
@@ -209,7 +226,8 @@ def search(d, jql):
     return sorted(hits, key=keyf, reverse=desc)
 # ---- the evidence gate (opt-in: localBoard.evidenceGate)
 GATED = {"Feature": {"Validation", "Ready for release", "Released"}, "Implementation": {"Validation", "Ready for release", "Released"},
-         "Task": {"Done"}, "Bug": {"Done"}, "Sub-task": {"Done"}, "Verification": {"Passed"}}
+         "Task": {"Done", "Validation"} if TASK_VALIDATION else {"Done"},
+         "Bug": {"Done"}, "Sub-task": {"Done"}, "Verification": {"Passed"}}
 OVERRIDE = None
 def tool(n):
     e = os.environ.get(n.upper().replace("-", "_") + "_BIN")   # TEAM_EVIDENCE_BIN / TEAM_VERIFY_BIN, for tests
@@ -335,7 +353,7 @@ elif c == "board":
         b = BOARDS.get(w) or sys.exit("boards: " + ", ".join(BOARDS))
         print(f'== {b["name"]} ({CFG.get("name", PRE)}, local) ==')
         for col, sts in b["columns"]:
-            rows = [(k, x) for k, x in cards.items() if x["type"] in b["types"] and x["status"] in sts]
+            rows = [(k, x) for k, x in cards.items() if x["type"] in b["types"] and board_status(w, x) in sts]
             print(f"{col} ({len(rows)})")
             for k, x in sorted(rows, key=lambda r: int(r[0].rsplit("-", 1)[1])): print(f'  {k:9} {x["type"]:14} {x["summary"][:90]}' + (f'  [{x["status"]}]' if x["status"] != col else ""))
 elif c == "info":
