@@ -1,0 +1,3 @@
+#!/bin/zsh
+# MarIA team: same launcher, other team folder.  omniloy-maria start|stop|ls|runtime
+OMNILOY_TEAM_DIR="$HOME/.omniloy-maria" exec "$HOME/.local/bin/omniloy-team" "$@"

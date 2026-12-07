@@ -1,0 +1,3 @@
+#!/bin/zsh
+# OlivIA team: same launcher, other team folder.  omniloy-olivia start|stop|ls|runtime
+OMNILOY_TEAM_DIR="$HOME/.omniloy-olivia" exec "$HOME/.local/bin/omniloy-team" "$@"

@@ -90,5 +90,5 @@ else echo "skip OlivIA comparison (no ~/.omniloy-olivia board or no old team-boa
 FH="$T/home"; for n in olivia misc; do mkdir -p "$FH/.omniloy-$n"; P=$(echo "$n" | tr a-z A-Z | cut -c1-3); echo "{\"name\":\"$n\",\"localBoard\":{\"prefix\":\"$P\",\"name\":\"$n\"}}" > "$FH/.omniloy-$n/team.json"; done
 (cd /tmp && env -u TEAM_DIR HOME="$FH" "$BIN/team-board" info >/dev/null 2>&1); [ $? != 0 ] && ok "two boards, no TEAM_DIR, cwd /tmp: refused (the case omniloy-team now prevents)" || no "two boards without TEAM_DIR were not refused"
 (cd /tmp && HOME="$FH" TEAM_DIR="$FH/.omniloy-misc" "$BIN/team-board" info 2>&1 | grep -q MIS) && ok "two boards, TEAM_DIR set, cwd /tmp: the right board" || no "TEAM_DIR did not pick the board"
-grep -q '"env",f"TEAM_DIR={TEAM}"' "$BIN/omniloy-team" && ok "omniloy-team exports TEAM_DIR to every person it starts" || no "omniloy-team does not set TEAM_DIR"
+grep -q '"team-start")' "$BIN/omniloy-team" && grep -q '"env", f"TEAM_DIR={d}"' "$BIN/team-start" && ok "omniloy-team starts people through team-start, which exports TEAM_DIR to each" || no "omniloy-team/team-start do not set TEAM_DIR"
 echo "$pass passed, $fail failed"; [ "$fail" = 0 ]

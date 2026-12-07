@@ -1,0 +1,3 @@
+#!/bin/zsh
+# Research Lab: same launcher, other team folder.  omniloy-research start|stop|ls|runtime
+OMNILOY_TEAM_DIR="$HOME/.omniloy-research" exec "$HOME/.local/bin/omniloy-team" "$@"

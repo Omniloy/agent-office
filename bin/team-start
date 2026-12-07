@@ -439,10 +439,11 @@ def main(a):
         die(f"{who} is running ({term.get('agent') or 'a session'}). To end that session and start again: team-start {who}"
             f"{' --runtime ' + rtk if rtk != p.get('runtime') else ''} --restart (have them write their handover first: their jobs end with it)")
     argv, how, sid, typein = plan(d, t, p, temp, rtk, "--fresh" in flags, term)
+    cenv, argv = L.context_env_argv(t, p, argv)   # the floor's and the person's context settings, if any (nothing set: unchanged)
     prefix = t.get("tabPrefix", "team-"); codex = bool(t["runtimes"][rtk].get("promptFromFile"))
     if "--dry" in flags:
         print(f"{who} ({p['name']}) on {rtk}: {how}" + (" after ending the running session" if live(term) else ""))
-        print("  cwd " + L.short(d) + "\n  " + " ".join(x if len(x) < 80 else x[:60] + "…" for x in [*skill_env(p, rtk, t["runtimes"][rtk]), *argv])); return
+        print("  cwd " + L.short(d) + "\n  " + " ".join(x if len(x) < 80 else x[:60] + "…" for x in [*skill_env(p, rtk, t["runtimes"][rtk]), *cenv, *argv])); return
     if rtk != p.get("runtime") or changed: save_runtime(d, who, temp, rtk, model, effort)
     if live(term) and not stop(who): die(f"{who}'s session did not end (hc kill {who}); nothing was started")
     sh(HC, "kill", who)   # a finished terminal with the same name would take the name
@@ -452,7 +453,7 @@ def main(a):
     exe = program(argv[0])
     if not exe: die(f"{argv[0]} is not installed (not on PATH, nor in the usual npm, nvm, bun or uv folders): install it, or put its full path in the runtime's argv")
     argv = [exe, *argv[1:]]
-    r = sh(HC, "run", "--bg", "--keep", "--no-parent", "--name", who, "--cwd", d, *labels, "--", "env", f"TEAM_DIR={d}", *env_of(t["runtimes"][rtk]), *skill_env(p, rtk, t["runtimes"][rtk]), *argv)
+    r = sh(HC, "run", "--bg", "--keep", "--no-parent", "--name", who, "--cwd", d, *labels, "--", "env", f"TEAM_DIR={d}", *env_of(t["runtimes"][rtk]), *skill_env(p, rtk, t["runtimes"][rtk]), *cenv, *argv)
     if r.returncode: die(f"{who} did not start: {(r.stderr or r.stdout).strip()[:300]}")
     if typein:   # a CLI that takes no first message on its command line: type it in once it is up
         typed = False

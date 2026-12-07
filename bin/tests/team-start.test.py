@@ -195,6 +195,30 @@ class Start(unittest.TestCase):
         self.assertEqual(temp[:3], ["env", f"TEAM_DIR={self.D}", "/somewhere/claude"]); self.assertFable(temp)
         self.assertEqual(other[other.index("--model") + 1], "claude-opus-5-5", "not a temp: its command line as parked")
 
+    def omniloy_team(self, *a, team=None):
+        return subprocess.run([sys.executable, f"{ROOT}/bin/omniloy-team", "start", *a], env={**self.env, "OMNILOY_TEAM_DIR": team or self.D},
+                              capture_output=True, text=True, timeout=60)
+
+    def test_omniloy_team_start_goes_through_team_start(self):
+        r = self.omniloy_team("daniel", "--dry"); self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("cwd ", r.stdout); self.assertFalse(os.path.exists(f"{self.H}/terms.json"), "--dry starts nobody")
+        self.assertIn("unknown option", self.omniloy_team("daniel", "--restart").stderr)
+        r = self.omniloy_team("daniel"); self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual(self.terms()["daniel"]["argv"][:2], ["env", f"TEAM_DIR={self.D}"]); self.assertIn("started", r.stdout)
+        self.assertIn("already running", self.omniloy_team("daniel").stdout)
+        # a name team-start finds on another floor: refused, nothing started there
+        M = f"{self.H}/.omniloy-misc"; os.makedirs(M); shutil.copy(f"{self.D}/team.json", f"{M}/team.json")
+        os.remove(f"{self.H}/terms.json")
+        r = self.omniloy_team("daniel", team=M); self.assertIn("another floor", r.stdout); self.assertFalse(os.path.exists(f"{self.H}/terms.json"))
+
+    def test_context_settings_reach_the_launch(self):
+        t = json.load(open(f"{self.D}/team.json")); t["context"] = {"claudeaiConnectors": False}; t["personas"][0]["context"] = {"autoCompactWindow": 200000}
+        json.dump(t, open(f"{self.D}/team.json", "w"))
+        self.run_("daniel"); a = self.terms()["daniel"]["argv"]
+        self.assertIn("ENABLE_CLAUDEAI_MCP_SERVERS=false", a); self.assertLess(a.index("ENABLE_CLAUDEAI_MCP_SERVERS=false"), a.index("claude"))
+        self.assertEqual(a[a.index("--settings") + 1], '{"autoCompactWindow": 200000}')
+        self.run_("lucia"); self.assertNotIn("--settings", self.terms()["lucia"]["argv"], "the person's own setting only")
+
     def test_pi_offers_each_model_the_levels_pi_gives_it(self):
         os.makedirs(f"{self.H}/.pi/agent"); json.dump(PI_MODELS, open(f"{self.H}/.pi/agent/models.json", "w"))
         pi = {r["key"]: r for r in json.loads(self.run_("daniel", "--info").stdout)["runtimes"]}["pi"]
