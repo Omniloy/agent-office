@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { createHub, OFFICES, OWNER_ENV, withFloors } from './hub.mjs';
 import { menuInstance, parseMenu, terminalId } from './menu.mjs';
 import { menuOrStop, stopAction } from './stop.mjs';
+import { catalogueCache, readFocus, validateFocus, saveFocus } from './skills.mjs'; // the floor's highlighted skills panel
+import { readLimits, usageRunner } from './usage.mjs'; // the Usage panel
 // Where a stopped person's runtimes are read (stop.mjs): this floor first, then the others.
 const stopDirs = () => [...new Set([process.env.TEAM_DIR || path.join(os.homedir(), '.omniloy-biz'), ...OFFICES.map((o) => path.join(os.homedir(), o.dir))])];
 const LIMITS_FILE = path.join(os.homedir(), '.omniloy-team', 'limits.json');
@@ -30,6 +32,7 @@ const TOKEN = process.env.OFFICE_TOKEN || crypto.randomBytes(18).toString('hex')
 const LOCAL_BIN = path.join(HOME, '.local', 'bin');
 process.env.PATH = `${LOCAL_BIN}:${process.env.PATH || ''}`;
 const bin = (n) => (existsSync(path.join(LOCAL_BIN, n)) ? path.join(LOCAL_BIN, n) : n);
+const usageNow = usageRunner(bin('team-usage'), process.env); // bin/team-usage, in the background, at most every 10 min
 const HC = bin('hc');
 const expand = (p) => (p && p.startsWith('~') ? path.join(HOME, p.slice(1)) : p);
 
@@ -462,6 +465,10 @@ function readBody(req) {
     req.on('error', reject);
   });
 }
+// Every skill the agents can load (name and description only), read again at most every 5 minutes or on 'refresh' (also the floor's own and the enabled plugins').
+const skillCatalogue = catalogueCache({ skillsDir: path.join(HOME, '.claude', 'skills'), floorSkillsDir: path.join(TEAM_DIR, '.claude', 'skills'), codexDirs: [path.join(HOME, '.codex', 'skills'), path.join(HOME, '.agents', 'skills')],
+  pluginsFile: path.join(HOME, '.claude', 'plugins', 'installed_plugins.json'), settingsFile: path.join(HOME, '.claude', 'settings.json') });
+
 // Pending requests for __OWNER__ (written by `team-ask`); the office shows them and can answer.
 const TEAM_ASK = bin('team-ask');
 const TEAM_DRAFT = bin('team-draft');
@@ -595,6 +602,35 @@ const server = http.createServer(async (req, res) => {
     if (token !== TOKEN) return json(res, 401, { error: 'bad token' });
     if (await hub.route(req, res, p)) return;
     if (await term.route(req, res, p, url)) return;
+    if (p === '/api/skills' || p === '/api/skills/focus') { // the floor's highlighted skills: the owner's page only (the guest listener refuses it)
+      const team = await loadTeam().catch(() => null), people = team ? team.personas.length : 0;
+      if (req.method === 'GET' && p === '/api/skills') {
+        const catalogue = await skillCatalogue(url.searchParams.has('refresh')), f = await readFocus(TEAM_DIR);
+        return json(res, 200, { catalogue, focus: f.skills, updatedAt: f.updatedAt, people, floor: team ? team.name || '' : '' });
+      }
+      if (req.method !== 'POST' || p !== '/api/skills/focus') return json(res, 405, { error: 'method not allowed' });
+      if (!String(req.headers['content-type'] || '').includes('application/json')) return json(res, 415, { error: 'json only' });
+      let body;
+      try { body = await readBody(req); } catch { return json(res, 400, { error: 'the body is not JSON, or too large' }); }
+      const v = validateFocus(body, await skillCatalogue(true));
+      if (v.error) return json(res, 400, { error: v.error });
+      let saved;
+      try { saved = await saveFocus(TEAM_DIR, v.skills); } catch (e) { return json(res, 409, { error: clip(oneLine(e.message), 240) }); }
+      let told = null;
+      if (body.notify === true && team) { // only when the owner ticks "Avisar al equipo ahora": the same outbox as a queued chat message
+        const text = v.skills.length
+          ? `Nota del owner: han cambiado las skills destacadas de esta planta (${v.skills.map((x) => x.id).join(', ')}). Están en PROTOCOL.md, sección «Skills destacadas en esta planta»: úsalas siempre que la tarea encaje. Las demás skills siguen disponibles como siempre.`
+          : 'Nota del owner: esta planta ya no tiene skills destacadas (sección quitada de PROTOCOL.md).';
+        const rs = await Promise.all(team.personas.map((x) => run(bin('team-deliver'), [x.herdrName, text, '--source', 'office'], { timeout: 30_000 })));
+        told = { ok: rs.filter((r) => r.ok).length, failed: rs.filter((r) => !r.ok).length };
+      }
+      return json(res, 200, { ok: true, focus: saved.focus.skills, updatedAt: saved.focus.updatedAt, people, protocolChanged: saved.protocolChanged, told });
+    }
+    if (req.method === 'GET' && p === '/api/usage') { // the Usage panel: numbers only (usage.mjs); this floor has no Jira cards, so nothing to count as verified
+      const u = usageNow();
+      return json(res, 200, { usage: u.data, usageAt: u.at, computing: u.computing, error: u.error, limits: await readLimits(LIMITS_FILE),
+        verified: { open: 0, passed: 0, failed: 0 }, floor: path.basename(TEAM_DIR).replace(/^\.omniloy-/, '') });
+    }
 
     if (p === '/api/state') return json(res, 200, state);
     if (p === '/api/stream') {

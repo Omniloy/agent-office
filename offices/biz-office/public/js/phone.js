@@ -3,7 +3,7 @@
 //   bottom bar   Office · Team · For you · Board · More, in thumb reach
 //   sheets       a person, the inbox, a card, the feed: all come up from the bottom, one at a time
 //   the room     one finger turns, two fingers move and pinch to zoom, a tap picks the nearest person (world.js)
-// The same file runs in both office apps, so every element it uses is optional.
+// The same file runs in the three office apps, so every element it uses is optional.
 const root = document.documentElement;
 if (root.classList.contains('phone')) start();
 
@@ -162,7 +162,8 @@ function start() {
     $('#board-sub').textContent = done ? '' : 'stopped first';
     body.innerHTML = list.length ? list.map((c) => {
       const s = done ? 'done' : st[c.key] || 'idle', who = c.owner ? o.personName(c.owner) : '';
-      const sub = done ? [who, c.status].filter(Boolean).join(' · ') : `${who}${c.waiting ? ` · waiting for ${c.waiting}` : ` · ${WORD[s]}`}`;
+      const vf = c.verify && c.verify.state !== 'open' ? ` · ${c.verify.state === 'passed' ? '✓' : '✗'} ${c.verify.key}` : ''; // as on the wall (steps.mjs)
+      const sub = done ? [who, c.status].filter(Boolean).join(' · ') : `${who}${c.waiting ? ` · waiting for ${c.waiting}` : ` · ${WORD[s]}`}${c.step && c.step.label ? ` · ${c.step.label}` : ''}${vf}`;
       const age = !done && (c.waiting ? c.waitingSince || c.since : c.since);
       return `<button type="button" class="prow2 ${s}" data-key="${esc(c.key)}"><i></i><span>${esc(c.title || c.summary || c.key)}</span><em>${age ? esc(o.agoOf(age)) : ''}</em><small><b>${esc(c.key)}</b>${esc(sub)}</small></button>`;
     }).join('') : '<div class="pempty">No cards here.</div>';
