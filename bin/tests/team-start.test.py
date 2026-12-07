@@ -195,6 +195,21 @@ class Start(unittest.TestCase):
         self.assertEqual(temp[:3], ["env", f"TEAM_DIR={self.D}", "/somewhere/claude"]); self.assertFable(temp)
         self.assertEqual(other[other.index("--model") + 1], "claude-opus-5-5", "not a temp: its command line as parked")
 
+    def test_turning_a_floor_on_starts_a_cli_that_reads_its_prompt_after_a_flag(self):
+        # office-floor on -> office-up --revive: Antigravity takes its first message only after -i (a bare argument is
+        # an error and the session ends at once); the reason they were started leads that message
+        t = json.load(open(f"{self.D}/team.json"))
+        t["runtimes"]["antigravity"] = {"argv": ["agy", "--model", "gemini-4-neon"], "promptFromFile": True, "promptFlag": "-i"}
+        t["personas"][0]["runtime"] = "antigravity"; json.dump(t, open(f"{self.D}/team.json", "w"))
+        open(f"{self.H}/.local/bin/agy", "w").write("#!/bin/sh\n"); os.chmod(f"{self.H}/.local/bin/agy", 0o755)
+        r = subprocess.run([sys.executable, f"{ROOT}/bin/office-up", "--team", self.D, "--revive", "daniel", "--note", "Your floor was turned on again."],
+                           env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        a = self.terms()["daniel"]["argv"]; i = a.index("-i")
+        self.assertEqual(a[i - 2:i], ["--model", "gemini-4-neon"]); self.assertEqual(len(a), i + 2, "the message is the one value after -i")
+        self.assertTrue(a[i + 1].startswith("Your Herdr name is `daniel`."), a[i + 1][:80])
+        self.assertIn("Your floor was turned on again.", a[i + 1]); self.assertIn("You are Daniel, a developer.", a[i + 1])
+
     def omniloy_team(self, *a, team=None):
         return subprocess.run([sys.executable, f"{ROOT}/bin/omniloy-team", "start", *a], env={**self.env, "OMNILOY_TEAM_DIR": team or self.D},
                               capture_output=True, text=True, timeout=60)

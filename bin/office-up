@@ -123,6 +123,12 @@ for team, t, _ in L.teams(admin=True):   # the floors and the admin
         if not name or (name not in REVIVE and (not x or not dead(x))): continue
         rt = t["runtimes"].get(p.get("runtime"))
         if not rt: log(f"{name}: unknown runtime {p.get('runtime')}, skipped"); continue
+        if rt.get("promptFromFile"):   # any CLI but Claude Code: team-start builds its command (how its first message goes in: agy's -i...)
+            msg = NOTE + ("\n\n" + SAY[name] if name in SAY else "")
+            r = sh(sys.executable, os.path.join(os.path.dirname(os.path.realpath(__file__)), "team-start"), name, "--note", msg, *(["--dry"] if DRY else []))
+            out = (r.stdout + r.stderr).strip()
+            log(f"{name} ({p.get('name')}): " + (out.splitlines()[0] if r.returncode == 0 and out else f"FAILED {out[:300]}"))
+            n += r.returncode == 0; continue
         mk = lambda r: [s.replace("{slug}", p["slug"]).replace("{teamDir}", team) for s in r["argv"]]
         argv = mk(rt); when, sid, rk = 0, None, p.get("runtime")
         if not rt.get("promptFromFile"):  # newest conversation on any Claude account; resume it on the account that holds it
