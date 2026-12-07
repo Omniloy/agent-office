@@ -871,12 +871,22 @@ body.embed #chat { display: none !important; }`;
     const p = sl.at + ins.length; slashClose(); ta.focus(); ta.setSelectionRange(p, p); grow();
   }
   slashEl.id = 'chat-slash';
-  slashEl.addEventListener('pointerdown', (e) => e.preventDefault()); // the box keeps the focus (and a phone its keyboard)
-  slashEl.addEventListener('click', (e) => { const o = e.target.closest('[data-i]'); if (o) slashPick(Number(o.dataset.i)); });
+  // A tap on a phone: the box can lose the focus before the tap lands (iOS moves it on touch, whatever pointerdown
+  // says), and its blur used to empty the list first. Pick on the lifted finger (not after a scroll of the list), and
+  // close on blur only a moment later, when the focus did not come back and nothing was picked.
+  let down = null;
+  slashEl.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, t: Date.now() }; if (e.pointerType === 'mouse') e.preventDefault(); }); // a mouse: the box keeps the focus
+  slashEl.addEventListener('mousedown', (e) => e.preventDefault());
+  slashEl.addEventListener('pointerup', (e) => {
+    const d = down; down = null; const o = e.target.closest('[data-i]');
+    if (!o || !d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10) return; // a scroll of the list, not a tap
+    e.preventDefault(); slashPick(Number(o.dataset.i));
+  });
+  slashEl.addEventListener('click', (e) => { const o = e.target.closest('[data-i]'); if (o && sl) slashPick(Number(o.dataset.i)); }); // keyboard, assistive tech
   ta.addEventListener('input', slashCheck);
   ta.addEventListener('keyup', (e) => { if (/^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) slashCheck(); });
   ta.addEventListener('click', slashCheck);
-  ta.addEventListener('blur', slashClose);
+  ta.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== ta) slashClose(); }, 350));
   $('form', box).addEventListener('submit', slashClose);
   addEventListener('keydown', (e) => { // first, before the box's Enter-sends and the attachments: with the list up, Enter and Tab pick
     if (!sl || e.target !== ta || e.isComposing) return;
