@@ -34,6 +34,10 @@ three can run on this machine, and then keep the same contract.
 How to tell: `uname -sm` (or `systeminfo` on Windows), memory (`sysctl hw.memsize`, `free -h`), GPU (`nvidia-smi`).
 If a short sentence takes more than about 3 seconds to come back, drop to the next row.
 
+Note: `gradium/phonon-40m-multilingual` is a text-to-speech model (it speaks, it does not transcribe), so it cannot
+be the weak-machine engine here. It would be the right piece if the office should later read answers aloud. It is
+gated: see "Models that need an account".
+
 ## Install
 
 Use a dedicated environment so nothing else on the machine changes. `uv` is the simplest on all three systems.
