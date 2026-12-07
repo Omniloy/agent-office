@@ -9,6 +9,7 @@
   team-start <who> --model M --effort E     the model and reasoning level for their runtime (saved; "" = the CLI's default)
   team-start <who> --info                   as JSON: their runtime, model and level, and what each runtime offers
   team-start <who> --dry                    print what it would run, change nothing
+  team-start <who> --note TEXT              why they are being started (a reboot, their floor turned on): leads their first message
   team-start ls                             everyone it can start: floor, runtime, running or not
 
 <who> is a Herdr name (gonzalo, gonzalo8). The runtimes are the team's own (`runtimes` in its team.json: claude,
@@ -343,7 +344,7 @@ def featured_note(d):
     t = (r.stdout or "").strip()
     return "" if r.returncode or not t or t.startswith("(no featured skills") else t
 
-def plan(d, t, p, temp, rtk, fresh, term):
+def plan(d, t, p, temp, rtk, fresh, term, note=None):
     """(argv, how, Claude session id or None, a first message to type in once it is up or None)"""
     rt = t["runtimes"][rtk]; n = p["herdrName"]; team = L.short(d)
     argv = [s.replace("{slug}", p.get("agentSlug") or p["slug"]).replace("{teamDir}", d) for s in rt["argv"]]
@@ -351,14 +352,14 @@ def plan(d, t, p, temp, rtk, fresh, term):
     if temp: kick = p.get("kickoff") or TEMP_KICKOFF.format(name=n, of=p.get("of", ""), ticket=p.get("ticket", ""), team=team, why="")
     else: kick = (p.get("kickoff") or KICKOFF).replace("{team}", team)
     if rt.get("promptFromFile"):   # any CLI but Claude Code: the instructions and the start message are its first message
-        first = f"Your Herdr name is `{n}`.\n\n" + instructions(p) + "\n\n" + kick
+        first = f"Your Herdr name is `{n}`.\n\n" + instructions(p) + "\n\n" + (note + "\n\n" if note else "") + kick
         note = featured_note(d)   # what Claude Code gets from team-skills' SessionStart hook; other CLIs have no hook
         if note: first += "\n\n" + note
         how = f"new conversation ({os.path.basename(argv[0])} starts fresh)"
         if rt.get("firstMessage") == "type": return argv, how + "; the first message is typed in once it is up", None, first
         return argv + ([rt["promptFlag"], first] if rt.get("promptFlag") else [first]), how, None, None
     sid = None if fresh else resume_id(argv[0], d, p, temp, term)
-    if sid: return argv + ["--resume", sid, RESUMED.format(name=n, lead=t.get("lead") or "your lead")], f"resumed conversation {sid[:8]}", sid, None
+    if sid: return argv + ["--resume", sid, note or RESUMED.format(name=n, lead=t.get("lead") or "your lead")], f"resumed conversation {sid[:8]}", sid, None
     sid = str(uuid.uuid4())
     return argv + ["--session-id", sid, kick], "new conversation" + (" (--fresh)" if fresh else " (none of theirs on this account)"), sid, None
 
@@ -438,7 +439,7 @@ def main(a):
     if live(term) and "--restart" not in flags:
         die(f"{who} is running ({term.get('agent') or 'a session'}). To end that session and start again: team-start {who}"
             f"{' --runtime ' + rtk if rtk != p.get('runtime') else ''} --restart (have them write their handover first: their jobs end with it)")
-    argv, how, sid, typein = plan(d, t, p, temp, rtk, "--fresh" in flags, term)
+    argv, how, sid, typein = plan(d, t, p, temp, rtk, "--fresh" in flags, term, a[a.index("--note") + 1] if "--note" in a[:-1] else None)   # free text: not through opt()
     cenv, argv = L.context_env_argv(t, p, argv)   # the floor's and the person's context settings, if any (nothing set: unchanged)
     prefix = t.get("tabPrefix", "team-"); codex = bool(t["runtimes"][rtk].get("promptFromFile"))
     if "--dry" in flags:
