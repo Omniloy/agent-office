@@ -25,6 +25,7 @@ const CHAT_TAG = '[__OWNER__ · chat] '; // what the office puts before a messag
 
 const APP = path.dirname(fileURLToPath(import.meta.url)); // this office app's folder
 const HOME = os.homedir(), SHARED = path.join(HOME, '.omniloy-team'), PUSH = path.join(SHARED, 'push');
+const DRAFTS = path.join(HOME, '.omniloy-biz', 'drafts.json'); // team-draft's list (bin/team-draft)
 // The floors of this computer: the floor registry ~/.omniloy-team/floors.json (`office-floors`, which also documents
 // the format: [{ "name", "port", "dir", "app", "kind", "color", "look", "optional", ... }]). Without it, the built-in
 // floors below, an optional one (Miscelaneous) only where its team folder exists, so no menu leads to a dead port.
@@ -434,6 +435,14 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
       const p = who[x.from] || { port: OFFICES[0].port, name: x.from, color: '#888' }; // someone on no floor (another building): the ground floor
       items.push({ id: `r${x.id}`, port: p.port, kind: x.kind === 'request' ? 'request' : 'note', who: p.name, from: x.from, color: p.color, title: clip(x.title || x.body, 140), created: x.created });
     }
+    // drafts in the owner's name waiting for a check (team-draft, one list for the whole building): anyone on any
+    // floor can write one, and it opens on the author's floor (every floor serves the drafts view)
+    const drafts = await readJson(DRAFTS, { drafts: [] });
+    for (const x of (Array.isArray(drafts) ? drafts : drafts.drafts) || []) {
+      if (x.status !== 'open') continue;
+      const p = who[x.from] || { port: OFFICES[0].port, name: x.from, color: '#2dd4bf' };
+      items.push({ id: `d${x.id}`, port: p.port, kind: 'draft', who: p.name, from: x.from, color: p.color, title: clip(x.subject || x.title || x.client || x.to || 'A draft', 140), created: x.created });
+    }
     for (const o of OFFICES) {
       const d = await readJson(path.join(PUSH, `local-${o.port}.json`), null);
       if (d && Date.now() - d.ts < 30_000) items.push(...(d.items || []));
@@ -527,7 +536,7 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
           if (st !== 'stale') continue; // already sent
           if (!(await fs.writeFile(claim, mark).then(() => true, () => false))) { known.delete(k); continue; } // that office stopped mid-send: this one sends it
         }
-        const out = await sendAll({ title: `${x.who} ${LABEL[x.kind] || 'needs you'}`, body: `${x.office} · ${x.title}`, port: x.port, hash: x.kind === 'stuck' ? `p=${x.from}` : 'foryou', tag: x.id });
+        const out = await sendAll({ title: `${x.who} ${LABEL[x.kind] || 'needs you'}`, body: `${x.office} · ${x.title}`, port: x.port, hash: x.kind === 'stuck' ? `p=${x.from}` : x.kind === 'draft' ? `draft=${x.id.slice(1)}` : 'foryou', tag: x.id });
         if (transient(out) && (tries.get(k) || 0) < 2) { // let go of the claim: this office or another tries again next round
           tries.set(k, (tries.get(k) || 0) + 1); known.delete(k); await fs.unlink(claim).catch(() => {});
         } else { tries.delete(k); await fs.writeFile(claim, 'sent').catch(() => {}); }

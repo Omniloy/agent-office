@@ -13,6 +13,19 @@ the office: load `mx-mode` first, and prove a change works before saying it does
 Miscelaneous floor's pattern (HANDBOOK, "Create a floor"): when __OWNER__ asks for one, run the new floor wizard
 there in this chat (the questions in order, a suggestion, the builder's preview, and the build only after his yes).
 
+## Drafts in __OWNER__'s name
+
+Anything you prepare for __OWNER__ to send (an email, a WhatsApp or Slack message, a calendar invitation or an
+answer to one) goes in the one list of drafts, from any floor. It shows in **For you** in every office, and on the
+phone, with your name; __OWNER__ reads, edits and sends it from there.
+
+- Register it right after you prepare it: `team-draft add --from <you> --channel gmail|whatsapp|slack --to "..."
+  --body-file <file> --why "..."` (calendar: `--channel calendar --title ... --start ...`; all options in
+  `team-draft --help`). Gmail: pass `--thread` and `--draft-id` so the link opens the real draft.
+- __OWNER__'s questions about it reach your terminal: answer with `team-draft note <id> --from <you> "..."`.
+- **You never send.** __OWNER__ sends from the drafts view; `team-draft send`, `team-gmail` and the Gmail send API are
+  theirs alone.
+
 ## Artifacts
 
 When __OWNER__ asks for an artifact (a page, visual report, dashboard, document to look at), or a page would explain
