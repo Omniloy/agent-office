@@ -34,7 +34,7 @@ body.embed #xoffice { display: none !important; }
   document.body.append(chip);
   let hidden = new Set(); try { hidden = new Set(JSON.parse(sessionStorage.getItem('xoffice-hidden') || '[]')); } catch { /* private window */ }
   let others = [], seen = null, sig = '';
-  const urlOf = (x) => `${location.protocol}//${location.hostname}:${x.port}/#${x.kind === 'stuck' ? `p=${encodeURIComponent(x.from)}` : 'foryou'}`;
+  const urlOf = (x) => `${location.protocol}//${location.hostname}:${x.port}/#${x.kind === 'stuck' ? `p=${encodeURIComponent(x.from)}` : x.kind === 'draft' ? `draft=${String(x.id).slice(1)}` : 'foryou'}`;
   function paint() {
     const x = others[0];
     chip.classList.toggle('on', !!x); root.classList.toggle('has-xoffice', !!x);
@@ -80,6 +80,10 @@ body.embed #xoffice { display: none !important; }
         if (up) return;
         const b = PHONE ? $('#tabbar [data-t=you]') : $('#btn-reqs');
         if (b) b.click();
+      } else if (h.startsWith('draft=')) { // a draft in the owner's name: straight to it (drafts.js, on every floor)
+        const id = Number(h.slice(6)); let n = 0;
+        const go = () => (window.__openDraft ? window.__openDraft(id) : n++ < 40 && setTimeout(go, 250));
+        go();
       } else if (h.startsWith('p=')) {
         const name = decodeURIComponent(h.slice(2)), a = (office().agents ? office().agents() : []).find((x) => x.herdrName === name);
         if (a && office().select) office().select(a.slug);

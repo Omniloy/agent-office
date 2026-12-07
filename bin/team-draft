@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """team-draft: the one list of outgoing messages the team has drafted for __OWNER__ (~/.omniloy-biz/drafts.json).
-__OWNER__ reads, edits and sends them from the Drafts popup in the business office. Nothing here sends anything.
+Anyone on any floor adds them; __OWNER__ reads, edits and sends them from For you in every office. Nothing here sends anything.
 
 Agents (register EVERY message you propose in __OWNER__'s name, right after you create it):
   team-draft add --from <you> --channel gmail|whatsapp|slack --to "Name <address or chat>" (--body-file FILE | --body "text")

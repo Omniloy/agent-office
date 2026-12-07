@@ -140,7 +140,7 @@ __OWNER__ gets too many messages. Use `team-ask` (`team-ask --help`):
 
 ## Drafts: one place for every outgoing message
 
-__OWNER__ reads, edits and sends from the **Drafts popup** in the business office. They should never
+__OWNER__ reads, edits and sends from the **drafts view**, in For you in every office (and on the phone). They should never
 have to hunt for a draft in a terminal, a file or a report.
 
 - **Register every message you propose in their name**, on any channel, right after you prepare it:
