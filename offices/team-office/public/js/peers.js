@@ -100,6 +100,10 @@ body.embed #peers { display: none !important; }`;
       : s === 'in' ? '<button type="button" class="pri" data-do="accept">Accept</button><button type="button" data-do="decline">Decline</button>'
       : s === 'out' ? '<button type="button" disabled>Request sent</button>'
       : `<button type="button" class="pri" data-do="request" ${off ? 'disabled' : ''}>Connect</button>`;
+    if (b.own) return `<section class="bd" data-id="${esc(b.id)}">
+      <div class="hd"><i class="${off ? 'off' : 'on'}"></i><b>${esc(b.name || 'Building')}</b><span>${esc([b.owner, b.machine].filter(Boolean).join(' · '))}</span><em class="${off ? 'off' : 'on'}">${off ? 'offline' : 'yours'}</em></div>
+      <div class="msg">${off ? 'That machine is not reachable right now.' : 'On a machine of yours: you go in as its owner, like any of your rooms, and its For you is in yours. Nothing to connect.'}</div>
+    </section>`; // yours (team-peer own): none of the connecting, pausing or sharing applies
     const isSure = sure === String(b.id);
     const hint = n ? n[0] : isSure ? 'Their agents and yours stop talking, and shared requests go away. Press again to disconnect.'
       : s === 'in' ? 'They ask to connect their agents with yours.' : s === 'out' ? 'Waiting for them to accept.' : s === 'paused' ? 'Nothing is exchanged until you resume.' : off && !linked ? 'This building is offline right now.' : '';

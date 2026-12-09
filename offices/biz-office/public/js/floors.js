@@ -353,7 +353,8 @@ body.embed #floors { display: none !important; }`;
     else if (tw) {
       const s = tw.b.status || 'none', dis = acting ? ' disabled' : '';
       html = '<button type="button" data-act="home">My building</button>' + (
-        s === 'on' ? '<button type="button" class="pri" data-act="settings">Connected · Settings</button>'
+        tw.b.own ? (tw.b.online ? '' : '<button type="button" disabled>Offline</button>') // yours (team-peer own): no connecting, you go in as its owner
+        : s === 'on' ? '<button type="button" class="pri" data-act="settings">Connected · Settings</button>'
         : s === 'paused' ? '<button type="button" class="pri" data-act="settings">Paused · Settings</button>'
         : s === 'in' ? `<button type="button" class="pri" data-act="accept"${dis}>Accept</button><button type="button" data-act="decline"${dis}>Decline</button>`
         : s === 'out' ? '<button type="button" disabled>Request sent</button>'
@@ -367,7 +368,7 @@ body.embed #floors { display: none !important; }`;
       const st = stateOf(t.b), chip = t.cap.querySelector('i');
       t.cap.querySelector('b').textContent = t.b.name || 'Building';
       t.cap.querySelector('small').textContent = [t.b.owner, t.b.machine].filter(Boolean).join(' · ');
-      chip.textContent = st === 'off' ? 'offline' : CHIP[st] || CHIP.none; chip.className = st;
+      chip.textContent = st === 'off' ? 'offline' : t.b.own ? 'yours' : CHIP[st] || CHIP.none; chip.className = t.b.own && st !== 'off' ? 'on' : st;
       t.cap.classList.toggle('off', st === 'off');
       t.floors.forEach((f, i) => {
         const d = (t.b.floors || [])[i] || {}, lb = f.label, w = lb.querySelector('small.w');
@@ -771,12 +772,13 @@ body.embed #floors { display: none !important; }`;
   // Asked for by hand (the Floors or Buildings button): whatever is open over the room closes first, or the rule above would shut this again at once.
   const clear = () => { const o = office(), root = document.documentElement; if (document.querySelector('#panel.open') && o.select) o.select(null); const x = document.querySelector('#inbox.show [data-close]'); if (x) x.click(); if (document.querySelector('#cards.show') && o.closeCard) o.closeCard(); root.classList.remove('reqs-open'); document.querySelectorAll('.psheet.on').forEach((s) => s.classList.remove('on')); };
   // Sent here from a floor that is turned off (floor-off.mjs): open the building, say which floor is off.
-  const offHash = /^#floors(?:-off=(\d+))?$/.exec(location.hash);
+  const offHash = /^#(?:floors(?:-off=(\d+))?|city)$/.exec(location.hash), toCity = location.hash === '#city'; // #city: the Buildings view (from a building of yours elsewhere: back.js)
   if (offHash) {
     const go = (n = 0) => {
       const o = office(); if (!o.ready || !o.api) { if (n < 75) setTimeout(() => go(n + 1), 200); return; }
       history.replaceState(null, '', location.pathname + location.search);
       show(true);
+      if (toCity) { let n = 0; const c = () => { if (window.office.floors.view('city') !== 'city' && n++ < 20) setTimeout(c, 250); }; c(); }
       const f = FLOORS.find((x) => x.port === offHash[1]);
       if (f) setTimeout(() => say(`${esc(f.name)} is turned off. Join another floor, or turn it on with ⏻.`), 600);
     };
