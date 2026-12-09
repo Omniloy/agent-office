@@ -15,7 +15,7 @@ elif a[:1] == ["kill"]: st.pop(a[1], None)
 elif a[:1] == ["send"]: open(f"{H}/sent.log", "a").write(json.dumps(a[1:]) + "\n")
 elif a[:1] == ["run"]:
     n = a[a.index("--name") + 1]; argv = a[a.index("--") + 1:]
-    st[n] = {"state": "live", "agent": "codex" if any(os.path.basename(x) == "codex" for x in argv) else "claude-code", "argv": argv}
+    st[n] = {"state": "live", "address": "t-" + n, "agent": "codex" if any(os.path.basename(x) == "codex" for x in argv) else "claude-code", "argv": argv}
 if a[:1] != ["ls"]: json.dump(st, open(f, "w"))
 '''
 # pi as its --list-models answers: the models it has credentials for, and whether each thinks
@@ -86,6 +86,31 @@ class Start(unittest.TestCase):
         self.run_("daniel", "--runtime", "codex", "--restart")
         self.assertEqual(self.terms()["daniel"]["agent"], "codex")
         self.assertIn(["kill", "daniel"], [json.loads(l) for l in open(f"{self.H}/hc.log")])
+
+    def test_restarting_yourself_goes_on_after_your_session_ends(self):
+        self.run_("daniel")
+        r = subprocess.run([sys.executable, START, "daniel", "--runtime", "codex", "--restart"], env={**self.env, "HC_TERMINAL_ID": "t-daniel"},
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertIn("from outside this session", r.stdout)
+        import time
+        for _ in range(100):
+            if self.terms().get("daniel", {}).get("agent") == "codex": break
+            time.sleep(0.2)
+        self.assertEqual(self.terms()["daniel"]["agent"], "codex", "the new session came up although the old one (and the command's terminal) ended")
+
+    def test_a_move_to_another_claude_account_starts_a_new_conversation_from_the_handover(self):
+        B = f"{self.H}/.local/bin"
+        open(f"{B}/claude-personal", "w").write('#!/bin/sh\nexport CLAUDE_CONFIG_DIR="$HOME/.claude-personal"\nexec claude "$@"\n'); os.chmod(f"{B}/claude-personal", 0o755)
+        t = json.load(open(f"{self.D}/team.json")); t["runtimes"]["claude-personal"] = {"argv": ["claude-personal", "--agent", "{slug}"]}; json.dump(t, open(f"{self.D}/team.json", "w"))
+        P = f"{self.H}/.claude/projects/" + "".join(c if c.isalnum() else "-" for c in self.D); os.makedirs(P)
+        open(f"{P}/bbbb.jsonl", "w").write('{"agentSetting":"daniel-dev","x":"Start your shift"}\n')
+        os.makedirs(f"{self.D}/handover"); open(f"{self.D}/handover/daniel.md", "w").write("state\n")
+        self.run_("daniel")
+        a = self.terms()["daniel"]["argv"]; self.assertIn("--resume", a, "same account: resumed")
+        self.run_("daniel", "--runtime", "claude-personal", "--restart")
+        a = self.terms()["daniel"]["argv"]
+        self.assertNotIn("--resume", a, "another account's conversation is not resumed (it would stop at Claude's account question)")
+        self.assertIn("read your handover first", a[-1])
 
     def test_a_temp_starts_on_codex_and_it_is_saved_in_temps(self):
         self.run_("daniel2", "--runtime", "codex")
