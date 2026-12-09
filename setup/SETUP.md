@@ -53,7 +53,7 @@ Ask these in one go (use your question tool if you have one). Skip what step 1 a
 | 4 | Do they use Jira for the dev work? | If yes: site URL, their Atlassian email, and for each project a name, the Jira project key and the GitHub repos (`org/repo`). If no: cards live locally and Jira steps are skipped. |
 | 6 | Do they want the office on their phone? | Needs Tailscale (free for personal use; a company network needs an invite from its admin). |
 | 7 | Do they want to talk to the office by voice? | Local transcription. On Apple Silicon with 16 GB it downloads about 2 GB. |
-| 8 | Is there another computer (a server, a second Mac) whose terminals they want inside Herdr? | Needs ssh access to it already working. If that computer has its own agent office, the two can also show up to each other as buildings (step 11). |
+| 8 | Is there another computer (a server, a second Mac) whose terminals they want inside Herdr? | Needs ssh access to it already working. If that computer has its own agent office, the two can also show up to each other as buildings (step 11). An office installed on such a connected machine gets only the Dev floor: `"machine": "connected"` in its config (`SETUP-linux.md`, "A connected machine"). |
 | 9 | Do they want the optional **Miscelaneous floor** (port 4322): a verification-first dev team on a local board, the reference floor for mstack (our version of Lauren Tan's pstack, which every floor runs)? | Only with Claude Code. If yes: `"floors": ["misc"]` in the config, then the section "Miscelaneous floor (optional)" after step 11. Its people names (ines, gonzalo, lorena, alvaro) cannot be the owner id. |
 
 ### Claude Code, Codex or both

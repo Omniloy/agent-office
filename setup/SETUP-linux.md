@@ -98,6 +98,25 @@ decision.
 Same as `SETUP.md` step 11. The link is the systemd unit `omniloy-peer-link`, not `com.omniloy.peer-link`; the log is
 the same file, `~/.omniloy-team/logs/peer-link.log`.
 
+### A connected machine (a server the owner's computer links to)
+
+A Linux server that the owner's computer reaches as another building (Herdr machine, ssh) only ever gets the **Dev
+floor** (`~/.omniloy-team`): no Business or Admin floor, no optional floors, no mail round. Put
+`"machine": "connected"` in its `office.config.json` and leave out `"floors"`, `"mailRound"`, `"gmailAccount"` and
+`"signature"` (the installer refuses `"floors"` and `"mailRound"` there). Then, on that machine:
+
+- `install.py` installs the apps (team-office and artifacts, not biz-office), the tools, the skills and the Dev floor
+  only; the floor registry gets only Dev. `--check` reads the choice from `~/.omniloy-office/install.json` and does
+  not ask for the other floors.
+- A `~/.omniloy-team` that already exists keeps its team as it is (team.json, protocol, memory, requests, peers,
+  building.json): role files (`~/.claude/agents`) and memory files are written only for the people its team.json
+  lists, so a server that runs its own team (for example an infra team) does not get the repo's Dev people.
+- The Dev floor's guest listener (port + 1000, 127.0.0.1 only) is what the owner's computer reaches through its link;
+  keep `building.json` (the building id) as it is so the link and its keys keep working.
+- If the office already runs there under a system unit (not the installer's user units), point that unit at
+  `~/.omniloy-office/team-office` with the same `TEAM_DIR` and `PORT`, and set `OFFICE_TOKEN` in an environment file
+  (mode 600) so a restart keeps the open pages working.
+
 ## Step 12. Hand over (Linux)
 
 Same as `SETUP.md` step 12. Add to what is left for the user: the sudo steps they ran themselves, the Jira token file,
