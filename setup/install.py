@@ -37,6 +37,10 @@ Safe updates:
 - A LaunchAgent is reloaded only when its file changed. office-up (RunAtLoad: it can restart agents, which are paid
   sessions) is written but never started by the installer: it runs at the next login.
 - The Business floor (biz-office, ~/.omniloy-biz) is installed with the lighter mstack: the principles and cited sources.
+- A connected machine ("machine": "connected" in the config: a server the owner's computer links to as another
+  building) gets only the Dev floor (~/.omniloy-team): no Business or Admin floor, no optional floors, no mail round.
+  An existing ~/.omniloy-team there keeps its own team (whoever its team.json lists): role and memory files are
+  written only for the people a floor's team.json lists.
 - The protocol sections that follow the repo are shown as a diff and applied only with a yes (or --protocol-sections).
 """
 import sys, os, json, re, shutil, subprocess, argparse, datetime, filecmp, glob, hashlib, difflib, shlex, stat
@@ -51,6 +55,20 @@ TEAMS = {"dev": f"{HOME}/.omniloy-team", "biz": f"{HOME}/.omniloy-biz", "admin":
 # Optional floors: installed only when the config lists them in "floors" (see setup/SETUP.md, "Miscelaneous floor").
 # Miscelaneous is the reference floor: the pattern a new floor starts from (teams/admin/HANDBOOK.md).
 OPTIONAL = {"misc": f"{HOME}/.omniloy-misc"}
+def connected(cfg):
+    """A connected machine ("machine": "connected"): a server the owner's computer links to as another building. It
+    only ever gets the Dev floor (~/.omniloy-team): no Business or Admin floor, no optional floors, no mail round."""
+    return (cfg or {}).get("machine") == "connected"
+def fixed(cfg):
+    """The fixed floors this config installs: all three, or only Dev on a connected machine."""
+    return {"dev": TEAMS["dev"]} if connected(cfg) else dict(TEAMS)
+def members(kind, d):
+    """The slugs of the people on a floor: its team.json when it exists (an existing team keeps its own people), else
+    the repo's. Role and memory files are written only for them."""
+    for f in (f"{d}/team.json", f"{REPO}/teams/{kind}/team.json"):
+        try: return {p["slug"] for p in json.load(open(f))["personas"]}
+        except Exception: continue
+    return set()
 MSTACK = f"{REPO}/mstack"   # the shared skill set every floor runs (docs/mstack.md)
 MX_SKILLS = 44              # mx- skills in mstack/skills; --check and the tests count them on every floor
 REPO_ONLY = {"tests", "mstack-vendor"}   # bin/ entries that stay in the repo (dev tools and their tests)
@@ -270,6 +288,7 @@ class Run:
     # ---- steps
     def apps(self):
         for name, src in (("team-office", "offices/team-office"), ("biz-office", "offices/biz-office"), ("artifacts", "services/artifacts")):
+            if name == "biz-office" and connected(self.cfg): continue   # no Business floor on a connected machine
             n = self.tree(f"{REPO}/{src}", f"{APPS}/{name}")
             self.say(f"{name}: {n} file(s) written to {APPS}/{name}")
             deps = {f"{APPS}/{name}/package.json", f"{APPS}/{name}/package-lock.json"} & self.changed   # B38: new or changed dependencies
@@ -295,7 +314,8 @@ class Run:
                 self.say(f"{link} linked to {target}")
         if BIN not in os.environ.get("PATH", "").split(":"): self.warn.append(f"{BIN} is not on PATH: add `export PATH=\"$HOME/.local/bin:$PATH\"` to your shell startup file (~/.zshrc or ~/.bashrc) (agents need the team-* tools)")
     def floors(self):
-        """The fixed floors plus the optional ones this config asks for ("floors": ["misc"])."""
+        """The fixed floors plus the optional ones this config asks for ("floors": ["misc"]); only Dev on a connected machine."""
+        if connected(self.cfg): return fixed(self.cfg)
         return {**TEAMS, **{k: v for k, v in OPTIONAL.items() if k in (self.cfg.get("floors") or [])}}
     def teams(self):
         c = self.cfg; have = c.get("runtimes") or ["claude"]
@@ -322,7 +342,9 @@ class Run:
             for f in ("PROTOCOL.md", "HANDBOOK.md"):
                 if os.path.exists(f"{src}/{f}") and self.put(f"{src}/{f}", f"{d}/{f}", keep_existing=True): self.say(f"{d}/{f} written")
             self.carry_sections(f"{src}/PROTOCOL.md", f"{d}/PROTOCOL.md", SECTIONS)
+            mine = members(kind, d)
             for p in json.load(open(f"{src}/team.json"))["personas"]:
+                if p["slug"] not in mine: continue   # not on this floor's team (an existing team keeps its own people)
                 m = f"{d}/memory/{p['slug']}.md"
                 if not os.path.exists(m) and not self.dry: open(m, "w").write(MEMORY.format(name=p["name"]))
             self.mstack(kind, d)
@@ -397,7 +419,7 @@ class Run:
                                  "Write ~/.omniloy-team/floors.json listing every floor first (`office-floors init`, then `office-floors add` for each), "
                                  "or the tools will list only the built-in floors")
                 return
-        want = [d for d in reg.DEFAULTS if d["id"] in ("team", "biz") or d["id"] in (self.cfg.get("floors") or [])]
+        want = [d for d in reg.DEFAULTS if d["id"] == "team" or (not connected(self.cfg) and (d["id"] == "biz" or d["id"] in (self.cfg.get("floors") or [])))]
         listed = {(int(x["port"]), x["dir"]) for x in (have or [])} | {x["dir"] for x in (have or [])}
         new = [{k: v for k, v in d.items() if k != "look"} for d in want if d["dir"] not in listed]
         if not new: self.say(f"floor registry {reg.path()}: every floor of this config is listed"); return
@@ -406,8 +428,10 @@ class Run:
     def people(self):
         n = 0; linked = 0
         personal = f"{HOME}/.claude-personal/agents"
-        for kind in self.floors():
+        for kind, d in self.floors().items():
+            mine = members(kind, d)
             for f in glob.glob(f"{REPO}/teams/{kind}/agents/*.md"):
+                if os.path.basename(f)[:-3] not in mine: continue   # only the people this floor's team.json lists
                 dst = f"{HOME}/.claude/agents/{os.path.basename(f)}"; n += self.put(f, dst)
                 if kind in OPTIONAL and os.path.isdir(personal) and not os.path.lexists(f"{personal}/{os.path.basename(f)}"):
                     if not self.dry: os.symlink(dst, f"{personal}/{os.path.basename(f)}")
@@ -462,7 +486,7 @@ class Run:
                 # "watchdog" terminal) only stands by on its lock, so it never runs twice.
                 ("com.omniloy.watchdog", ["/usr/bin/python3", f"{BIN}/team-watch", "run"], TEAMS["dev"], f"{TEAMS['dev']}/logs/watchdog.log", True)]
         # the Business floor's email rounds (every 10 minutes it checks whether a round is due), when the config asks for them
-        if self.cfg.get("mailRound") and not LINUX: jobs.append(("com.omniloy.mail-round", ["/usr/bin/python3", f"{BIN}/team-mail-round"], HOME, f"{BIZ}/mail-round.log", False))
+        if self.cfg.get("mailRound") and not LINUX and not connected(self.cfg): jobs.append(("com.omniloy.mail-round", ["/usr/bin/python3", f"{BIN}/team-mail-round"], HOME, f"{BIZ}/mail-round.log", False))
         if not self.resume:   # office-up restarts paid sessions at login: only with --login-resume (the owner's own yes)
             jobs = [j for j in jobs if j[0] != "com.omniloy.office-up"]
             if os.path.exists(f"{LA}/com.omniloy.office-up.plist"):
@@ -547,6 +571,9 @@ def check():
     """What is installed and whether it answers. Prints one line per item; exit code 1 when something needed is missing."""
     import urllib.request
     bad = 0
+    try: cfg = json.load(open(f"{APPS}/install.json"))   # what the last install was asked for ("machine": "connected")
+    except Exception: cfg = {}
+    teams = fixed(cfg)
     def line(ok, name, detail=""):
         nonlocal bad; print(f"{'ok ' if ok else 'NO '} {name}{': ' + detail if detail else ''}"); bad += 0 if ok else 1
     def opt(ok, name, detail=""): print(f"{'ok ' if ok else '-- '} {name}{': ' + detail if detail else ''}")
@@ -557,7 +584,7 @@ def check():
     line(bool(shutil.which("lsof")), "lsof (office-restart finds the ports' owners)", "" if shutil.which("lsof") else "sudo pacman -S lsof" if LINUX else "built into macOS")
     cl, cx = which("claude"), which("codex")
     line(bool(cl or cx), "an agent CLI", ", ".join(x for x in (cl and "claude", cx and "codex") if x) or "install Claude Code or Codex")
-    for name in ("team-office", "biz-office", "artifacts"): line(os.path.exists(f"{APPS}/{name}/server.mjs") and os.path.isdir(f"{APPS}/{name}/node_modules"), f"app {name}")
+    for name in ("team-office", "artifacts") + (() if connected(cfg) else ("biz-office",)): line(os.path.exists(f"{APPS}/{name}/server.mjs") and os.path.isdir(f"{APPS}/{name}/node_modules"), f"app {name}")
     line(os.path.exists(f"{APPS}/team-office/floor-off.mjs"), "stand-in for floors turned off (office-floor)")
     for t in ("team-ask", "team-card", "team-person", "team-peer", "team-deliver", "team-watch", "omniloy-team", "office-restart", "office-up", "office-floor", "team-artifact", "team-memory", "team-names", "team-skills", "team-worktree", "team-usage", "team-context", "team-state", "team-handover", "team-knowledge",
               "team-board", "team-evidence", "team-verify", "team-lanes", "smells", "office-floors", "office-new-floor", "team-activity", "team-queue"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
@@ -565,12 +592,13 @@ def check():
     try: mark = open(f"{BIN}/.agent-office-repo").read().strip()
     except Exception: mark = ""
     opt(os.path.exists(f"{mark}/setup/new-floor-questions.json"), "repo path for office-new-floor", mark or f"{BIN}/.agent-office-repo missing: run setup/install.py again")
-    for kind, d in TEAMS.items(): line(os.path.exists(f"{d}/team.json"), f"team folder {d}")
+    for kind, d in teams.items(): line(os.path.exists(f"{d}/team.json"), f"team folder {d}")
+    if connected(cfg): opt(True, "connected machine: only the Dev floor is installed here (no Business or Admin floor, no mail round)")
     reg = registry(); FLOORS = reg.load()
     r = subprocess.run([sys.executable, f"{REPO}/bin/office-floors", "check"], capture_output=True, text=True)
     line(r.returncode == 0, "floor registry", r.stdout.strip().replace("\n", "; ")[:300])
     for f in FLOORS: line(f["present"], f"{f['name']} ({f['port']}): team folder ~/{f['dir']}")
-    for d in sorted({*TEAMS.values(), *(f["teamDir"] for f in FLOORS)}):   # mstack on every floor that is installed
+    for d in sorted({*teams.values(), *(f["teamDir"] for f in FLOORS)}):   # mstack on every floor that is installed
         if not os.path.exists(f"{d}/team.json"): continue
         try: mx = json.load(open(f"{d}/team.json")).get("mstack", True)
         except Exception: mx = True
@@ -617,7 +645,7 @@ def check():
          + ("" if os.path.exists(f"{SU}/omniloy-watchdog.service" if LINUX else f"{LA}/com.omniloy.watchdog.plist") else "; its login job is not installed: run the installer with --only-services"))
     opt(up(4330, "/health") or up(4330, "/"), "voice transcriber on 4330 (optional)")
     opt(bool(tailscale()), "Tailscale (optional, for the phone)", tailscale())
-    if not LINUX: opt(os.path.exists(f"{LA}/com.omniloy.mail-round.plist"), "email rounds scheduled (optional)")
+    if not LINUX and not connected(cfg): opt(os.path.exists(f"{LA}/com.omniloy.mail-round.plist"), "email rounds scheduled (optional)")
     opt(os.path.exists(f"{SU}/omniloy-peer-link.service" if LINUX else f"{LA}/com.omniloy.peer-link.plist"), "link to other buildings installed (optional, see setup/SETUP.md step 11)")
     g = (FLOORS[0]["port"] if FLOORS else 4317) + 1000
     opt(up(g), f"{FLOORS[0]['name'] if FLOORS else 'Dev'} floor's guest listener answers on {g} (what another building reaches)")
@@ -807,6 +835,8 @@ def main():
     if o["id"] in RESERVED: sys.exit(f'config: owner id "{o["id"]}" is the name of someone on the team; pick another (for example add a surname initial)')
     bad = [r for r in cfg.get("runtimes") or [] if r not in ("claude", "codex")]
     if bad or not cfg.get("runtimes"): sys.exit('config: runtimes must list what is installed: ["claude"], ["codex"] or ["claude", "codex"]')
+    if cfg.get("machine") not in (None, "", "main", "connected"): sys.exit('config: machine is "main" (the default: every fixed floor) or "connected" (only the Dev floor)')
+    if connected(cfg) and (cfg.get("floors") or cfg.get("mailRound")): sys.exit('config: a connected machine ("machine": "connected") gets only the Dev floor: leave out "floors" and "mailRound"')
     first = not os.path.exists(f"{APPS}/install.json")   # a first install ends with the offer of a new floor
     def steps(r):
         if a.only_services: r.services()   # the background services only ever change in their own step, with the owner's yes
