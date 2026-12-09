@@ -361,7 +361,7 @@ def plan(d, t, p, temp, rtk, fresh, term, note=None):
     sid = None if fresh else resume_id(argv[0], d, p, temp, term)
     if sid: return argv + ["--resume", sid, note or RESUMED.format(name=n, lead=t.get("lead") or "your lead")], f"resumed conversation {sid[:8]}", sid, None
     sid = str(uuid.uuid4())
-    return argv + ["--session-id", sid, kick], "new conversation" + (" (--fresh)" if fresh else " (none of theirs on this account)"), sid, None
+    return argv + ["--session-id", sid, (note + "\n\n" + kick) if note else kick], "new conversation" + (" (--fresh)" if fresh else " (none of theirs on this account)"), sid, None
 
 def space_of(t):
     prefix = t.get("tabPrefix", "team-")
@@ -436,6 +436,31 @@ def main(a):
         if "--dry" not in flags: save_runtime(d, who, temp, rtk, model, effort)
         print(f"{who} -> {rtk} (saved; not started)"); return
     term = terms().get(who)
+    # Restarting yourself: ending your session ends this command too (it runs inside it), so nothing would start. Go on in
+    # a process of its own, outside that terminal, and say so; the new session takes over from there.
+    if live(term) and "--restart" in flags and "--dry" not in flags and os.environ.get("HC_TERMINAL_ID") == term.get("address") \
+            and not os.environ.get("TEAM_START_DETACHED"):
+        log = f"{d}/logs/team-start-{who}.log"; os.makedirs(os.path.dirname(log), exist_ok=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HC_")}; env["TEAM_START_DETACHED"] = "1"
+        subprocess.Popen(["/bin/sh", "-c", '"$@" > "$0" 2>&1 < /dev/null &', log, sys.executable, os.path.realpath(__file__), *a],
+                         env=env, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(f"{who}: restarting from outside this session (it ends in a moment; the new one resumes from your handover). Log: {L.short(log)}")
+        return
+    # Another Claude account than the one their last session ran on: that conversation is the other account's, and
+    # resuming it stops at Claude Code's "belongs to another account" question with nobody to answer. Start a new one
+    # that opens with their handover instead.
+    targv = (term or {}).get("argv")
+    if term and targv is None:   # the list does not carry a terminal's command line; one terminal's details do
+        try: targv = json.loads(sh(HC, "get", term.get("address") or who, timeout=20).stdout or "{}").get("argv")
+        except Exception: targv = None
+    was = next((x for x in (targv or []) if os.path.basename(x) != "env" and "=" not in x), None)   # past `env K=V ...`
+    moving = bool(was) and os.path.basename(was).startswith("claude") and os.path.basename(t["runtimes"][rtk]["argv"][0]).startswith("claude") \
+        and L.cfgdir(was) != L.cfgdir(t["runtimes"][rtk]["argv"][0])
+    if moving:
+        flags.add("--fresh") if isinstance(flags, set) else flags.append("--fresh")
+        hand = f"{d}/handover/{who}.md"
+        if os.path.exists(hand) and "--note" not in a[:-1]:
+            a += ["--note", f"You moved to another Claude account ({rtk}), so this is a new conversation: read your handover first ({L.short(hand)}), then carry on from it."]
     if live(term) and "--restart" not in flags:
         die(f"{who} is running ({term.get('agent') or 'a session'}). To end that session and start again: team-start {who}"
             f"{' --runtime ' + rtk if rtk != p.get('runtime') else ''} --restart (have them write their handover first: their jobs end with it)")
