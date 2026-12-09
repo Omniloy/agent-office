@@ -5,6 +5,10 @@
 // then it greets them (/peer/hello) and opens one "door" per foreign floor (7000 + slot*100 + n): the address a browser
 // uses to visit that floor. The door lets in this computer and the Tailscale logins of remote.json, like the offices,
 // and tells the other side which building is looking. Everything stays on 127.0.0.1 and inside ssh.
+// A building on a machine of yours (`team-peer own <building> on`) is entered as its owner, not as a visitor: the link
+// also brings each floor's own listener (6050 + slot*100 + n; ssh already gives this computer the whole machine), its
+// door takes you there as the page on that machine would (chat with anyone, screens, Setup), and its For you lands in
+// this building's (push/peer-<id>.json, read by hub.mjs).
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -45,7 +49,14 @@ function door(port) {
     if (!local && !far) { res.writeHead(403, { 'content-type': 'application/json' }); return res.end('{"error":"bad host"}'); }
     if (!d.target) { res.writeHead(502, { 'content-type': 'text/plain' }); return res.end('That building is not reachable right now.'); }
     const peers = (await readJson(path.join(SHARED, 'peers.json'), {})).peers || {};
-    const home = ((await readJson(path.join(SHARED, 'building.json'), {})).floors || [])[0]; // "back to mine": this building's ground floor, same host
+    const bld = await readJson(path.join(SHARED, 'building.json'), {}), home = (bld.floors || [])[0]; // "back to mine": this building's ground floor, same host
+    if ((peers[d.id] || {}).own && d.owner) { // yours: that floor's own page, as it is served on its machine (it reads the request as local)
+      const headers = { ...req.headers, host: `127.0.0.1:${d.rport}`, 'x-peer-back': home ? String(home.port) : '', 'x-peer-back-name': encodeURIComponent(bld.name || '') };
+      for (const h of PROXY_HEADERS) delete headers[h]; // the office over there would read any of them as "not local"
+      const up = http.request({ host: '127.0.0.1', port: d.owner, method: req.method, path: req.url, headers }, (r) => { res.writeHead(r.statusCode || 502, r.headers); r.pipe(res); });
+      up.on('error', () => { if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' }); res.end('That building is not reachable right now.'); });
+      return void req.pipe(up);
+    }
     const headers = { ...req.headers, host: `127.0.0.1:${d.target}`, 'x-peer-id': me.id, 'x-peer-key': (peers[d.id] || {}).key || '', 'x-peer-user': me.owner || '', 'x-peer-back': home ? String(home.port) : '' };
     delete headers['tailscale-user-login']; delete headers['tailscale-user-name'];
     // the owner leaves a message with that floor's lead: its answer may come back here, and team-peer takes an answer
@@ -75,16 +86,16 @@ async function link(m) {
   // Our floors' ports over there: a block of 10 picked from our id. Another building (or a stale link of ours) may hold
   // that block on their side; then ssh says "remote port forwarding failed" and the next try moves to the next block.
   const rb = slots.remote || (slots.remote = {}), block = rb[m.name] ?? (rb[m.name] = parseInt(me.id.slice(0, 2), 16) % 30);
-  const T = (j) => 6000 + slot * 100 + j, D = (j) => 7000 + slot * 100 + j, R = (k) => 6900 + block * 10 + k;
+  const T = (j) => 6000 + slot * 100 + j, D = (j) => 7000 + slot * 100 + j, R = (k) => 6900 + block * 10 + k, O = (j) => 6050 + slot * 100 + j;
   const args = ['-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=3', '-o', 'ConnectTimeout=10'];
-  b.floors.forEach((f, j) => args.push('-L', `127.0.0.1:${T(j)}:127.0.0.1:${f.port + 1000}`));
+  b.floors.forEach((f, j) => args.push('-L', `127.0.0.1:${T(j)}:127.0.0.1:${f.port + 1000}`, '-L', `127.0.0.1:${O(j)}:127.0.0.1:${f.port}`)); // guest listener, and its own (used only for a building of yours)
   mine.forEach((f, k) => args.push('-R', `127.0.0.1:${R(k)}:127.0.0.1:${f.port + 1000}`));
   const proc = spawn('ssh', [...args, m.target], { stdio: ['ignore', 'ignore', 'pipe'] });
   let errText = ''; proc.stderr.on('data', (c) => { errText = (errText + c).slice(-400); });
   links.set(m.name, { proc, id: b.id });
   proc.on('exit', (code) => {
     const why = errText.trim().split('\n').pop() || '';
-    log(`link to ${m.name} ended (${code}) ${why}`); links.delete(m.name); for (const [, d] of doors) if (d.id === b.id) d.target = 0;
+    log(`link to ${m.name} ended (${code}) ${why}`); links.delete(m.name); for (const [, d] of doors) if (d.id === b.id) { d.target = 0; d.owner = 0; }
     if (/remote port forwarding failed/i.test(errText)) { // that block is taken over there: the next try uses the next one
       slots.remote = { ...(slots.remote || {}), [m.name]: (block + 1) % 30 };
       fs.writeFile(path.join(SHARED, 'peer-slots.json'), JSON.stringify(slots)).catch(() => {});
@@ -93,9 +104,9 @@ async function link(m) {
   });
   await new Promise((ok) => setTimeout(ok, 3000));
   if (!links.has(m.name)) return;
-  try { await greet(m, b, mine, proc, T, D, R); } catch (e) { log(`${m.name}: ${e.message}`); proc.kill(); } // never a link without doors
+  try { await greet(m, b, mine, proc, T, D, R, O); } catch (e) { log(`${m.name}: ${e.message}`); proc.kill(); } // never a link without doors
 }
-async function greet(m, b, mine, proc, T, D, R) {
+async function greet(m, b, mine, proc, T, D, R, O) {
   const known = ((await readJson(path.join(SHARED, 'peers.json'), {})).peers || {})[b.id] || {}, key = known.key || crypto.randomBytes(16).toString('hex');
   let card = null, myCard = [];
   try { myCard = (await (await fetch(`http://127.0.0.1:${mine[0].port + 1000}/peer/info`, { signal: AbortSignal.timeout(4000) })).json()).floors || []; } catch { /* our floors are starting */ }
@@ -104,9 +115,9 @@ async function greet(m, b, mine, proc, T, D, R) {
       body: JSON.stringify({ from: me, key, machine: os.hostname().split('.')[0], floors: mine.map((f, k) => ({ ...(myCard.find((x) => x.port === f.port) || {}), port: f.port, name: f.name, local: R(k) })) }) });
     const d = await res.json(); if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`); card = d.card || {};
   } catch (e) { log(`${m.name}: the building did not greet back (${e.message})`); proc.kill(); return; }
-  const floors = (card.floors || b.floors).map((f) => { const j = b.floors.findIndex((x) => x.port === f.port); return j < 0 ? null : { ...f, local: T(j), door: D(j) }; }).filter(Boolean);
+  const floors = (card.floors || b.floors).map((f) => { const j = b.floors.findIndex((x) => x.port === f.port); return j < 0 ? null : { ...f, local: T(j), door: D(j), ownLocal: O(j) }; }).filter(Boolean);
   await run(path.join(BIN, 'team-peer'), ['incoming', 'hello'], { input: JSON.stringify({ from: { id: card.id || b.id, name: card.name || b.name, owner: card.owner || b.owner || '' }, key, machine: m.name, floors }) });
-  for (const f of floors) { door(f.door); Object.assign(doors.get(f.door), { target: f.local, id: b.id }); await serveDoor(f.door); }
+  for (const f of floors) { door(f.door); Object.assign(doors.get(f.door), { target: f.local, owner: f.ownLocal, rport: f.port, id: b.id, building: card.name || b.name }); await serveDoor(f.door); }
   waits.delete(m.name);
   log(`linked to ${m.name}: ${card.name || b.name}, ${floors.length} floor(s), doors ${floors.map((f) => f.door).join(', ')}`);
 }
@@ -125,6 +136,37 @@ async function round() {
   }
   await fs.writeFile(path.join(SHARED, 'peer-slots.json'), JSON.stringify(slots)).catch(() => {});
 }
+// For you of the buildings that are yours: read through each one's own page (its token is in the page it serves to
+// its owner, which is you), and written for hub.mjs with this side's doors, so a tap opens it here, on a phone too
+const tokens = new Map(); // building id -> its office token
+async function ownFeed() {
+  const peers = (await readJson(path.join(SHARED, 'peers.json'), {})).peers || {}, by = new Map();
+  for (const [port, d] of doors) if (d.owner && (peers[d.id] || {}).own) { if (!by.has(d.id)) by.set(d.id, []); by.get(d.id).push({ door: port, ...d }); }
+  for (const [id, fl] of by) {
+    // http.request, not fetch: fetch does not send a Host header of ours, and the office over there must read the request as local
+    const f0 = fl[0], get = (u, tok) => new Promise((ok, no) => {
+      const q = http.get({ host: '127.0.0.1', port: f0.owner, path: u, timeout: 8000, headers: { host: `127.0.0.1:${f0.rport}`, ...(tok ? { 'x-office-token': tok } : {}) } }, (r) => {
+        let s = ''; r.setEncoding('utf8'); r.on('data', (c) => { s += c; }); r.on('end', () => ok({ status: r.statusCode, text: async () => s, json: async () => JSON.parse(s) }));
+      });
+      q.on('timeout', () => q.destroy(new Error('no answer'))); q.on('error', no);
+    });
+    try {
+      let tok = tokens.get(id), r = tok ? await get('/api/attention', tok) : null;
+      if (!r || r.status === 401) { // a restart over there: a new token
+        const m = /__TOKEN__ = '([^']+)'/.exec(await (await get('/')).text()); if (!m) throw new Error('no token on its page');
+        tokens.set(id, tok = m[1]); r = await get('/api/attention', tok);
+      }
+      const items = ((await r.json()).items || []).filter((x) => !String(x.id).includes(':')).map((x) => { // never what it got from a building of its own
+        const f = fl.find((y) => y.rport === Number(x.port)) || f0;
+        return { ...x, id: `${id}:${x.id}`, port: f.door, office: `${f0.building} · ${x.office || ''}`.replace(/ · $/, '') };
+      });
+      await fs.mkdir(path.join(SHARED, 'push'), { recursive: true });
+      const out = path.join(SHARED, 'push', `peer-${id}.json`), tmp = `${out}.tmp`;
+      await fs.writeFile(tmp, JSON.stringify({ ts: Date.now(), building: f0.building, items })); await fs.rename(tmp, out);
+    } catch (e) { log(`For you of ${f0.building}: ${e.message}`); }
+  }
+}
 process.on('SIGTERM', () => { for (const l of links.values()) l.proc.kill(); process.exit(0); });
 process.on('SIGINT', () => { for (const l of links.values()) l.proc.kill(); process.exit(0); });
 await round(); setInterval(round, 30_000);
+setInterval(() => ownFeed().catch(() => {}), 15_000);

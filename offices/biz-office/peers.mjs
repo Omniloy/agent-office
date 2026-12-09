@@ -82,8 +82,8 @@ export function createPeers({ port, agents, OFFICES, APP, chatLog, theme, withFl
     const d = await peersFile(), seen = await seenFile(), out = [];
     for (const p of Object.values(d.peers || {})) {
       const known = (seen[p.id] || {}).floors || [], info = known.length ? await peerInfo(p.id, known) : null;
-      const floors = known.map((k) => { const live = info && (info.floors || []).find((x) => x.port === k.port); return { ...k, ...(live || {}), local: undefined, door: k.door || k.local }; });
-      out.push({ id: p.id, name: (info && info.name) || p.name, owner: (info && info.owner) || p.owner || '', machine: p.machine || '', online: !!info, status: p.status || 'none', pausedBy: p.pausedBy || '', ask: !!p.ask, chats: !!p.chats,
+      const floors = known.map((k) => { const live = info && (info.floors || []).find((x) => x.port === k.port); return { ...k, ...(live || {}), local: undefined, ownLocal: undefined, door: k.door || k.local }; });
+      out.push({ id: p.id, own: !!p.own, name: (info && info.name) || p.name, owner: (info && info.owner) || p.owner || '', machine: p.machine || '', online: !!info, status: p.status || 'none', pausedBy: p.pausedBy || '', ask: !!p.ask, chats: !!p.chats,
         floors, myFloors: OFFICES.map((o) => ({ port: o.port, name: o.name, on: ((p.my || {})[o.port] || {}).on !== false, share: !!((p.my || {})[o.port] || {}).share })) });
     }
     return { me: d.me || {}, buildings: out };

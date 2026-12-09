@@ -1165,6 +1165,12 @@ const term = createTerm({ teamDir: TEAM_DIR, owner: '__OWNER__' }); // the room'
 // pass the remote.json login check.
 const PROXY_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'forwarded', 'via', 'tailscale-user-login', 'tailscale-user-name', 'tailscale-user-profile-pic', 'tailscale-headers-info', 'tailscale-app-capabilities'];
 const proxied = (req) => PROXY_HEADERS.some((h) => req.headers[h] !== undefined);
+// Came in through the door of another building of the owner's (peer-link.mjs, team-peer own): the way back there.
+const backOf = (req) => {
+  const port = String(req.headers['x-peer-back'] || ''); if (!/^\d{2,5}$/.test(port)) return 'null';
+  let name = ''; try { name = decodeURIComponent(String(req.headers['x-peer-back-name'] || '')).slice(0, 60); } catch { /* not a name */ }
+  return JSON.stringify({ port: Number(port), name }).replace(/</g, '\\u003c');
+};
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
   const host = String(req.headers.host || '');
@@ -1173,7 +1179,7 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
   try {
     if (p === '/' || p === '/index.html') {
-      const html = withFloors(await fs.readFile(path.join(ROOT, 'public', 'index.html'), 'utf8')).replace('%%OFFICE_TOKEN%%', TOKEN).replace('%%OFFICE_THEME%%', (await themeSetting()).effective);
+      const html = withFloors(await fs.readFile(path.join(ROOT, 'public', 'index.html'), 'utf8')).replace('%%OFFICE_TOKEN%%', TOKEN).replace('%%OFFICE_THEME%%', (await themeSetting()).effective).replace('%%OFFICE_BACK%%', backOf(req));
       res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-store' });
       return res.end(html);
     }

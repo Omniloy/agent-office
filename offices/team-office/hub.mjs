@@ -447,8 +447,15 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
       const d = await readJson(path.join(PUSH, `local-${o.port}.json`), null);
       if (d && Date.now() - d.ts < 30_000) items.push(...(d.items || []));
     }
+    // the buildings on machines of yours (team-peer own): their For you, as peer-link.mjs reads it (each item opens
+    // through that building's door here)
+    for (const f of await fs.readdir(PUSH).catch(() => [])) {
+      if (!/^peer-[\w-]+\.json$/.test(f)) continue;
+      const d = await readJson(path.join(PUSH, f), null);
+      if (d && Date.now() - d.ts < 60_000) items.push(...(d.items || []).map((x) => ({ ...x, building: d.building || '' })));
+    }
     items.sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')));
-    return items.map((x) => ({ ...x, office: officeOf(x.port).name }));
+    return items.map((x) => ({ ...x, office: x.building ? x.office : officeOf(x.port).name }));
   }
 
   // ---------------------------------------------------------------- web push (RFC 8291 + VAPID)
