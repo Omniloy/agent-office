@@ -308,6 +308,7 @@ async function loadClients() {
 }
 
 // ---------------------------------------------------------------- state
+let hcFails = 0;
 let state = { ts: 0, agents: [], feed: [], clients: { clients: [] }, hcOk: true };
 let stateJson = '';
 const clients = new Set();
@@ -397,6 +398,7 @@ async function refresh() {
     const team = await loadTeam();
     const names = new Set(team.personas.map((p) => p.herdrName));
     const probe = await run(HC, ['ls', '--json']);
+    hcFails = probe.ok ? 0 : hcFails + 1; // one slow answer (Herdr busy for a moment) is not "not answering": two in a row (5 s) is
     const agents = await Promise.all(team.personas.map((p) => buildAgent(p, team, names)));
     const now = Date.now();
     for (const a of agents) {
@@ -408,7 +410,7 @@ async function refresh() {
     const feed = [...statusEvents, ...youEvents, ...agents.flatMap((a) => a.nudges)].sort((x, y) => x.ts - y.ts).slice(-150);
     agents.forEach((a) => delete a.nudges);
     const next = {
-      agents, feed, clients: await loadClients(), hcOk: probe.ok,
+      agents, feed, clients: await loadClients(), hcOk: hcFails < 2,
       team: { name: team.name || 'Business Team', lead: team.lead || '', setUp: !team.missing },
       jira: { site: team.jira && team.jira.site }, projects: [],
     };

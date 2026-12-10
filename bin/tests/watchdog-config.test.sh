@@ -11,7 +11,7 @@ echo '{"name": "Dev Team", "lead": "lea", "personas": [], "runtimes": {}}' > "$D
 echo '{"paused": ["Other Team"], "futureField": 7, "idleAfter": 120}' > "$D/watch-config.json"
 PORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
 cp -R "$ROOT/offices/team-office" "$T/app"; rm -f "$T/app/.token"
-(cd "$T/app" && PATH="$HOME/.local/bin:$PATH" TEAM_DIR="$D" PORT="$PORT" OFFICE_TOKEN=t0k node server.mjs > "$T/log" 2>&1) & SRV=$!
+(cd "$T/app" && PATH="$HOME/.local/bin:$PATH" TEAM_DIR="$D" PORT="$PORT" OFFICE_TOKEN=t0k exec node server.mjs > "$T/log" 2>&1) & SRV=$!   # exec: $SRV is the server itself, so the trap stops it (not just the subshell)
 trap 'kill $SRV 2>/dev/null; rm -rf "$T"' EXIT
 for i in $(seq 100); do curl -s "http://127.0.0.1:$PORT/health" >/dev/null && break; sleep 0.1; done
 U="http://127.0.0.1:$PORT/api/watchdog/config"; H=(-H "x-office-token: t0k" -H "content-type: application/json")
