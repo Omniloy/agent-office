@@ -21,7 +21,7 @@ printf '#!/bin/sh\n[ "$1" = search ] && printf "OTH-2\\tTo Do\\tTask\\t\\tElsewh
 chmod +x "$HOME/.local/bin/team-board" "$HOME/.local/bin/team-jira"
 PORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
 cp -R "$ROOT/offices/team-office" "$T/app"; rm -f "$T/app/.token"   # a copy: the server writes .token next to itself
-(cd "$T/app" && PATH="$HOME/.local/bin:$PATH" TEAM_DIR="$D" PORT="$PORT" OFFICE_TOKEN=t0k node server.mjs > "$T/log" 2>&1) & SRV=$!
+(cd "$T/app" && PATH="$HOME/.local/bin:$PATH" TEAM_DIR="$D" PORT="$PORT" OFFICE_TOKEN=t0k exec node server.mjs > "$T/log" 2>&1) & SRV=$!   # exec: $SRV is the server itself, so the trap stops it (not just the subshell)
 for i in $(seq 100); do curl -s "http://127.0.0.1:$PORT/health" >/dev/null && break; sleep 0.1; done
 sleep 3
 S=$(curl -s -H "x-office-token: t0k" "http://127.0.0.1:$PORT/api/state")

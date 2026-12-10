@@ -405,6 +405,7 @@ async function assignPrs(agents) {
 }
 
 // ---------------------------------------------------------------- state
+let hcFails = 0;
 let state = { ts: 0, agents: [], feed: [], trace: [], hcOk: true };
 let stateJson = '';
 const clients = new Set();
@@ -806,6 +807,7 @@ async function refresh() {
     const cm = (await fs.stat(path.join(HOME, '.omniloy-team', 'cards.json')).catch(() => null))?.mtimeMs || 0;
     if (Date.now() - jiraAt > 90_000 || (cm !== cardsMtime && Date.now() - jiraAt > 3000)) { jiraAt = Date.now(); cardsMtime = cm; refreshJira(team).then(scheduleRefresh).catch(() => {}); }
     const probe = await run(HC, ['ls', '--json']);
+    hcFails = probe.ok ? 0 : hcFails + 1; // one slow answer (Herdr busy for a moment) is not "not answering": two in a row (5 s) is
     const plates = await plateFiles();
     const agents = await Promise.all(team.personas.map((p) => buildAgent(p, team, names, plates)));
     await refreshAdmin().catch(() => {});
@@ -824,7 +826,7 @@ async function refresh() {
     const feed = [...statusEvents, ...youEvents, ...zaps, ...agents.flatMap((a) => a.nudges)].sort((x, y) => x.ts - y.ts).slice(-150);
     agents.forEach((a) => delete a.nudges);
     const next = {
-      agents, feed, queues: queuesForPage(), approvals: await approvalCards(team), watchdog: await watchdogState(team), trace: await loadTrace(team), hcOk: probe.ok,
+      agents, feed, queues: queuesForPage(), approvals: await approvalCards(team), watchdog: await watchdogState(team), trace: await loadTrace(team), hcOk: hcFails < 2,
       prs: await assignPrs(agents), prsError: prs.error, prsAt: prs.at, prsMerged: prs.merged,
       team: { name: await spaceName(team) }, theme: await themeSetting(),
       jira: { site: team.jira && team.jira.site, error: jira.error, updatedMs: jira.updatedMs },
