@@ -20,3 +20,5 @@ Rules and what enforces them (a rule here is either enforced by code or a test, 
 | Rule | Enforced by |
 |---|---|
 | A card comment's text is the argument, or a file's text with `--file PATH`; nothing else is taken as text | `team-board` refuses any other option and an empty or missing file; `bin/tests/team-board-comment.test.sh` |
+| In a person's chat a message is the owner's only when it came from the office (typed, spoken, an answer to a request); a teammate's, a program's and one with no name on it each look different | `userMessage` and `senderOf` in the office's `hub.mjs`; `bin/tests/office-chat.test.py` |
+| The stuck-work check tells only the floor's lead, in one message, each item once in 24 hours, at most `stuckMax` messages a day, and never about cards that wait for the owner | `team-watch`; `bin/tests/team-watch-stuck.test.py` |

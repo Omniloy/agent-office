@@ -22,6 +22,10 @@ import { busyFrom, cliOf, conversation, findSession, harnessOf, helpersOf, herdr
 import { sessionTokens, COST_FROM } from './tokens.mjs';
 import { roomCostRunner, API_EQUIV } from './roomcost.mjs';
 const CHAT_TAG = '[__OWNER__ · chat] '; // what the office puts before a message typed in a person's chat tab
+// What the owner writes from the office reaches the person tagged, so the chat can tell the owner's words from
+// everything else typed into that terminal. A /skill or $skill stays first (the CLI reads it as plain text otherwise),
+// and a spoken message already says whose it is.
+export const fromOwner = (typed) => (/^[/$][A-Za-z]/.test(typed) || typed.startsWith('(spoken by ') ? typed : `${CHAT_TAG}${typed}`);
 
 const APP = path.dirname(fileURLToPath(import.meta.url)); // this office app's folder
 const HOME = os.homedir(), SHARED = path.join(HOME, '.omniloy-team'), PUSH = path.join(SHARED, 'push');
@@ -96,6 +100,10 @@ async function withLock(file, fn) {
 // ---------------------------------------------------------------- who works where
 const shortName = (n) => { const m = /^(\S+) (\d+) \(temp\)/.exec(String(n)); return m ? `${m[1]} ${m[2]}` : String(n).split(' ')[0]; }; // a temp keeps its number: "Nora 3"
 let people = { at: 0, by: {} };
+// What a floor's own scripts send (a check that runs on a timer, a sync): a floor says how to tell them in
+// <floor>/senders.json, a list of { "starts": "the words such a message opens with", "name": "the name the chat shows" }.
+// Read with the people, so a new entry shows within 30 s and needs no restart.
+let floorSenders = [];
 async function whoIsWho() {
   if (Date.now() - people.at < 30_000) return people.by;
   const by = {};
@@ -103,6 +111,9 @@ async function whoIsWho() {
     const team = await readJson(path.join(HOME, o.dir, 'team.json'), null), temps = await readJson(path.join(HOME, o.dir, 'temps.json'), []);
     for (const p of [...((team && team.personas) || []), ...(Array.isArray(temps) ? temps : [])]) if (p && p.herdrName && !by[p.herdrName]) by[p.herdrName] = { port: o.port, name: shortName(p.name || p.herdrName), color: p.color || '#888' };
   }
+  const own = [];
+  for (const o of OFFICES) for (const x of await readJson(path.join(HOME, o.dir, 'senders.json'), [])) if (x && typeof x.starts === 'string' && x.starts.trim() && typeof x.name === 'string' && x.name.trim()) own.push({ starts: x.starts, name: x.name.trim().slice(0, 40) });
+  floorSenders = own.sort((a, b) => b.starts.length - a.starts.length); // the longest opening wins
   people = { at: Date.now(), by };
   return by;
 }
@@ -196,17 +207,52 @@ async function logOf(name) {
   logAt.set(name, { file, at: Date.now() });
   return file;
 }
-// What was written to someone, as the chat shows it: you, or a teammate (a message sent with hc arrives as
-// <hc from="tNN name">…</hc>). Reminders, commands and notifications the CLI adds are left out (null).
+// What was written to someone, as the chat shows it. Three kinds, so the owner's own words never look like the rest:
+//   you    the owner: typed in the office (it arrives with CHAT_TAG), spoken, an answer to one of their requests,
+//          a skill started from the chat, "Carry on" pressed on a stop
+//   peer   a teammate (a message sent with hc arrives as <hc from="tNN name">…</hc>)
+//   other  typed into their terminal with no name on it: a teammate whose CLI does not sign what it sends, an
+//          automatic check, or someone at the terminal itself
+//   auto   sent by a program, not a person: the watchdog, the office starting them again, the drafts panel, a floor's
+//          own checks (senderOf)
+// Reminders, commands and notifications the CLI adds are left out (null).
+// Who sent a message that came with no name on it, told by how it opens. The office's own tools write theirs in fixed
+// words: a hand-over (team-card) and a request (team-ask) carry the teammate's name, so they show as that teammate's;
+// the rest show under the tool's name. A floor adds its own scripts in senders.json (above). Nothing here changes what
+// the person receives.
+const TOOLS = [
+  [/^Watchdog(?:: | check-in: | stuck-work check\b)/, 'Watchdog'],
+  [/^(?:You were started again \(team-start\)|Start your shift: |The Mac restarted \(or your terminal stopped\)|You are a TEMP: |__OWNER__ shut this floor down|__OWNER__ restarted you on |Moved to the \w+ Claude account)/, 'Office'],
+  [/^(?:FYI: )?__OWNER__ (?:sent|marked|edited|asks about) draft #\d+|^__OWNER__ created the event /, 'Drafts'],
+  [/^This session is being continued from a previous conversation/, 'Conversation summary'],
+];
+const MATES = [ // [how it opens (the name is the first group), what it came through]
+  [/^[A-Z][A-Z0-9]*-\d+ is yours now, from ([^\s:]+):/, 'card hand-over'],
+  [/^(\S+?)(?: \(from another building\))? left you request #\d+/, 'request'],
+  [/^(?:FYI, )?(\S+) answered request #\d+/, 'request answered'],
+];
+function senderOf(text, who) {
+  for (const [re, via] of MATES) {
+    const m = re.exec(text); if (!m) continue;
+    const mate = who[m[1]] || Object.values(who).find((x) => x.name === m[1] || x.name.split(' ')[0] === m[1]); // a Herdr name, or the first name a tool writes
+    return { role: 'peer', from: mate ? mate.name : m[1], color: mate ? mate.color : '#9aa4bd', via };
+  }
+  const own = floorSenders.find((x) => text.startsWith(x.starts)); if (own) return { role: 'auto', from: own.name };
+  const tool = TOOLS.find(([re]) => re.test(text)); return tool ? { role: 'auto', from: tool[1] } : null;
+}
+const OWNER_SAID = /^(?:FYI, )?__OWNER__ answered request #\d+|^Carry on where you stopped\.$|^\$[a-z][\w:-]*(?:\s|$)/i; // (a /skill never shows: Claude Code logs it as a command)
 function userMessage(raw, ts, who, name) {
   let text = String(raw || '').trim(); if (!text) return null;
   let from = '';
   const paste = /^<pasted_content id="[^"]*">\s*([\s\S]*?)\s*<\/pasted_content[^>]*>$/.exec(text); if (paste) text = paste[1]; // a long message arrives wrapped as a paste: without this it was skipped and its bubble stayed last forever
   const m = /^<hc from="([^"]*)">([\s\S]*?)(<\/hc>)?\s*$/.exec(text);
   if (m) { from = m[1].split(' ').pop(); text = m[2].trim(); } else if (text.startsWith('<')) return null; // reminders, commands, notifications
-  const mate = from && who[from] && from !== name ? who[from] : null;
+  if (from) { const mate = who[from]; return { role: 'peer', from: mate ? mate.name : from, color: mate ? mate.color : '#9aa4bd', text: clipLong(text), ts }; }
   const SPOKEN = '(spoken by __OWNER__, transcribed)', spoken = text.startsWith(SPOKEN); if (spoken) text = text.slice(SPOKEN.length).trim(); // the prefix's length depends on the owner's name
-  return mate ? { role: 'peer', from: mate.name, color: mate.color, text: clipLong(text), ts } : { role: 'you', text: clipLong(text), ts, spoken };
+  const TAG = CHAT_TAG.trim(), typed = !spoken && text.startsWith(TAG); if (typed) text = text.slice(TAG.length).trim();
+  if (!text) return null;
+  if (spoken || typed || OWNER_SAID.test(text)) return { role: 'you', mine: true, text: clipLong(text), ts, spoken };
+  return { ...(senderOf(text, who) || { role: 'other' }), text: clipLong(text), ts };
 }
 // Herdr keeps a finished terminal (--keep) under its name: when a new one was started with the same name, the live one
 // is the person.
@@ -228,15 +274,18 @@ async function cliLog(t, name, pos, known, kind, live, working, blocked, menu, s
     working = !side.done; blocked = false;
   } else if (live && !working && !herdrKnows(t)) working = busyFrom(items); // Herdr does not know this CLI's turns
   const id = `${kind}:${side ? side.id : path.basename(file)}`, first = id !== known || !pos || pos > items.length;
-  const who = await whoIsWho(), out = [];
+  const who = await whoIsWho(), out = [], base = first ? Math.max(0, items.length - 120) : pos;
   let now, briefed = !side;
-  for (const x of first ? items.slice(-120) : items.slice(pos)) {
-    if (x.role === 'user' && !briefed) { briefed = true; out.push({ role: 'peer', from: 'Brief', color: '#9aa4bd', text: clipLong(x.text), ts: x.ts }); }
-    else     if (x.role === 'user') { const m = userMessage(x.text, x.ts, who, name); if (m) out.push(m); }
-    else if (x.role === 'assistant') { out.push({ role: 'them', text: clipLong(x.text), ts: x.ts }); now = ''; }
-    else { out.push({ role: 'step', text: x.tool || 'tool', ts: x.ts }); now = x.text; }
-  }
-  return { file: id, pos: items.length, reset: first, messages: first ? out.slice(-60) : out, live, working, blocked, workers, ...(now !== undefined ? { now } : {}), menu, cli: kind, harness: { cli: kind, ...((await harnessOf(kind, file)) || {}) } };
+  items.slice(base).forEach((x, i) => { // at: the item's number, what the page gives back to ask for what came before
+    const at = base + i;
+    if (x.role === 'user' && !briefed) { briefed = true; out.push({ role: 'peer', from: 'Brief', color: '#9aa4bd', text: clipLong(x.text), ts: x.ts, at }); }
+    else if (x.role === 'user') { const m = userMessage(x.text, x.ts, who, name); if (m) out.push({ ...m, at }); }
+    else if (x.role === 'assistant') { out.push({ role: 'them', text: clipLong(x.text), ts: x.ts, at }); now = ''; }
+    else { out.push({ role: 'step', text: x.tool || 'tool', ts: x.ts, at }); now = x.text; }
+  });
+  const cut = first ? Math.max(0, out.length - 60) : 0;
+  const past = first && !side ? { start: cut ? out[cut].at : base, mine: items.flatMap((x, i) => (x.role === 'user' && (userMessage(x.text, x.ts, who, name) || {}).role === 'you' ? [i] : [])) } : {};
+  return { file: id, pos: items.length, reset: first, messages: out.slice(cut), ...past, live, working, blocked, workers, ...(now !== undefined ? { now } : {}), menu, cli: kind, harness: { cli: kind, ...((await harnessOf(kind, file)) || {}) } };
 }
 const endedAt = new Map(); // log -> { key, done }
 async function endedLog(file, st) { // no "finished" mark: it is over when its last word is a closed answer
@@ -280,6 +329,114 @@ const doingOf = (x) => { // what a tool call is about, in a few words
   const i = x.input || {}, hint = i.description || (i.file_path && path.basename(String(i.file_path))) || i.pattern || i.query || i.url || i.skill || '';
   return `${String(x.name || '').replace(/^mcp__/, '').replace(/__/g, ' · ')}${hint ? `: ${String(hint).replace(/\s+/g, ' ').slice(0, 90)}` : ''}`;
 };
+// One line of a Claude Code session log as the chat shows it (nothing for what the chat leaves out). `at` is where the
+// line starts in the file: the page gives it back to ask for what came before or after. A step also says what it was
+// about (`doing`), which stays here.
+function lineItems(o, at, side, who, name) {
+  if (!o || (!side && o.isSidechain) || o.isMeta || o.isCompactSummary) return [];
+  let c = o.message && o.message.content; const ts = Date.parse(o.timestamp) || 0, out = [];
+  const queued = o.type === 'attachment' && o.attachment && o.attachment.type === 'queued_command' ? o.attachment.prompt : null; // a message written while they were busy joins the turn as an attachment, not as a message
+  if (queued != null) c = queued;
+  if (o.type === 'user' || queued != null) {
+    const text = typeof c === 'string' ? c : Array.isArray(c) && !c.some((x) => x.type === 'tool_result') ? c.filter((x) => x.type === 'text').map((x) => x.text).join('\n') : '';
+    const msg = userMessage(text, ts, who, name);
+    if (msg) out.push(side ? { role: 'peer', from: 'Brief', color: '#9aa4bd', text: msg.text, ts, at } : { ...msg, at }); // a helper's first message is what it was asked to do
+  } else if (o.type === 'assistant' && Array.isArray(c)) {
+    for (const x of c) { if (x.type === 'text' && x.text.trim()) out.push({ role: 'them', text: clipLong(x.text.trim()), ts, at }); else if (x.type === 'tool_use') out.push({ role: 'step', text: String(x.name || ''), ts, at, doing: doingOf(x) }); }
+  }
+  return out;
+}
+const sendable = ({ doing: _doing, ...m }) => m;
+async function readRange(file, a, b) {
+  const fh = await fs.open(file, 'r');
+  try { const buf = Buffer.alloc(Math.max(0, b - a)), { bytesRead } = await fh.read(buf, 0, buf.length, a); return buf.subarray(0, bytesRead); } finally { await fh.close(); }
+}
+// The whole lines of a piece of a session log that starts `base` bytes into the file. Unless the piece starts on a
+// line (`whole`), what comes before its first line break is the end of a line that started earlier. `first`: where
+// the lines read start; `end`: where the first line not read whole starts.
+function rangeItems(buf, base, side, who, name, whole) {
+  const out = []; let a = whole ? 0 : buf.indexOf(10) + 1; const first = base + a;
+  for (let b; (b = buf.indexOf(10, a)) >= 0; a = b + 1) { let o = null; try { o = JSON.parse(buf.toString('utf8', a, b)); } catch { continue; } for (const it of lineItems(o, base + a, side, who, name)) out.push(it); }
+  return { out, first, end: base + a };
+}
+// Where the owner's own messages are in a session log (the start of each one's line), so the page can take the owner
+// to them even when that part of the chat is not loaded. Lines are found by the marks such a message carries, then
+// read as the chat reads them; the log is scanned once, and after that only what was added to it.
+const MINE_KEYS = [CHAT_TAG.trim(), CHAT_TAG.trim().replace('·', '\\u00b7'), '(spoken by ', ' answered request #', 'Carry on where you stopped.'].map((k) => Buffer.from(k));
+const mineAt = new Map(); // log -> { upto, list, run }
+async function mineIndex(file, size, who, name) {
+  let hit = mineAt.get(file);
+  if (!hit || hit.upto > size) { hit = { upto: 0, list: [], run: Promise.resolve() }; mineAt.set(file, hit); if (mineAt.size > 80) mineAt.delete(mineAt.keys().next().value); }
+  const PIECE = 8_000_000;
+  hit.run = hit.run.then(async () => { // one scan at a time: two pages asking at once must not count a message twice
+    while (hit.upto < size) {
+      const from = hit.upto, buf = await readRange(file, from, Math.min(size, from + PIECE)), end = buf.lastIndexOf(10) + 1;
+      if (!end) { if (buf.length < PIECE) break; hit.upto += buf.length; continue; } // one line longer than a piece (a picture): not a message
+      const seen = new Set();
+      for (const key of MINE_KEYS) for (let i = buf.indexOf(key); i >= 0 && i < end;) {
+        const a = buf.lastIndexOf(10, i) + 1, b = buf.indexOf(10, i);
+        if (!seen.has(a)) { seen.add(a); let o = null; try { o = JSON.parse(buf.toString('utf8', a, b)); } catch { /* the end of a longer line */ }
+          if (o && (o.type === 'user' || o.type === 'attachment')) for (const it of lineItems(o, from + a, null, who, name)) if (it.role === 'you') hit.list.push(it.at); }
+        i = buf.indexOf(key, b);
+      }
+      hit.upto = from + end;
+    }
+    hit.list.sort((x, y) => x - y); // each mark is looked for in turn
+  }).catch(() => { /* the log went away */ });
+  await hit.run;
+  return hit.list.filter((at) => at < size);
+}
+// What came before `before` in a log, back to `after`: the last `want` things said, read backwards a piece at a time.
+// `start`: where what is returned begins (ask again with it as `before`); `more`: there is still something earlier.
+async function olderItems(file, after, before, want, who, name) {
+  let lo = before, items = [], read = 0, step = 1_500_000;
+  while (lo > after && items.length < want && read < 24_000_000) {
+    const from = Math.max(after, lo - step), r = rangeItems(await readRange(file, from, lo), from, null, who, name, from === after);
+    if (from > after && r.first >= lo) { step *= 4; continue; } // one line longer than the piece: take a bigger piece
+    items = r.out.concat(items); read += lo - from; lo = from === after ? after : r.first;
+  }
+  let cut = Math.max(0, items.length - want); while (cut > 0 && items[cut - 1].at === items[cut].at) cut--; // never half of a line
+  const start = cut ? items[cut].at : lo;
+  return { messages: items.slice(cut).map(sendable), start, more: start > after };
+}
+// What follows from `at` (one of the owner's messages) up to `before`: the first `want` things. `end`: where the next
+// thing not returned starts; `joined`: it reaches `before`, nothing is left out in between.
+async function laterItems(file, at, before, want, who, name) {
+  let hi = at, items = [], step = 1_500_000;
+  while (hi < before && items.length <= want) {
+    const to = Math.min(before, hi + step), r = rangeItems(await readRange(file, hi, to), hi, null, who, name, true);
+    if (r.end <= hi) { if (to >= before) break; step *= 4; continue; } // one line longer than the piece
+    items = items.concat(r.out); hi = r.end;
+  }
+  let end = hi, n = Math.min(want, items.length); while (n > 0 && n < items.length && items[n].at === items[n - 1].at) n++;
+  if (n < items.length) { end = items[n].at; items = items.slice(0, n); }
+  return { messages: items.map(sendable), start: at, end, joined: end >= before };
+}
+// The page asks for a part of the chat it does not have: what came before what it shows (`before`, back to `after`),
+// or what follows one of the owner's messages it knows only by its place (`at`). Places are the ones chatLog gave:
+// bytes into a Claude Code log, item numbers in another CLI's session.
+async function chatEarlier(name, known, q) {
+  const n = (v) => (v == null || v === '' || !(Number(v) >= 0) ? null : Math.floor(Number(v)));
+  const at = n(q.at), after = n(q.after) || 0, t = await termOf(name), live = t.state === 'live', who = await whoIsWho();
+  const main = live ? await sessionLog(t) : '';
+  if (main) {
+    if (path.basename(main) !== known) return { gone: true };
+    const size = (await fs.stat(main)).size, before = Math.min(n(q.before) ?? size, size);
+    if (at != null) return at < before ? laterItems(main, at, before, 80, who, name) : { messages: [], start: at, end: at, joined: true };
+    return olderItems(main, Math.min(after, before), before, 120, who, name);
+  }
+  const kind = live ? cliOf(t) : '', found = kind && kind !== 'claude' ? await findSession(kind, t, name) : '';
+  const all = found && `${kind}:${path.basename(found)}` === known ? await conversation(kind, found).catch(() => null) : null;
+  if (!all) return { gone: true };
+  const before = Math.min(n(q.before) ?? all.length, all.length), lo = at != null ? Math.min(at, before) : Math.max(Math.min(after, before), before - 300), out = [];
+  all.slice(lo, before).forEach((x, i) => {
+    const m = x.role === 'user' ? userMessage(x.text, x.ts, who, name) : x.role === 'assistant' ? { role: 'them', text: clipLong(x.text), ts: x.ts } : { role: 'step', text: x.tool || 'tool', ts: x.ts };
+    if (m) out.push({ ...m, at: lo + i });
+  });
+  if (at != null) { const part = out.slice(0, 80), end = out.length > 80 ? out[80].at : before; return { messages: part, start: at, end, joined: end >= before }; }
+  const cut = Math.max(0, out.length - 120), start = cut ? out[cut].at : lo;
+  return { messages: out.slice(cut), start, more: start > after };
+}
 async function chatLog(name, pos, known, worker) {
   const t = await termOf(name);
   const live = t.state === 'live', working = !!(t.status && t.status.state === 'working'), blocked = !!(t.status && ['blocked', 'error'].includes(t.status.state));
@@ -302,34 +459,28 @@ async function chatLog(name, pos, known, worker) {
   const id = path.basename(file), first = id !== known || !pos;
   const size = (await fs.stat(file)).size, from = first ? Math.max(0, size - 700_000) : Math.min(pos, size);
   const buf = await readFrom(file, from).catch(() => Buffer.alloc(0)), end = buf.lastIndexOf(10) + 1; // whole lines only
-  let a = first && from ? buf.indexOf(10) + 1 : 0;
-  const who = await whoIsWho(), out = [];
+  const whole = !(first && from), who = await whoIsWho(), read = rangeItems(buf.subarray(0, end), from, side, who, name, whole), out = read.out;
   let now; // the tool they are using at this moment, when this read saw one
-  for (let b; a < end && (b = buf.indexOf(10, a)) >= 0; a = b + 1) {
-    let o; try { o = JSON.parse(buf.toString('utf8', a, b)); } catch { continue; }
-    if ((!side && o.isSidechain) || o.isMeta || o.isCompactSummary) continue;
-    let c = o.message && o.message.content; const ts = Date.parse(o.timestamp) || 0;
-    const queued = o.type === 'attachment' && o.attachment && o.attachment.type === 'queued_command' ? o.attachment.prompt : null; // a message written while they were busy joins the turn as an attachment, not as a message
-    if (queued != null) c = queued;
-    if (o.type === 'user' || queued != null) {
-      const text = typeof c === 'string' ? c : Array.isArray(c) && !c.some((x) => x.type === 'tool_result') ? c.filter((x) => x.type === 'text').map((x) => x.text).join('\n') : '';
-      const msg = userMessage(text, ts, who, name);
-      if (msg) out.push(side ? { role: 'peer', from: 'Brief', color: '#9aa4bd', text: msg.text, ts } : msg); // a helper's first message is what it was asked to do
-    } else if (o.type === 'assistant' && Array.isArray(c)) {
-      for (const x of c) { if (x.type === 'text' && x.text.trim()) { out.push({ role: 'them', text: clipLong(x.text.trim()), ts }); now = ''; } else if (x.type === 'tool_use') { out.push({ role: 'step', text: String(x.name || ''), ts }); now = doingOf(x); } }
-    }
+  for (const it of out) { if (it.role === 'them') now = ''; else if (it.role === 'step') now = it.doing; }
+  let top = read.first; // where what is shown starts in the log
+  if (first && !side && out.length < 60 && top > 0) { // the end of the log is a few very long lines (a picture they opened): go further back for the last things said
+    const more = await olderItems(file, 0, top, 60 - out.length, who, name).catch(() => null);
+    if (more) { out.unshift(...more.messages); top = more.start; }
   }
   if (first && out.length && !side) { // the menus __OWNER__ answered from the office (team-ask menu-log) show where they happened: "✓ 1. Yes · git push…"
     const since = out[0].ts || 0, reqs = await readJson(path.join(SHARED, 'requests.json'), { items: [] });
     for (const x of reqs.items || []) {
       if (!x.menu || x.from !== name || x.status !== 'answered') continue;
       const ts = Date.parse(x.answeredAt) || 0; if (ts < since) continue;
-      const at = out.findIndex((m) => (m.ts || 0) > ts);
-      out.splice(at < 0 ? out.length : at, 0, { role: 'menu', text: `✓ ${x.answer} · ${x.title}`, ts });
+      const i = out.findIndex((m) => (m.ts || 0) > ts), by = out[i < 0 ? out.length - 1 : i];
+      out.splice(i < 0 ? out.length : i, 0, { role: 'menu', text: `✓ ${x.answer} · ${x.title}`, ts, at: by.at }); // its place in the log: that of what it sits next to
     }
   }
+  let cut = first ? Math.max(0, out.length - 60) : 0; while (cut > 0 && out[cut - 1].at === out[cut].at) cut--; // never half of a line: the page asks for what came before by where a line starts
+  // the first answer also says where what it shows starts in the log, and where the owner's own messages are in all of it
+  const past = first && !side ? { start: cut ? out[cut].at : top, mine: await mineIndex(file, from + end, who, name).catch(() => []) } : {};
   const harness = side ? null : { cli: 'claude', ...((await harnessOf('claude', main)) || {}) }; // the model and level it runs on, for the header
-  return { file: id, pos: from + end, reset: first, messages: first ? out.slice(-60) : out, live, working: side ? !side.done : working, blocked: side ? false : blocked, workers, ...(now !== undefined ? { now } : {}), menu, ...(harness ? { harness } : {}) };
+  return { file: id, pos: from + end, reset: first, messages: out.slice(cut).map(sendable), ...past, live, working: side ? !side.done : working, blocked: side ? false : blocked, workers, ...(now !== undefined ? { now } : {}), menu, ...(harness ? { harness } : {}) };
 }
 // Tokens and cost of the session someone is on now (tokens.mjs): Claude Code's file from its pid, any other CLI's from
 // convo.mjs. Kept 15 s: the Overview asks again every 30 s while it is open.
@@ -813,6 +964,8 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
       const hcDo = async (args) => (await hcTry(args)).ok;
       if (p === '/api/chat') {
         json(res, 200, { ...(await chatLog(me.herdrName, Number(q.get('pos')) || 0, q.get('file') || '', String(q.get('worker') || '').replace(/[^A-Za-z0-9]/g, ''))), person });
+      } else if (p === '/api/chat/earlier') { // a part of the chat the page does not have yet: what came before, or what follows one of the owner's own messages
+        json(res, 200, await chatEarlier(me.herdrName, q.get('file') || '', { at: q.get('at'), before: q.get('before'), after: q.get('after') }).catch(() => ({ gone: true })));
       } else if (p === '/api/chat/harness') { // their runtime, model and reasoning level: what team-start has for them (GET), or a change (POST: saved, and they start again on it)
         const ts = (args, ms) => new Promise((resolve) => execFile(path.join(HOME, '.local', 'bin', 'team-start'), [me.herdrName, ...args], { timeout: ms, maxBuffer: 2e6 }, (err, out, e) => resolve({ ok: !err, out: String(out || '').trim(), err: String(e || (err && err.message) || '').trim() })));
         if (req.method !== 'POST') { const r = await ts(['--info'], 20_000); let info = null; try { info = JSON.parse(r.out); } catch { /* not json */ } json(res, info ? 200 : 502, info || { error: clip(r.err, 300) || 'team-start did not answer' }); return true; }

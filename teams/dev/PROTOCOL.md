@@ -337,6 +337,12 @@ finish it. Stopping while you hold an active card is the one thing that is never
 Lucía mostly coordinates and waits, and that is fine: cards she is waiting on are held by someone else or
 wait on __OWNER__, so she is not caught. She is caught only when something is hers to do. If she is stuck
 or unsure, the right move is to ask __OWNER__ (`team-ask request --to __OWNER_ID__`), not to wait.
+The watchdog also reads the floor's own records for work nobody is moving (the stuck-work check): a card left
+active after its VERIFIED verdict, free hands while a teammate of the same role has cards queued, cards that wait
+for each other or for a teammate who is stopped and holds nothing for it, and on a floor with a local board, cards
+nobody holds. The lead gets these as one message, each item once a day. What keeps it quiet: close or mark a card
+once it is verified, hand a card over (`team-card pass`) instead of writing a teammate's name in a wait, and say
+in a wait what it really waits for.
 
 ## Temps
 

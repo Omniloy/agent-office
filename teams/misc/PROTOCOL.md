@@ -291,6 +291,12 @@ teammate's open request). It nudges you first, then tells Inés. Running somethi
 helpers still working, or waiting in line in a shared queue is not stopped: only really idle people are nudged.
 Before you stop, for every card in `team-card mine <you>`: hand it over, mark it waiting, or finish it. The same pause
 switch also pauses this floor's routines.
+The watchdog also reads the floor's own records for work nobody is moving (the stuck-work check): a card left
+active after its VERIFIED verdict, free hands while a teammate of the same role has cards queued, cards that wait
+for each other or for a teammate who is stopped and holds nothing for it, and on a floor with a local board, cards
+nobody holds. The lead gets these as one message, each item once a day. What keeps it quiet: close or mark a card
+once it is verified, hand a card over (`team-card pass`) instead of writing a teammate's name in a wait, and say
+in a wait what it really waits for.
 
 ## Shared queues
 

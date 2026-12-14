@@ -12,7 +12,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { createHub, OFFICES, OWNER_ENV, withFloors } from './hub.mjs';
+import { createHub, OFFICES, OWNER_ENV, withFloors, fromOwner } from './hub.mjs';
 import { menuInstance, parseMenu, terminalId, maskSecrets } from './menu.mjs';
 import { menuOrStop, stopAction } from './stop.mjs';
 import { catalogueCache, readFocus, validateFocus, saveFocus } from './skills.mjs';
@@ -542,7 +542,7 @@ const WATCH_FIELDS = {
   idleAfter: { def: 120, min: 30, max: 7200 }, activeWithin: { def: 300, min: 60, max: 3600 }, subagentWithin: { def: 1800, min: 300, max: 14400 },
   graceAfter: { def: 300, min: 0, max: 3600 }, repeatAfter: { def: 1800, min: 60, max: 86400 }, maxPings: { def: 2, min: 1, max: 10 },
   ownerAfter: { def: 3600, min: 300, max: 86400 }, quietAfter: { def: 1200, min: 300, max: 43200 }, interval: { def: 60, min: 15, max: 600 },
-  leadCheckInAfter: { def: 600, min: 120, max: 14400 },
+  leadCheckInAfter: { def: 600, min: 120, max: 14400 }, stuckAfter: { def: 900, min: 120, max: 14400 },
 };
 const WATCH_CONFIG = path.join(HOME, '.omniloy-team', 'watch-config.json');
 async function writeWatchConfig(c) { // written whole, then renamed: team-watch never reads half a file (that read as "nobody paused")
@@ -553,7 +553,7 @@ async function watchdogConfig(team) {
   let c = {}; try { c = await readJson(WATCH_CONFIG); } catch {}
   const values = Object.fromEntries(Object.entries(WATCH_FIELDS).map(([k, f]) => [k, Number.isFinite(Number(c[k])) ? Number(c[k]) : f.def]));
   const h = Array.isArray(c.hours) && c.hours.length === 2 ? c.hours.map(Number) : null;
-  return { on: !(c.paused || []).includes(team.name), team: team.name, values: { ...values, quiet: c.quiet !== false, leadCheckIn: c.leadCheckIn !== false, hours: h },
+  return { on: !(c.paused || []).includes(team.name), stuck: !(c.stuckOff || []).includes(team.name), team: team.name, values: { ...values, quiet: c.quiet !== false, leadCheckIn: c.leadCheckIn !== false, hours: h },
     defaults: { ...Object.fromEntries(Object.entries(WATCH_FIELDS).map(([k, f]) => [k, f.def])), quiet: true, leadCheckIn: true, hours: null }, limits: WATCH_FIELDS };
 }
 // Only the known fields, each a whole number within its limits; anything else in the file (paused, newer fields) is kept.
@@ -1115,8 +1115,8 @@ async function requeueOrphans() {
   }
 }
 setTimeout(() => requeueOrphans().catch(() => {}), 5000).unref(); setInterval(() => requeueOrphans().catch(() => {}), 60_000).unref();
-async function deliver(name, text) {
-  const started = Date.now();
+async function deliver(name, typed) {
+  const started = Date.now(), text = fromOwner(typed); // tagged as the owner's, like what is typed in a person's chat: the chat tells it from what teammates and checks send
   const p = run(HC, ['send', '--json', name, '--', text], { timeout: 120_000 });
   let first = await Promise.race([p, new Promise((r) => setTimeout(() => r(null), 12_000))]);
   const file = path.join(INFLIGHT, `${process.pid}-${started}-${crypto.randomBytes(4).toString('hex')}.json`);
@@ -1282,10 +1282,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && p === '/api/watchdog/config') { // the settings popup: values for the whole building, on/off for this office
       const body = await readBody(req), team = await loadTeam();
       const { out, bad } = cleanWatchValues(body.values || {});
+      if (body.stuck !== undefined && typeof body.stuck !== 'boolean') bad.push('stuck must be true or false');
       if (bad.length) return json(res, 400, { error: bad.join('; ') });
       let c = {}; try { c = await readJson(WATCH_CONFIG); } catch {}
       Object.assign(c, out);
       if (body.on !== undefined) { const paused = new Set(c.paused || []); if (body.on) paused.delete(team.name); else paused.add(team.name); c.paused = [...paused]; }
+      if (body.stuck !== undefined) { const off = new Set(c.stuckOff || []); if (body.stuck) off.delete(team.name); else off.add(team.name); c.stuckOff = [...off]; } // the stuck-work check: this office's floor only
       await writeWatchConfig(c); scheduleRefresh();
       return json(res, 200, { ok: true, ...(await watchdogConfig(team)) });
     }

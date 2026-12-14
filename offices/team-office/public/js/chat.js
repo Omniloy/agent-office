@@ -302,6 +302,31 @@ html:not(.phone) #chat.person[data-sec="skills"] .menu [data-tab="skills"] { col
 #chat .slash b { font-weight: 600; } #chat .slash i { margin-left: 6px; font-style: normal; font-size: 11.5px; color: var(--muted, #8d97b0); }
 #chat .slash small { display: block; font-size: 11.5px; color: var(--muted, #8d97b0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html.phone #chat .slash [role="option"] { padding: 10px 12px; }
+/* who wrote it: your own words are the only bubbles on the right, each with how long ago you sent it; what a teammate sent, and what came into their terminal with no name on it, are quiet cards on the left */
+#chat .log .m.you .when { display: block; margin-top: 4px; font-size: 11px; line-height: 1.2; text-align: right; white-space: nowrap; opacity: .72; font-variant-numeric: tabular-nums; }
+#chat .log .m.peer.other { border-style: dotted; }
+#chat .log .m.peer.other b { color: var(--muted, #8d97b0); cursor: help; }
+/* sent by a program (the watchdog, the office, a floor's own check): its name, and that nobody wrote it by hand; a teammate's message that came through a tool says which */
+#chat .log .m.peer.auto b { color: var(--muted, #aab3c9); }
+#chat .log .m.peer b i { margin-left: 6px; font-style: normal; font-weight: 400; color: var(--muted, #8d97b0); opacity: .85; }
+#chat .log .m.you.hit { animation: mine-hit 1.4s ease-out; }
+@keyframes mine-hit { 0%, 40% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #6c7cff) 45%, #fff); } 100% { box-shadow: 0 0 0 3px transparent; } }
+/* to your earlier and your later message: two small arrows at the corner of the chat, each only while there is one.
+   While there is any message of yours the chat ends a little higher, so the arrows never sit on what was said last */
+#chat .jump { position: relative; flex: none; height: 0; z-index: 3; }
+#chat .jump .jb { position: absolute; right: 12px; bottom: 7px; display: flex; gap: 5px; }
+#chat.jmp .log { padding-bottom: 40px; } html.phone #chat.jmp:not(.ro) .log { padding-bottom: 48px; }
+#chat .jump button { width: 26px; height: 26px; padding: 0; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line, rgba(255,255,255,.18)); background: color-mix(in srgb, var(--panel, #10131d) 86%, transparent); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); color: var(--muted, #9aa3b8); cursor: pointer; opacity: .75; transition: opacity .15s, color .15s; }
+#chat .jump button:hover { opacity: 1; color: var(--text, #e8eaf2); }
+#chat .jump button[hidden] { display: grid; visibility: hidden; } /* its place stays: the other arrow does not move under the finger */
+#chat .jump button.busy { opacity: .35; pointer-events: none; }
+#chat .jump svg { width: 14px; height: 14px; }
+html.phone #chat .jump button { width: 34px; height: 34px; }
+#chat.sec .jump, #chat.art .jump, #chat.stp .jump, #chat.skv .jump, #chat.wkl .jump, #chat.wkv .jump { display: none; }
+/* a part of the chat that is not on the page yet */
+#chat .log .gap { flex: none; align-self: center; padding: 4px 12px; border-radius: 99px; border: 1px dashed var(--line, rgba(255,255,255,.2)); background: none; color: var(--muted, #8d97b0); font: 500 12px var(--sans, system-ui, sans-serif); cursor: pointer; }
+#chat .log .gap:hover { color: var(--text, #e8eaf2); }
+#chat .log .gap.busy { opacity: .5; pointer-events: none; }
 body.embed #chat { display: none !important; }`;
   document.head.append(css);
 
@@ -310,7 +335,7 @@ body.embed #chat { display: none !important; }`;
   box.innerHTML = `<header><button type="button" class="back" aria-label="Back">‹</button><div class="av"></div><div class="who"><div class="nmrow"><b class="nm" id="chat-nm"></b><button type="button" class="hx" title="What they run on: harness, model and reasoning level (tap to change)"></button></div><small></small></div><button type="button" class="stop" title="Stop what they are doing">Stop</button><button type="button" class="arts none" aria-label="Their artifacts" title="Pages they have published"><svg viewBox="0 0 24 24"><path d="M7 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-10A.5.5 0 0 1 7 20z"/><path d="M14 3.5V8h4M10 12.5h5M10 16h5"/></svg><i></i></button><button type="button" class="dots" aria-label="More about them">⋯</button><button type="button" class="x" aria-label="Close">✕</button></header>
 <div class="menu"><button type="button" class="chat" data-tab="">Chat</button><button type="button" data-tab="overview">Overview</button><button type="button" data-tab="terminal">Live screen</button><button type="button" data-tab="notes">Notes</button><button type="button" data-tab="setup">Setup</button><button type="button" data-tab="skills">Skills</button></div>
 <button type="button" class="need">Needs your answer ›</button>
-<button type="button" class="wkhead"></button><div class="log"></div><div class="wklist"></div><div class="detail"></div><div class="artview"></div><div class="setup"></div><div class="skl"></div><div class="now"></div><button type="button" class="wkbar"></button><div class="err" role="status" aria-live="polite"></div>
+<button type="button" class="wkhead"></button><div class="log"></div><div class="jump"><div class="jb"><button type="button" class="up" hidden title="Your earlier message" aria-label="Go to your earlier message"><svg viewBox="0 0 24 24"><path d="M6 14.5l6-6 6 6"/></svg></button><button type="button" class="dn" hidden title="Your later message" aria-label="Go to your later message"><svg viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6"/></svg></button></div></div><div class="wklist"></div><div class="detail"></div><div class="artview"></div><div class="setup"></div><div class="skl"></div><div class="now"></div><button type="button" class="wkbar"></button><div class="err" role="status" aria-live="polite"></div>
 <form><div class="slash" role="listbox" aria-label="Skills" hidden></div><textarea rows="1" placeholder="Message" enterkeyhint="send"></textarea><button type="submit" class="go" title="Send"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form>`;
   document.body.append(box);
   const log = $('.log', box), nm = $('.nm', box), sub = $('.who small', box), av = $('.av', box), ta = $('textarea', box), err = $('.err', box);
@@ -379,16 +404,154 @@ body.embed #chat { display: none !important; }`;
   const menu = $('.menu', box), need = $('.need', box), panel = $('#panel'), root = document.documentElement;
   const qs = () => (target ? `&name=${encodeURIComponent(target)}` : '') + (wk ? `&worker=${encodeURIComponent(wk)}` : '');
   const near = () => log.scrollTop + log.clientHeight >= log.scrollHeight - 80;
+  // Whose message it is. The office says so (you / peer / other); an office not restarted since this page changed
+  // still calls everything typed to them "you", and then only what carries the owner's mark is yours.
+  const OWNER = /^\[[^\]\n]{1,40} · chat\]\s?/;
+  const sorted = (m) => {
+    if (m.role !== 'you' || m.mine) return m;
+    const t = OWNER.exec(m.text);
+    return t ? { ...m, text: m.text.slice(t[0].length), mine: true } : m.spoken ? { ...m, mine: true } : { ...m, role: 'other' };
+  };
+  const since = (t) => { // "12m ago", "1h 15m ago", "1 day and 2h ago"
+    const m = Math.floor(Math.max(0, Date.now() - t) / 60_000), h = Math.floor(m / 60), d = Math.floor(h / 24);
+    return m < 1 ? 'just now' : h < 1 ? `${m}m ago` : d < 1 ? `${h}h${m % 60 ? ` ${m % 60}m` : ''} ago` : `${d} day${d === 1 ? '' : 's'}${h % 24 ? ` and ${h % 24}h` : ''} ago`;
+  };
+  const stamp = (t) => new Date(t).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const NOBODY = 'It came into their terminal with no name on it: a teammate whose CLI does not sign what it sends, an automatic check, or someone typing at the terminal itself. What you write in the office always shows as your own bubble.';
+  function make(m) {
+    const el = document.createElement('div'), other = m.role === 'other', short = (t) => esc(t.length > 600 ? `${t.slice(0, 600)}…` : t);
+    el.className = other ? 'm peer other' : m.role === 'auto' ? 'm peer auto' : m.role === 'you' ? 'm you mine' : `m ${m.role}`;
+    el.innerHTML = other ? `<b title="${esc(NOBODY)}">No sender name</b>${short(m.text)}` : m.role === 'auto' ? `<b>${esc(m.from)}<i>automatic</i></b>${short(m.text)}` : m.role === 'peer' ? `<b style="color:${esc(m.color)}">${esc(m.from)}${m.via ? `<i>${esc(m.via)}</i>` : ''}</b>${short(m.text)}` : m.role === 'them' ? rich(m.text) : `${m.spoken ? '🎙 ' : ''}${shots(esc(m.text))}${m.ts ? `<span class="when" data-t="${Number(m.ts)}" title="${esc(stamp(m.ts))}">${since(m.ts)}</span>` : ''}`;
+    if (m.at !== undefined) el.dataset.at = m.at; // where it is in their log: what the page gives back to ask for what came before
+    return el;
+  }
+  setInterval(() => { if (open && !document.hidden) for (const w of log.querySelectorAll('.when[data-t]')) { const t = since(Number(w.dataset.t)); if (w.textContent !== t) w.textContent = t; } }, 20_000);
+  // The answer that closes each turn stands out; what they said on the way there is quieter.
+  function refin() {
+    let last = null; const fin = new Set();
+    for (const el of log.children) { if (el.classList.contains('you') || el.classList.contains('peer')) { if (last) fin.add(last); last = null; } else if (el.classList.contains('gap')) last = null; else if (el.classList.contains('them') && !el.classList.contains('scr')) last = el; }
+    if (last && !box.classList.contains('working')) fin.add(last);
+    for (const el of log.querySelectorAll('.m.them')) el.classList.toggle('fin', fin.has(el));
+  }
+  // ---------------------------------------------------------------- the past: parts of the chat not on the page, and your own messages in them
+  // The page opens on the last things said. The office also says where that starts in their log and where every
+  // message of yours is (`mine`), loaded or not. A dashed mark stands for a part that is not loaded. Scrolling near one
+  // loads it, so the chat just keeps going: coming from below, the 120 things said just above what follows the mark;
+  // coming from above (after a jump back to one of your messages), the 80 things that follow what precedes it. The two
+  // arrows take you to your message before and after the top of what is showing, loading that message and what
+  // followed it when it is in a part not loaded.
+  let mine = [], pastBusy = false, jumpRaf = 0, lastTop = 0, lastDir = 0;
+  const jump = $('.jump', box), upB = $('.up', jump), dnB = $('.dn', jump), PAD = 12;
+  const yOf = (el) => el.getBoundingClientRect().top - log.getBoundingClientRect().top + log.scrollTop;
+  const gapEl = (a, b) => { const g = document.createElement('button'); g.type = 'button'; g.className = 'gap'; g.dataset.a = a; g.dataset.b = b; g.textContent = a ? 'Messages in between · show' : 'Earlier messages · show'; return g; };
+  const gapOf = (at) => [...log.querySelectorAll('.gap')].find((g) => Number(g.dataset.a) <= at && at < Number(g.dataset.b)) || null;
+  function batch(list) { // messages loaded later: the same looks, the steps in a row folded into one line
+    const f = document.createDocumentFragment(); let st = null;
+    for (let m of list) {
+      m = sorted(m);
+      if (m.role !== 'step') { st = null; f.append(make(m)); continue; }
+      if (!st) { st = { el: document.createElement('div'), n: 0, tools: [] }; st.el.className = 'st'; if (m.at !== undefined) st.el.dataset.at = m.at; f.append(st.el); }
+      st.n++; if (!st.tools.includes(m.text)) st.tools.push(m.text);
+      st.el.textContent = `${st.n} step${st.n === 1 ? '' : 's'} (${st.tools.slice(0, 4).join(', ')}${st.tools.length > 4 ? '…' : ''})`;
+    }
+    return f;
+  }
+  const earlier = (q) => api(`/api/chat/earlier?file=${encodeURIComponent(file)}&${q}${qs()}`);
+  async function older(g) { // a tap on a mark: what was said just above what follows it
+    if (pastBusy) return;
+    pastBusy = true; g.classList.add('busy'); err.textContent = '';
+    const me = run, f = file;
+    try {
+      const r = await earlier(`before=${g.dataset.b}&after=${g.dataset.a}`);
+      if (me !== run || f !== file || !g.isConnected) return;
+      const keep = g.nextElementSibling, y = keep ? keep.getBoundingClientRect().top : 0;
+      if (!r.gone && r.messages) g.after(batch(r.messages));
+      if (!r.gone && r.more) g.dataset.b = r.start; else g.remove();
+      refin();
+      if (keep && keep.isConnected) log.scrollTop += keep.getBoundingClientRect().top - y; // what you were reading stays where it was; the new part is above it
+      paintJump();
+    } catch (e) { if (me === run) err.textContent = `Could not load that part: ${e.message || 'try again'}`; pastFail = Date.now(); }
+    finally { pastBusy = false; g.classList.remove('busy'); }
+  }
+  async function newer(g) { // reached from above: what follows the part before the mark
+    if (pastBusy) return;
+    pastBusy = true; g.classList.add('busy');
+    const me = run, f = file;
+    try {
+      const r = await earlier(`at=${g.dataset.a}&before=${g.dataset.b}`);
+      if (me !== run || f !== file || !g.isConnected) return;
+      const keep = g.previousElementSibling, y = keep ? keep.getBoundingClientRect().top : 0;
+      if (!r.gone && r.messages) g.before(batch(r.messages));
+      if (!r.gone && !r.joined && r.end > Number(g.dataset.a)) g.dataset.a = r.end; else g.remove();
+      refin();
+      if (keep && keep.isConnected) log.scrollTop += keep.getBoundingClientRect().top - y;
+      paintJump();
+    } catch (e) { if (me === run) err.textContent = `Could not load that part: ${e.message || 'try again'}`; pastFail = Date.now(); }
+    finally { pastBusy = false; g.classList.remove('busy'); }
+  }
+  let pastFail = 0; // after a part failed to load, scrolling does not ask again for a few seconds (a tap on the mark still does)
+  function fill() { // near a part that is not loaded: load it
+    if (pastBusy || !open || wk || !log.clientHeight || Date.now() - pastFail < 5000) return;
+    const top = log.getBoundingClientRect().top;
+    for (const g of log.querySelectorAll('.gap')) {
+      const y = g.getBoundingClientRect().top - top;
+      if (y < -500 || y > log.clientHeight + 500) continue;
+      return g.dataset.a === '0' || lastDir <= 0 ? older(g) : newer(g);
+    }
+  }
+  async function island(at) { // one of your messages in a part not loaded: that message and the 80 things that followed it
+    const g = gapOf(at); if (!g || pastBusy) return null;
+    pastBusy = true; const me = run, f = file;
+    try {
+      const r = await earlier(`at=${at}&before=${g.dataset.b}`);
+      if (me !== run || f !== file || !g.isConnected || r.gone || !r.messages || !r.messages.length) return null;
+      const part = batch(r.messages); if (!r.joined) part.append(gapEl(r.end, Number(g.dataset.b)));
+      g.after(part);
+      if (at > Number(g.dataset.a)) g.dataset.b = at; else g.remove();
+      refin();
+      return log.querySelector(`.m.you.mine[data-at="${at}"]`);
+    } catch (e) { if (me === run) err.textContent = `Could not load that message: ${e.message || 'try again'}`; return null; }
+    finally { pastBusy = false; }
+  }
+  function around() { // your nearest message above the top of what is showing, and the nearest one below it
+    const els = [...log.querySelectorAll('.m.you.mine')], by = new Map(els.map((el) => [Number(el.dataset.at), el]));
+    const list = mine.length ? mine.map((at) => ({ at, el: by.get(at) || null })) : els.map((el) => ({ el }));
+    const top = log.scrollTop + PAD; let up = null, dn = null;
+    for (const e of list) {
+      const ref = e.el || gapOf(e.at); if (!ref) continue; // not loaded, and no mark to load it from (a visitor's page)
+      const y = yOf(ref);
+      if (e.el ? y < top - 4 : y <= top + 4) up = e; else if (!dn && y > top + 4) dn = e;
+    }
+    if (dn && dn.el && log.scrollTop >= log.scrollHeight - log.clientHeight - 4) dn = null; // at the end already: it is on the page and there is nowhere further to go
+    return { up, dn, n: list.length };
+  }
+  function paintJump() { const a = open && !wk ? around() : {}; upB.hidden = !a.up; dnB.hidden = !a.dn; box.classList.toggle('jmp', !!a.n); }
+  async function go(dir) {
+    const e = around()[dir], b = dir === 'up' ? upB : dnB; if (!e) return paintJump();
+    let el = e.el;
+    if (!el) { // in a part not loaded (once whatever is loading right now is in: it may bring it)
+      b.classList.add('busy');
+      for (let i = 0; pastBusy && i < 150; i++) await new Promise((r) => setTimeout(r, 60));
+      el = log.querySelector(`.m.you.mine[data-at="${e.at}"]`) || await island(e.at);
+      b.classList.remove('busy');
+    }
+    if (el) { log.scrollTop = yOf(el) - PAD; el.classList.remove('hit'); void el.offsetWidth; el.classList.add('hit'); } // at the top of the chat, with what followed it below
+    paintJump();
+  }
+  upB.onclick = () => go('up'); dnB.onclick = () => go('dn');
+  log.addEventListener('click', (e) => { const g = e.target.closest('.gap'); if (g) older(g); });
+  log.addEventListener('scroll', () => { if (!jumpRaf) jumpRaf = requestAnimationFrame(() => { jumpRaf = 0; const t = log.scrollTop; if (t !== lastTop) lastDir = t < lastTop ? -1 : 1; lastTop = t; paintJump(); fill(); }); }, { passive: true });
   function add(m, live) {
+    m = sorted(m);
     if (m.role === 'step') { // consecutive steps fold into one quiet line
       const tail = [...log.children].filter((x) => !x.classList.contains('typing')).pop(); // the typing row sits last: it does not break a run of steps
       if (lastStep && lastStep.el.isConnected && tail === lastStep.el) { lastStep.n++; if (!lastStep.tools.includes(m.text)) lastStep.tools.push(m.text); lastStep.el.textContent = `${lastStep.n} steps (${lastStep.tools.slice(0, 4).join(', ')}${lastStep.tools.length > 4 ? '…' : ''})`; return; }
-      const el = document.createElement('div'); el.className = 'st'; el.textContent = `1 step (${m.text})`; lastStep = { el, n: 1, tools: [m.text] }; log.append(el); return;
+      const el = document.createElement('div'); el.className = 'st'; el.textContent = `1 step (${m.text})`; if (m.at !== undefined) el.dataset.at = m.at; lastStep = { el, n: 1, tools: [m.text] }; log.append(el); return;
     }
     if (m.role === 'you') { const k = m.text.slice(0, 60); const i = pending.findIndex((x) => x.k === k || m.text.includes(x.k)); if (i >= 0) { pending[i].el.remove(); pending.splice(i, 1); } }
-    if (m.role === 'menu') { const el = document.createElement('div'); el.className = 'm you menuans'; el.textContent = m.text; log.append(el); for (const x of pending) log.append(x.el); return; } // "✓ 1. Yes · git push…"
-    const el = document.createElement('div'); el.className = `m ${m.role}`;
-    el.innerHTML = m.role === 'peer' ? `<b style="color:${esc(m.color)}">${esc(m.from)}</b>${esc(m.text.length > 600 ? `${m.text.slice(0, 600)}…` : m.text)}` : m.role === 'them' ? rich(m.text) : `${m.spoken ? '🎙 ' : ''}${shots(esc(m.text))}`;
+    if (m.role === 'menu') { const el = document.createElement('div'); el.className = 'm you menuans'; el.textContent = m.text; if (m.at !== undefined) el.dataset.at = m.at; log.append(el); for (const x of pending) log.append(x.el); return; } // "✓ 1. Yes · git push…"
+    const el = make(m);
+    if (m.role === 'you' && m.at !== undefined && !mine.includes(m.at)) mine.push(m.at);
     log.append(el);
     if (live && m.role === 'them') el.classList.add('new'); // arrives whole (the log holds finished paragraphs): a short fade, no typing out
     if (!wk) for (const x of pending) log.append(x.el); // what has not arrived yet stays last
@@ -402,12 +565,13 @@ body.embed #chat { display: none !important; }`;
       if (r) {
         const stick = near(), fresh = !who || r.reset || r.file !== file;
         if (wk && r.gone) return setWorker('', workers.length > 1); // that helper left the list
-        if (fresh) { log.innerHTML = '<div class="typing"><span class="dd"><i></i><i></i><i></i></span><span class="dng"></span></div>'; lastStep = null; }
+        if (fresh) { log.innerHTML = '<div class="typing"><span class="dd"><i></i><i></i><i></i></span><span class="dng"></span></div>'; lastStep = null; mine = !wk && Array.isArray(r.mine) ? r.mine.slice() : []; }
         pending = pending.filter((x) => Date.now() - x.t < 300_000); // never found in the log: it stops following the bottom
         who = r.person.herdrName; file = r.file; pos = r.pos;
         nm.textContent = r.person.name; av.style.background = r.person.color; av.textContent = r.person.name.slice(0, 1);
         const typing = $('.typing', log), nowEl = $('.dng', log);
         for (const m of r.messages) { add(m, !fresh); }
+        if (fresh && !wk && r.start > 0 && !box.classList.contains('ro')) log.prepend(gapEl(0, r.start)); // there is more above: a mark to load it from
         { const all = r.workers || [], t0 = Math.min(...all.filter((x) => !x.done).map((x) => x.started)); workers = all.filter((x) => !x.done || x.ended >= t0 || x.id === wk); } /* only this round: the ones working now and the ones that finished while they ran, not helpers from earlier tasks */ box.style.setProperty('--wc', r.person.color); paintWorkers();
         if (r.screen !== undefined) { // a CLI whose conversation the office cannot read: its terminal, labelled as such
           let s = $('.scr', log);
@@ -427,10 +591,13 @@ body.embed #chat { display: none !important; }`;
         }
         if (typing) log.append(typing);
         box.classList.toggle('working', !!r.working);
-        { let last = null; const fin = new Set(); for (const el of log.children) { if (el.classList.contains('you') || el.classList.contains('peer')) { if (last) fin.add(last); last = null; } else if (el.classList.contains('them')) last = el; } if (last && !r.working) fin.add(last); for (const el of log.querySelectorAll('.m.them')) el.classList.toggle('fin', fin.has(el)); } // the answer that closes each turn stands out; what they said on the way there is quieter
+        refin();
         status = !r.live ? 'offline' : r.working ? 'working…' : r.blocked ? 'waiting for you' : PHONE ? '' : roleOf(r.person.role); sub.textContent = sec ? SEC[sec] : status; sub.classList.toggle('work', !!r.working && !sec);
         need.classList.toggle('on', !!target && !!$('#asks.show')); // they asked something: the question and its answers are in Overview
+        paintJump();
         if (stick || r.reset) log.scrollTop = log.scrollHeight;
+        if (r.reset) { lastTop = log.scrollTop; lastDir = 0; }
+        fill(); // what is loaded does not fill the chat: the part before it comes too
       }
     }
     timer = setTimeout(() => poll(me), box.classList.contains('working') || pending.length ? 1000 : 2500);
