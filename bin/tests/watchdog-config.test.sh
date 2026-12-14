@@ -35,4 +35,15 @@ c=$(curl -s -o "$T/out" -w '%{http_code}' "${H[@]}" -d '{"values": {"leadCheckIn
 [ "$c" = 400 ] && [ "$before" = "$(cat "$D/watch-config.json")" ] && grep -q "leadCheckIn must be true or false" "$T/out" && ok "lead check-in not a boolean: 400, nothing written (not even the good field)" || no "leadCheckIn yes gave $c $(cat "$T/out")"
 curl -s "${H[@]}" -d '{"on": true, "values": {"hours": null}}' "$U" >/dev/null
 python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); assert c["paused"]==["Other Team"] and c["hours"] is None and c["leadCheckIn"] is False, c' "$D/watch-config.json" && ok "on again: only this team leaves paused; hours cleared; lead check-in left as saved" || no "on again: $(cat "$D/watch-config.json")"
+g=$(curl -s "${H[@]}" "$U")
+echo "$g" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["stuck"] is True and d["values"]["stuckAfter"]==900 and d["limits"]["stuckAfter"]=={"def":900,"min":120,"max":14400}, d' && ok "GET: stuck-work check on by default, its threshold and limits" || no "GET stuck: $g"
+curl -s "${H[@]}" -d '{"stuck": false, "values": {"stuckAfter": 1800}}' "$U" >/dev/null
+python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); assert c["stuckOff"]==["Dev Team"] and c["stuckAfter"]==1800 and c["paused"]==["Other Team"] and c["futureField"]==7, c' "$D/watch-config.json" && ok "stuck-work off: only this team, the rest of the file kept" || no "stuck off: $(cat "$D/watch-config.json")"
+g=$(curl -s "${H[@]}" "$U"); echo "$g" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["stuck"] is False and d["on"] is True, d' && ok "GET says stuck-work off, the watchdog still on" || no "GET after off: $g"
+before=$(cat "$D/watch-config.json")
+c=$(curl -s -o "$T/out" -w '%{http_code}' "${H[@]}" -d '{"stuck": "no", "values": {"idleAfter": 200}}' "$U")
+[ "$c" = 400 ] && [ "$before" = "$(cat "$D/watch-config.json")" ] && grep -q "stuck must be true or false" "$T/out" && ok "stuck not a boolean: 400, nothing written" || no "stuck 'no' gave $c"
+c=$(curl -s -o /dev/null -w '%{http_code}' "${H[@]}" -d '{"values": {"stuckAfter": 30}}' "$U"); [ "$c" = 400 ] && ok "stuckAfter under 2 min: 400" || no "stuckAfter 30 gave $c"
+curl -s "${H[@]}" -d '{"stuck": true, "values": {}}' "$U" >/dev/null
+python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); assert c["stuckOff"]==[], c' "$D/watch-config.json" && ok "stuck-work on again" || no "stuck on again"
 echo "$pass passed, $fail failed"; [ "$fail" = 0 ]

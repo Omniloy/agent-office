@@ -39,7 +39,9 @@ step "Overview tokens and cost: every CLI's counts (Claude Code, Codex, pi, Anti
 step "Herdr Limits tab: Antigravity after Codex from agy usage (ADC: the billed GCP project), opencode/pi/Hermes billed per token (OpenRouter spend and credits, one read per 10 min), no Claude reader for them, 429 keeps the last numbers, no \"This week:\" line" node --no-warnings --test bin/tests/agent-limits-mod.test.mjs
 step "wall clock: the floor's time and cost by person and window (every Claude account and CLI, temps, released temps, the floor's folder), the panel never invents a number" node --no-warnings --test offices/team-office/roomcost.test.mjs
 step "team-activity: the command as typed out of the runtime's wrapper shell, a log's last lines as a terminal shows them" python3 bin/tests/team-activity.test.py
-step "watchdog settings popup API: values, defaults and limits; only known fields within limits; on/off per office" bash bin/tests/watchdog-config.test.sh
+step "watchdog settings popup API: values, defaults and limits; only known fields within limits; on/off and the stuck-work check per office" bash bin/tests/watchdog-config.test.sh
+step "watchdog stuck-work check: verified and left open, free hands, circular and stalled waits, cards nobody holds; one digest to the lead, each item once a day, capped" python3 -W ignore bin/tests/team-watch-stuck.test.py
+step "a person's chat: whose each message is (the owner, a teammate, a program, no name), and the earlier parts the page asks for" python3 -W ignore bin/tests/office-chat.test.py
 if [ "${MSTACK_LIVE_CODEX:-}" = 1 ]; then
   step "T13 Codex seat in a non-git folder" bash -c 'd=$(mktemp -d); codex exec -s read-only --skip-git-repo-check -C "$d" "Reply with the single word OK." < /dev/null > "$d/out" 2>/dev/null && grep -q OK "$d/out"'
 fi

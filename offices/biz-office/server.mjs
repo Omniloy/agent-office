@@ -11,7 +11,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createHub, OFFICES, OWNER_ENV, withFloors } from './hub.mjs';
+import { createHub, OFFICES, OWNER_ENV, withFloors, fromOwner } from './hub.mjs';
 import { menuInstance, parseMenu, terminalId } from './menu.mjs';
 import { menuOrStop, stopAction } from './stop.mjs';
 import { catalogueCache, readFocus, validateFocus, saveFocus } from './skills.mjs'; // the floor's highlighted skills panel
@@ -555,7 +555,7 @@ async function answerMenu(body) {
 
 async function deliver(name, text) {
   const started = Date.now();
-  const p = run(HC, ['send', '--json', name, '--', text], { timeout: 120_000 });
+  const p = run(HC, ['send', '--json', name, '--', fromOwner(text)], { timeout: 120_000 }); // tagged as the owner's, like what is typed in a person's chat: the chat tells it from what teammates and checks send
   const first = await Promise.race([p, new Promise((r) => setTimeout(() => r(null), 12_000))]);
   if (first && !first.ok) return { name, ok: false, error: clip(oneLine(first.stderr) || 'hc send failed', 240) };
   youEvents.push({ id: `you:${name}:${started}`, ts: started, type: 'you', from: '__OWNER_ID__', to: name, text: clip(text, 500) });

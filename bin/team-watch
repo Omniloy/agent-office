@@ -42,15 +42,32 @@ not get stuck that way again (team-card wait, team-ask request, the next card of
 notes file. A new spell starts when they work again. At most `maxPings` check-ins per person in 24 hours, only within
 watch hours; never for the lead (the note to __OWNER__ covers the lead), people who are not caught (waiting, approval,
 a menu, an open request to __OWNER__) or paused floors. Each one is an event in watch.json (kind "checkin").
+Stuck-work check (on for every floor that is not in `stuckOff`): besides people who stopped, the floor's own records
+are read for work nobody is moving. Local files only, like the rest: cards.json, requests.json, the floor's evidence
+folder (team-evidence) and its local board (team-board) when it has one. Four things are looked for:
+  - verified, still open: a card that got its VERIFIED verdict more than `stuckAfter` seconds ago (and in the last day)
+    and is still held as active, not waiting: a merge, a release or closing it is missing;
+  - free hands: someone (not the lead, not a finished temp) stopped that long with nothing active while cards of a
+    teammate with the same role queue (a second active card, or a wait on a queue, slot, lane or workspace);
+  - circular and stalled waits: waiting cards that wait for each other, and a card that says it waits for a teammate
+    who is stopped with nothing active and no card for it (they may not know it is their move);
+  - nobody holds: a card on the floor's local board that is Ready for development, In Progress, Blocked, in
+    Verification or Reopened for that long and that nobody holds with team-card. A floor whose board is in Jira is
+    not checked for this (that would need the network).
+Never counted: cards waiting for __OWNER__'s approval, waits that name __OWNER__ or say paused, parked, deferred or on hold.
+What is found goes to the floor's lead as ONE message (a digest), each item told once in 24 hours, never closer
+together than `repeatAfter`, at most `stuckMax` (6) digests per floor a day, only within watch hours and only while
+the lead is running. This is the check that finds the most and the one most likely to cost: every digest is a whole
+turn of the lead, and unlike the nudges it also fires while the floor is working. Each one is an event (kind "stuck").
 Config ~/.omniloy-team/watch-config.json (set from each 3D office: the Watchdog button): interval, idleAfter,
-activeWithin, subagentWithin, graceAfter, repeatAfter, ownerAfter, quietAfter, quietWithin, leadCheckInAfter (seconds),
+activeWithin, subagentWithin, graceAfter, repeatAfter, ownerAfter, quietAfter, quietWithin, leadCheckInAfter, stuckAfter (seconds),
 maxPings, quiet (false: no quiet-floor check), leadCheckIn (false: no lead check-in), hours ([8, 22]: send nothing outside those hours; the bolts and the state still
-show), paused (team names the watchdog leaves alone).
+show), paused (team names the watchdog leaves alone), stuckOff (team names with no stuck-work check), stuckMax.
 Messages go through the outbox (team-deliver): typed in at once, or kept until a person who is on a menu or not
 running can take them. Every 10 s the watchdog types in what the outbox holds; a message still waiting after 2 days
 is reported to __OWNER__ once. Every 10 minutes it also runs `team-memory check`.
 State and events (the 3D offices draw a lightning bolt from these): ~/.omniloy-team/watch.json"""
-import json, os, sys, subprocess, time, datetime, fcntl, hashlib
+import json, os, sys, subprocess, time, datetime, fcntl, hashlib, re, unicodedata
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import teamlib as L
 HOME = L.HOME; T = L.SHARED; STATE = f"{T}/watch.json"; LOCK = f"{T}/watch.lock"; BIN = L.BIN; HC = L.HC
@@ -59,7 +76,7 @@ RUN = {}   # what `run` adds to the state file: its pid, when it started, the la
 DEF = {"interval": 60, "idleAfter": 120, "repeatAfter": 1800, "maxPings": 2,
        "activeWithin": 300, "subagentWithin": 1800, "graceAfter": 300, "ownerAfter": 3600,
        "quiet": True, "quietAfter": 1200, "quietWithin": 6 * 3600, "hours": None,
-       "leadCheckIn": True, "leadCheckInAfter": 600}
+       "leadCheckIn": True, "leadCheckInAfter": 600, "stuckAfter": 900, "stuckMax": 6}
 DAY = 24 * 3600   # the nudge ledger's window: maxPings per person and card in a day
 def rj(p, d):
     try: return json.load(open(p))
@@ -67,7 +84,9 @@ def rj(p, d):
 def cfg(): return {**DEF, **rj(f"{T}/watch-config.json", {})}
 def floors(): return [(d, tj) for d, tj, _ in L.teams()]   # every floor of floors.json
 def people(fl): return {n: {"name": p["name"].split(" ")[0], "lead": p["lead"], "team": p["team"], "dir": p.get("dir") or "",
-                              "slug": p.get("slug") or n, "temp": bool(p.get("temp"))} for n, p in L.people().items()}
+                              "slug": p.get("slug") or n, "temp": bool(p.get("temp")),
+                              "role": str(p.get("role") or "").split("\u00b7")[0].strip().lower(),   # "Verification · temp · Opus" is Verification
+                              "over": bool(p.get("temp")) and p.get("state") in ("done", "leaving")} for n, p in L.people().items()}
 def mins(s): return f"{int(s // 60)} min" if s >= 60 else f"{int(s)} s"
 def in_hours(c):
     h = c.get("hours")
@@ -168,6 +187,113 @@ def activity(n, t, a, now, c=None, act=None):
     a["was"] = s
     return "stopped"
 
+# ---------------------------------------------------------------- stuck work: what the floor's own records say nobody is moving
+KEY_RE = re.compile(r"\b[A-Z][A-Z0-9]{1,9}-\d+\b")
+HOLD_RE = re.compile(r"\b(paus\w*|on hold|parked|deferred|postponed|aplazad\w*|titular|owner)\b", re.I)   # a wait someone decided: not stuck
+QUEUE_RE = re.compile(r"\b(queued?|queues|slot|lane|workspace|checkout|cola)\b", re.I)
+# "waiting on main CI and Vera's recheck" waits for Vera; "the plan with Vic's corrections" does not
+CUE_RE = re.compile(r"\b(wait(?:s|ing)? (?:on|for)|pending|needs?|until|blocked (?:on|by)|(?:is|are) with|esperando(?: a)?|espera(?: a| de)?|pendiente de|falta)\b[^.;\n]{0,40}$", re.I)
+MOVING = ("Ready for development", "In Progress", "Blocked", "Verification", "Reopened")   # on a local board: someone should have it
+def plain(s): return "".join(ch for ch in unicodedata.normalize("NFKD", str(s or "")) if not unicodedata.combining(ch))
+def when(s):
+    try: return datetime.datetime.fromisoformat(str(s)).timestamp()
+    except Exception: return 0
+def span(s): return f"{int(s // 86400)} days" if s >= 2 * 86400 else f"{int(s // 3600)} h" if s >= 2 * 3600 else mins(s)
+_BOARD = {}   # board.json -> ((mtime, size), cards): a board is megabytes, read again only when it changes
+def board(d):
+    """{key: (type, status, summary, when it got that status)} of a floor's local board (team-board), or {}."""
+    f = f"{d}/board/board.json"
+    try: st = os.stat(f)
+    except OSError: return {}
+    sig = (st.st_mtime, st.st_size)
+    if _BOARD.get(f, (None, {}))[0] != sig:
+        try: cs = json.load(open(f)).get("cards") or {}
+        except Exception: return _BOARD.get(f, (None, {}))[1]   # being written: the last good read
+        _BOARD[f] = (sig, {k: (x.get("type"), x.get("status"), str(x.get("summary") or "")[:60], when(x.get("statusChanged") or x.get("updated")))
+                           for k, x in cs.items() if isinstance(x, dict)})
+    return _BOARD[f][1]
+def cycles(edges):
+    """The loops in {card: cards it waits for}, each once, starting at its smallest key."""
+    out, seen, state, path = [], set(), {}, []
+    def walk(k):
+        state[k] = 1; path.append(k)
+        for nx in sorted(edges.get(k, ())):
+            if state.get(nx) == 1:
+                cyc = path[path.index(nx):]; i = cyc.index(min(cyc)); cyc = tuple(cyc[i:] + cyc[:i])
+                if cyc not in seen: seen.add(cyc); out.append(list(cyc))
+            elif not state.get(nx) and nx in edges: walk(nx)
+        path.pop(); state[k] = 2
+    for k in sorted(edges):
+        if not state.get(k): walk(k)
+    return out
+def stuck_work(d, tj, members, P, cards, reqs, terms, ag, stalls, now, c, asks_owner):
+    """[(id, line)]: what is stuck on the floor in folder `d` (see the top of this file). Reads only; tells nobody."""
+    after, lead, out = c["stuckAfter"], tj.get("lead"), []
+    mine = {k: x for k, x in cards.items() if isinstance(x, dict) and x.get("owner") in members}
+    def raw(x): w = x.get("waiting"); return str((w.get("on") if isinstance(w, dict) else w) or "")
+    def since(x): w = x.get("waiting"); return when(w.get("since")) if isinstance(w, dict) else 0
+    def hold(x):
+        w = x.get("waiting"); t = plain(raw(x))
+        return (isinstance(w, dict) and w.get("kind") == "approval") or bool(HOLD_RE.search(t)) or bool(re.search(rf"\b{re.escape(OWNER)}\b", t, re.I))
+    active = {}   # who -> their cards that are not waiting, the oldest first
+    for k, x in sorted(mine.items(), key=lambda kv: str(kv[1].get("since") or "")):
+        if not x.get("waiting"): active.setdefault(x["owner"], []).append(k)
+    def stopped(n):   # for how long; 0 for someone working, on a menu, not running or waiting for __OWNER__'s answer
+        a = ag.get(n) or {}
+        return max(0, now - a.get("idleSince", now)) if n in terms and a.get("status") == "stopped" and not asks_owner(n) else 0
+    def name(n): return P[n]["name"] if n in P else n
+    # 1. verified, still open
+    ev = os.path.join(d, os.path.expanduser(str((tj.get("verification") or {}).get("evidenceDir") or "evidence")))
+    for n, ks in sorted(active.items()):
+        for k in ks:
+            m = rj(f"{ev}/{k}/manifest.json", None)
+            at = when(m.get("verdictAt")) if isinstance(m, dict) and m.get("key") == k and m.get("verdict") == "VERIFIED" else 0
+            if at and after <= now - at < DAY:
+                out.append((f"verified:{k}", f"Verified, still open: {k} ({name(n)}) got its VERIFIED verdict {span(now - at)} ago and the card is still active. Whatever is left (a merge, a release, "
+                                             f"a move on the board) is the next step; then team-card done {k} --as {n}, or team-card wait {k} --as {n} \"what or who\" if someone outside must act."))
+    # 2. free hands while a teammate of the same role has cards queued
+    for n in members:
+        idle = stopped(n)
+        if n == lead or idle < after or active.get(n) or P[n].get("over") or not P[n].get("role"): continue
+        if any(x.get("status") == "open" and x.get("kind") == "request" and x.get("to") == n for x in reqs): continue   # a request is their move: the nudge covers it
+        q = sorted((k, x["owner"]) for k, x in mine.items() if x["owner"] != n and P[x["owner"]].get("role") == P[n]["role"] and
+                   (k in active.get(x["owner"], [])[1:] if not x.get("waiting") else not hold(x) and QUEUE_RE.search(plain(raw(x)))))
+        if q: out.append((f"free:{n}", f"Free hands: {name(n)} ({n}) has been stopped for {span(idle)} with nothing active, while cards of the same role queue: "
+                                       + ", ".join(f"{k} ({name(o)})" for k, o in q[:5]) + (" and more" if len(q) > 5 else "") + f". Rebalance: team-card pass KEY {n} --from HOLDER \"what you need\"."))
+    # 3. waits that will not end by themselves
+    W = {k: x for k, x in mine.items() if x.get("waiting") and not hold(x)}
+    def people_in(k):   # the teammates this card says it waits for
+        t, found = plain(raw(W[k])), []
+        for n in members:
+            if n == W[k]["owner"]: continue
+            alt = "|".join(sorted({re.escape(n), re.escape(plain(name(n)))}, key=len, reverse=True))
+            if any(CUE_RE.search(t[:m.start()]) for m in re.finditer(rf"(?<![\w/.@-])(?:{alt})(?![\w/.-])", t, re.I)): found.append(n)
+        return found
+    PI = {k: people_in(k) for k in W}
+    CI = {k: [r for r in dict.fromkeys(KEY_RE.findall(raw(W[k]))) if r != k and r in cards] for k in W}
+    edges = {k: {r for r in CI[k] if r in W} | {o for o in W if W[o]["owner"] in PI[k] and (k in CI[o] or W[k]["owner"] in PI[o])} for k in W}
+    looped = set()
+    for cyc in cycles(edges):
+        looped.update(cyc)
+        if now - max(since(W[k]) for k in cyc) < after: continue
+        out.append(("cycle:" + ",".join(sorted(cyc)), "Circular wait: " + " -> ".join(f"{k} ({name(W[k]['owner'])})" for k in cyc + cyc[:1])
+                    + ". Each waits for the other, so nobody moves first: decide who goes first and tell them."))
+    for k in sorted(W):
+        if k in looped or now - since(W[k]) < after: continue
+        o = W[k]["owner"]
+        for n in PI[k]:
+            idle = stopped(n)
+            if idle < after or active.get(n) or n in stalls or any(cards[r].get("owner") == n for r in CI[k]): continue   # they hold something for it: a chain, not a stall
+            who, whose = ("you", "yours") if n == lead else (f"{name(n)} ({n})", "theirs")
+            out.append((f"wait:{k}:{n}", f"Stalled wait: {k} ({name(o)}) waits on {who}, stopped for {span(idle)} with nothing active and no card for it: \"{raw(W[k])[:90]}\". "
+                                         f"If the next move is {whose}, the card goes with it: team-card pass {k} {n} --from {o} \"what is needed\"; if not, {o} corrects what {k} waits for."))
+    # 4. on the floor's local board for a while, and nobody holds it
+    if tj.get("localBoard"):
+        for k, (ty, status, summary, at) in sorted(board(d).items()):
+            if ty != "Epic" and status in MOVING and k not in cards and at and now - at >= after:
+                out.append((f"unheld:{k}", f"Nobody holds: {k} ({ty}, {status} for {span(now - at)}) \"{summary}\". Someone takes it (team-card take {k} --as NAME) or it goes back on the board."))
+    return out
+
 def check(dry=False):
     c = cfg(); now = time.time(); FL = floors(); P = people(FL)
     st = rj(STATE, {}); ag = st.get("agents", {}); events = st.get("events", []); teams = st.get("teams", {})
@@ -177,8 +303,8 @@ def check(dry=False):
     def save(**extra):
         if dry: return
         L.save(STATE, {"checkedAt": int(now * 1000), "config": c, "stalled": stalls, "parked": parked, "quiet": quiet,
-                       "agents": ag, "teams": teams, "nudges": nudges, "events": events[-60:], **RUN, **extra})
-    stalls, parked, quiet = [], [], []
+                       "agents": ag, "teams": teams, "nudges": nudges, "events": events[-60:], "stuckWork": stuckwork, **RUN, **extra})
+    stalls, parked, quiet, stuckwork = [], [], [], {}
     try: terms = {t["name"]: t for t in json.loads(hc("ls", "--json").stdout)["terminals"] if t.get("name") and t.get("state") == "live"}
     except Exception as e:
         print("hc ls failed:", e, flush=True); save(error=f"cannot see the terminals (hc ls: {str(e)[:80]})"); return []
@@ -305,12 +431,36 @@ def check(dry=False):
                f"If you are waiting for __OWNER__, ask him: team-ask request --from {lead} --to {OWNER} \"one clear question\". If the floor's work is really finished, do nothing and do not reply: you will not be reminded until the floor works again.")
         catch(lead, since, f"floor {tn}: everyone stopped, nothing pending", {"agent": lead, "name": P[lead]["name"], "team": tn, "cards": [], "requests": [], "ping": 1,
               "kind": "quiet", "text": f"whole floor stopped {mins(since)} with nothing pending: a hand-over may have been lost"}, msg, lead)
+    # Stuck work: one digest per floor to its lead; each item once in 24 hours, digests repeatAfter apart, stuckMax a day
+    for d, tj in FL:
+        tn, lead = tj.get("name", ""), tj.get("lead")
+        if tn in paused or tn in (c.get("stuckOff") or []): teams.get(tn, {}).pop("stuck", None); continue
+        members = [n for n, p in P.items() if p["team"] == tn]
+        if not any(n in terms for n in members): continue   # nobody of this floor is running
+        try: found = stuck_work(d, tj, members, P, cards, reqs, terms, ag, stalls, now, c, asks_owner)
+        except Exception as e: print("stuck-work check failed:", tn, repr(e), flush=True); continue
+        s = teams.setdefault(tn, {}).setdefault("stuck", {})
+        told = s["told"] = {k: v for k, v in (s.get("told") or {}).items() if now - v < DAY}
+        sent = s["sent"] = [x for x in (s.get("sent") or []) if now - x < DAY]
+        if found: stuckwork[tn] = [ln for _, ln in found]
+        new = [(k, ln) for k, ln in found if k not in told]
+        if not new or lead not in P or lead not in terms or len(sent) >= c["stuckMax"] or (sent and now - sent[-1] < c["repeatAfter"]) or (not speak and not dry): continue
+        batch = new[:8]; rest = len(found) - len(batch)
+        if not dry:
+            sent.append(now)
+            for k, _ in batch: told[k] = now
+        msg = (f"Watchdog stuck-work check, {len(batch)} new on {tn}:\n" + "\n".join(f"- {ln}" for _, ln in batch)
+               + (f"\n({rest} more still open: already told, or in the next message.)" if rest else "")
+               + "\nEach item is told once a day. Settle each one, or mark what it really waits for; do not just reply to this message.")
+        if dry: print(msg, flush=True)   # --dry shows the digest it would send
+        catch(lead, 0, f"floor {tn}: stuck work, {len(batch)} new", {"agent": lead, "name": P[lead]["name"], "team": tn, "cards": [], "requests": [], "ping": len(sent) + (1 if dry else 0),
+              "kind": "stuck", "text": f"stuck work on the floor: {len(batch)} new, {len(found)} open", "items": [k for k, _ in batch]}, msg, lead)
     for n in list(ag):
         if n not in P: ag.pop(n)
     for tn in list(teams):
         if tn not in {tj.get("name", "") for _, tj in FL}: teams.pop(tn)
     save()
-    return stalls + [f"{t} (all waiting, lead told)" for t in parked] + [f"{t} (quiet floor)" for t in quiet]
+    return stalls + [f"{t} (all waiting, lead told)" for t in parked] + [f"{t} (quiet floor)" for t in quiet] + [f"{t} (stuck work: {len(v)})" for t, v in stuckwork.items()]
 
 def holder():
     """pid of the running `team-watch run`, or 0."""
@@ -424,5 +574,8 @@ elif a[0] == "status":
         x = (st.get("teams", {}).get(t) or {}); x = x.get("parked") or x   # an older watchdog kept it one level up
         print(f'  {t}: everyone stopped, all cards waiting ({x.get("sig", "?")}), lead pinged {x.get("pings", 0)}')
     for t in st.get("quiet", []): print(f'  {t}: everyone stopped with nothing pending (the lead is told once per stop, within watch hours)')
-    if not st.get("stalled") and not st.get("parked") and not st.get("quiet"): print("  nobody stalled")
+    for t, lines in (st.get("stuckWork") or {}).items():
+        print(f"  {t}: {len(lines)} stuck item(s) (the lead gets each once a day)")
+        for ln in lines: print(f"    - {ln[:150]}")
+    if not st.get("stalled") and not st.get("parked") and not st.get("quiet") and not st.get("stuckWork"): print("  nobody stalled")
 else: print(__doc__)

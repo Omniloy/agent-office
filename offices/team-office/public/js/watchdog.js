@@ -13,6 +13,7 @@ const FIELDS = [ // [key, label, help, unit]  unit: 'min' (stored in seconds), '
   ['leadCheckInAfter', 'Lead check-in after', 'With the check-in on: once someone (not the lead) has been caught stopped this long, their lead is asked once to check in with them. Counts from when they stopped, so it never comes before Idle after.', 'min'],
   ['quietAfter', 'Quiet floor after', 'When the whole floor is stopped with nothing pending for this long, the lead is asked whether a hand-over was lost.', 'min'],
   ['interval', 'Check every', 'How often the watchdog looks.', 's'],
+  ['stuckAfter', 'Stuck work after', 'For the stuck-work check: how long something must have been that way (a verdict left open, free hands, a stalled wait, a card nobody holds) before it counts.', 'min'],
 ];
 
 const CSS = `
@@ -32,6 +33,7 @@ const CSS = `
 #wd-pop button { padding: 6px 12px; border-radius: var(--r-s); border: 1px solid var(--line); background: var(--glass-2); color: var(--text); font: inherit; cursor: pointer; }
 #wd-pop button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
 #wd-pop .err { color: #f87171; min-height: 1em; margin-top: 8px; }
+#wd-pop .row small b.cost { color: #fbbf24; font-weight: 600; }
 #wd-pop .state { padding: 6px 10px; border-radius: var(--r-s); background: var(--glass-2); margin-bottom: 8px; }
 `;
 
@@ -56,6 +58,7 @@ export async function openWatchdog({ api, toast, status, onSaved }) {
     <p class="sub">It notices when someone stops while it is their move, and nudges them.</p>
     ${status ? `<div class="state">${status}</div>` : ''}
     <div class="row"><label for="wd-on">On for this office (${esc(cfg.team)})</label><span class="in"><input type="checkbox" id="wd-on" ${cfg.on ? 'checked' : ''}></span><small>Off: nobody on this floor is watched or nudged. The other floors keep their own switch.</small></div>
+    <div class="row"><label for="wd-stuck">Stuck-work check for this office</label><span class="in"><input type="checkbox" id="wd-stuck" ${cfg.stuck !== false ? 'checked' : ''}></span><small>Besides people who stopped, it reads the floor's cards, waits, verdicts and local board for work nobody is moving: a verified card left open, free hands while a teammate's cards queue, circular or stalled waits, cards nobody holds. Reading is free (local files). <b class="cost">The check that finds the most, and potentially the most expensive:</b> what it finds goes to the lead as one message, and every message is a whole turn of the lead, also while the floor is busy. Kept down to one message per floor, each item once a day, at most 6 messages a day, never closer together than Time between nudges.</small></div>
     <div class="scope">For the whole building</div>
     ${FIELDS.slice(0, 7).map(num).join('')}
     <div class="row"><label for="wd-lci">Lead check-in on idle</label><span class="in"><input type="checkbox" id="wd-lci" ${v.leadCheckIn !== false ? 'checked' : ''}></span><small>When someone has been stopped on their own move for the time below, their lead gets one message for that idle spell: who, for how long, what they hold and the last thing they wrote, asking the lead to see whether they are blocked or done, give them the next thing or tell them to stop, and teach them how not to get stuck that way again.</small></div>
@@ -76,7 +79,7 @@ export async function openWatchdog({ api, toast, status, onSaved }) {
   $('#wd-cancel').onclick = close;
   $('#wd-def').onclick = () => {
     for (const [k, , , unit] of FIELDS) { const i = $(`#wd-${k}`); i.value = shown(cfg.defaults[k], unit); i.classList.toggle('changed', cfg.defaults[k] !== v[k]); }
-    $('#wd-quiet').checked = true; $('#wd-lci').checked = cfg.defaults.leadCheckIn !== false; $('#wd-h0').value = ''; $('#wd-h1').value = '';
+    $('#wd-stuck').checked = true; $('#wd-quiet').checked = true; $('#wd-lci').checked = cfg.defaults.leadCheckIn !== false; $('#wd-h0').value = ''; $('#wd-h1').value = '';
   };
   $('#wd-save').onclick = async () => {
     err.textContent = '';
@@ -93,7 +96,7 @@ export async function openWatchdog({ api, toast, status, onSaved }) {
     values.hours = a === '' ? null : [Number(a), Number(b)];
     const btn = $('#wd-save'); btn.disabled = true;
     try {
-      const r = await api('/api/watchdog/config', { on: $('#wd-on').checked, values });
+      const r = await api('/api/watchdog/config', { on: $('#wd-on').checked, stuck: $('#wd-stuck').checked, values });
       close(); toast(`⚡ Watchdog settings saved${r.on ? '' : ' (off for this office)'}`); if (onSaved) onSaved(r);
     } catch (e) { err.textContent = e.message; btn.disabled = false; }
   };
