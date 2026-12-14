@@ -717,27 +717,53 @@ def new_floor():
             print("  one of the numbers above")
     def head(q): print(f"\n{q['ask']}\n  {q['help']}")
     S = {"mstack": True, "mode": (Q.get("mode") or {}).get("default", B.DEFAULT_MODE), "shape": (Q.get("shape") or {}).get("default", B.DEFAULT_SHAPE)}; sug = {}
+    STAND = (Q.get("people") or {}).get("standing") or {}   # "Agents that stay" on a jobs floor: 1, the lead alone, unless raised
+    def standing(): return S.get("standing", 1) if S["mode"] == "jobs" else 1
     def suggest(kind=None):
         nonlocal sug
-        sug = B.suggest(S["purpose"], kind, S.get("vibe", ""), S["mode"], S["shape"], REPO)
+        sug = B.suggest(S["purpose"], kind, S.get("vibe", ""), S["mode"], S["shape"], REPO, standing=standing())
         if yes_llm[0]:
             print("  Asking Claude Code for names, roles and how the floor works (a few seconds)...")
-            s = B.suggest_llm(S["purpose"], REPO, kind, S.get("vibe", ""), S["mode"], S["shape"])
+            s = B.suggest_llm(S["purpose"], REPO, kind, S.get("vibe", ""), S["mode"], S["shape"], standing=standing())
             if s["_source"] == "llm": sug = s; print("  Claude Code suggested the team below.")
             else: print(f"  Claude Code's suggestion was not used ({s.get('_why')}): the rule-based one instead."); yes_llm[0] = False
         S.update(kind=sug["kind"], layout=sug["layout"], color=sug["color"], focus=sug.get("focus", ""))
         S["people"] = [{"name": "" if re.fullmatch(r"Person \d+", p["name"]) else p["name"], "role": p["role"], "runtime": p["runtime"] if p["runtime"] in info["runtimes"] else info["runtimes"][0],
                         "mstackRole": p.get("mstackRole", ""), "suggested": p["role"]} for p in sug["people"]]
+        made.update(p["name"] for p in S["people"])
+    made = set()   # the names a suggestion gave: one of these follows the shape when it changes, a typed one never does
     yes_llm = [bool(B.claude_bin())]
     def named(p):   # a first name and surname; a computer-like name (Vanta-3) is one word
         return len(p["name"].split()) >= 2 or B.machine_name(p["name"])
+    def stay(n):
+        """More agents that stay on a jobs floor than the lead, or fewer: the builder's rule-based suggestion for that
+        many (no Claude Code run), put next to what is there. A name or a role that was typed stays; a role that is
+        still the suggested one follows the new suggestion (the lead alone is "Lead", the lead of three a coordinator)."""
+        got = B.suggest(S["purpose"], S["kind"], S.get("vibe", ""), S["mode"], S["shape"], REPO, standing=n)["people"]
+        first = lambda name: name.split()[0].lower() if name.split() else ""
+        had = {first(p["name"]) for p in S["people"][:n]} - {""}; out = []
+        for i, g in enumerate(got[:n]):
+            g = {"name": g["name"], "role": g["role"], "runtime": g["runtime"] if g["runtime"] in info["runtimes"] else info["runtimes"][0], "mstackRole": g.get("mstackRole", ""), "suggested": g["role"]}
+            if i >= len(S["people"]): out.append({**g, "name": "" if first(g["name"]) in had else g["name"]}); continue   # that first name is taken here: type another
+            p = S["people"][i]
+            if not p["role"] or p["role"] == p["suggested"]: p = {**p, "role": g["role"], "suggested": g["role"], "mstackRole": g["mstackRole"]}
+            out.append({**p, "name": p["name"] or g["name"]})
+        S["people"] = out; S["standing"] = n; made.update(g["name"] for g in got)
     def people_step(q):
-        head(q); jobs = S["mode"] == "jobs"
+        head(q); jobs = S["mode"] == "jobs"; lo, hi = STAND.get("min", 1), STAND.get("max", B.MAX_STANDING)
+        if jobs and STAND: print(f"  {STAND.get('label', 'Agents that stay')}: {STAND.get('help', '')}")
         while True:
-            print("The lead (the floor's one standing agent; workers come and go with the jobs, and anyone you add stays on purpose):" if jobs else "The team:")
+            n = len(S["people"])
+            print("The team:" if not jobs else "The lead (the floor's one standing agent; workers come and go with the jobs, and anyone you add stays on purpose):" if n == 1 else
+                  f"The {n} agents that stay (the lead first; each one beyond the lead is a paid session that is always there, and workers still come and go with the jobs):")
             for i, p in enumerate(S["people"], 1): print(f"  {i}. {p['name'] or '(no name yet)'}: {p['role']} ({p['runtime']})")
             if S.get("focus"): print(f"How it works: {S['focus']}")
-            a = input("Enter to keep it, or: e<N> edit, a add, r<N> remove: ").strip().lower()
+            a = input("Enter to keep it, or: e<N> edit, a add, r<N> remove" + (f", s<N> agents that stay ({lo} to {hi}; now {n})" if jobs and STAND else "") + ": ").strip().lower()
+            m = re.fullmatch(r"s\s*(\d+)", a) if jobs and STAND else None
+            if m:
+                if lo <= int(m.group(1)) <= hi: stay(int(m.group(1)))
+                else: print(f"  {lo} to {hi} agents can stay (1 is the lead alone); to list more, add them one by one with a")
+                continue
             if not a:
                 bad = [p for p in S["people"] if not named(p) or not p["role"]]
                 if not bad: return
@@ -773,6 +799,10 @@ def new_floor():
             if (S["shape"] == "computer") != B.machine_name(lead["name"]) and lead["name"] in ("", sug["people"][0]["name"], S.get("made")):
                 S["made"] = lead["name"] = B.lead_name(S["shape"], B.taken_names(REPO), sug["id"])[0] if S["shape"] == "computer" or S["mode"] == "jobs" else ""
                 if lead["name"]: print(f"  The lead is called {lead['name']} (change it at the next question).")
+            if S["mode"] == "jobs" and len(S["people"]) > 1:   # the other agents that stay: a suggested name follows the shape too
+                got = B.suggest(S["purpose"], S["kind"], S.get("vibe", ""), S["mode"], S["shape"], REPO, standing=len(S["people"]))["people"]
+                for p, g in zip(S["people"][1:], got[1:]):
+                    if p["name"] in made and (S["shape"] == "computer") != B.machine_name(p["name"]): p["name"] = g["name"]; made.add(g["name"])
         elif qid == "people": people_step(q)
         elif qid == "layout":
             head(q); print(f"  (the team has {len(S['people'])})"); S["layout"] = choose(q, B.layout_for(len(S["people"])) if S.get("layout") == sug.get("layout") else S["layout"])

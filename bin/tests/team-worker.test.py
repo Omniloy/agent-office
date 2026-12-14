@@ -37,6 +37,25 @@ class Worker(JF.Jobs):
         self.assertEqual(self.calls("run"), []); self.assertEqual(self.runs(), []); self.assertEqual(self.temps(), [])
         j = self.job(i); self.assertEqual((j["state"], j["attempts"], j["worker"], j["started_at"]), ("ready", 0, "", None))
 
+    def test_a_floor_with_its_own_skills_says_so_in_the_first_message(self):
+        i = self.add(); m = self.start(i, "--dry", ok=True).stdout
+        self.assertNotIn("Skills:", m, "a floor without skills says nothing about them")
+        S = f"{self.H}/.omniloy-acme/.claude/skills"
+        for n in ("mx-mode", "mx-verify-this", "verify-app"):
+            os.makedirs(f"{S}/{n}"); open(f"{S}/{n}/SKILL.md", "w").write("---\nname: x\n---\n")
+        m = self.start(i, "--dry", ok=True).stdout.replace(self.H, "~")
+        for want in ("Skills: this floor works with its own skills", "Load `mx-mode` before anything else", "~/.omniloy-acme/.claude/skills/<name>/SKILL.md", "`verify-app`", "name the skills you used"):
+            self.assertIn(want, m)
+        # a floor's own older worker.md, written before the word existed, still gets the paragraph
+        open(f"{self.H}/.omniloy-acme/worker.md", "w").write("You are the worker on job {id}.\n\nGoal: {goal}\n")
+        m = self.start(i, "--dry", ok=True).stdout
+        self.assertIn("Skills: this floor works with its own skills", m); self.assertLess(m.index("Skills:"), m.index("Goal:"))
+        os.remove(f"{self.H}/.omniloy-acme/worker.md")
+        c = self.add("check it", kind="check", parent=i, goal="Judge job 1", why="", done_when="")
+        self.sql("UPDATE jobs SET state = 'checking' WHERE id = :1", i)
+        m = self.start(c, "--dry", ok=True).stdout
+        self.assertIn("Load `mx-verify-this` before anything else", m); self.assertIn("yours counts only when it was reached that way", m)
+
     def test_the_message_is_short_and_plain(self):
         i = self.add(); self.start(i, ok=True); m = self.first(i)
         self.assertLess(len(m), 4500, "a first message, not a manual")

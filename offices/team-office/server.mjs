@@ -20,6 +20,7 @@ import { catalogueCache, readFocus, validateFocus, saveFocus } from './skills.mj
 import { stepOf, verifyOf } from './steps.mjs';
 import { readLimits, usageRunner } from './usage.mjs';
 import { jobsRoute } from './jobs-api.mjs';
+import { createWall } from './wall-api.mjs';
 import { shapeRoute, shapeOf } from './shape.mjs';
 
 const HOME = os.homedir();
@@ -671,6 +672,7 @@ async function withPlate(memory, hn, shared) {
 }
 const plateFiles = async () => { const [cards, reqs] = await Promise.all([readJsonOr(path.join(SHARED, 'cards.json'), {}), readJsonOr(path.join(SHARED, 'requests.json'), {})]); return { cards, reqs }; };
 let doneCache = { at: 0, today: [], week: [] };
+const wall = createWall({ teamDir: TEAM_DIR, jiraTool: TEAM_JIRA, boardTool: TEAM_BOARD, run, urlOf: cardUrl });
 async function doneCards(team) {
   if (Date.now() - doneCache.at < 300_000) return doneCache;
   const projects = [...new Set((team.projects || []).map((p) => p.jiraProject).filter(Boolean))];
@@ -1298,6 +1300,8 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, at: prs.at, error: prs.error });
     }
     if (req.method === 'GET' && p === '/api/cards') return json(res, 200, await cardList(await loadTeam()));
+    // The wall of a jobs floor: the board it tracks, by status (wall-api.mjs). A classic floor gets no columns and keeps its board by person.
+    if (req.method === 'GET' && p === '/api/wall') return json(res, 200, await wall.read(await loadTeam(), { project: url.searchParams.get('project') || '', view: url.searchParams.get('view') || '' }));
     if (req.method === 'GET' && p === '/api/usage') { // the Usage panel: numbers only (usage.mjs)
       const u = usageNow(), team = await loadTeam(), mine = new Set(team.personas.map((x) => x.herdrName));
       const open = Object.entries(jira.byLabel || {}).filter(([who]) => mine.has(who)).flatMap(([, l]) => l);

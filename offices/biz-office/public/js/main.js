@@ -8,7 +8,7 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const LABEL = { working: 'Working', idle: 'Idle', blocked: 'Needs you', offline: 'Offline', talking: 'Talking' };
 const COLOR = { working: 'var(--working)', idle: 'var(--idle)', blocked: 'var(--needs)', offline: 'var(--offline)', talking: 'var(--talking)' };
-const first = (a) => a.name.split(' ')[0];
+const first = (a) => (a.worker ? a.name : a.name.split(' ')[0]); // a worker of a jobs floor is called by its job's label, whole
 const initials = (a) => a.name.split(' ').map((w) => w[0]).slice(0, 2).join('');
 const plain = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const since = (ms) => {
@@ -187,7 +187,7 @@ function rosterLine(a) {
 function renderRoster() {
   $('#roster').classList.toggle('many', state.agents.length > 7);
   $('#roster').innerHTML = state.agents.map((a, i) => `
-    <button class="card glass ${a.slug === selected ? 'sel' : ''}" data-slug="${esc(a.slug)}" style="--c:${esc(a.color)};--s:${COLOR[shown(a)]}">
+    <button class="card glass ${a.slug === selected ? 'sel' : ''}${a.lead ? ' lead' : ''}" data-slug="${esc(a.slug)}" style="--c:${esc(a.color)};--s:${COLOR[shown(a)]}">
       <div class="avatar">${esc(initials(a))}</div>
       <div class="who"><b>${esc(a.name)}</b><span>${esc(a.role)}</span>${prBadge(a)}</div>
       <div class="line">${rosterLine(a)}</div>
@@ -235,10 +235,11 @@ function overview(a) {
     ${tokensSec(a.herdrName)}
     <div class="sec"><h3>Setup</h3><div class="kv">
       <div><span>Runs on</span><b>${esc(a.runtimeName)}</b></div>
+      ${a.worker ? `<div><span>Job</span><b>${esc(a.job)} · ${a.kind === 'check' ? 'a check' : 'work'}</b></div>` : ''}
       <div><span>Herdr tab</span><b>${esc(a.where || 'not open')}</b></div>
       <div><span>Shift started</span><b>${a.startedMs ? `${hhmm(a.startedMs)} (${since(a.startedMs)})` : 'not started'}</b></div>
     </div></div>
-    ${a.description ? `<div class="sec"><h3>Role</h3><div class="muted">${esc(a.description)}</div></div>` : ''}`;
+    ${a.description ? `<div class="sec"><h3>${a.worker ? 'Job' : 'Role'}</h3><div class="muted">${esc(a.description)}</div></div>` : ''}`;
 }
 function activity(a) {
   if (!a.activity.length) return `<div class="muted">${a.online ? 'No activity recorded for this shift yet.' : 'Not running, so there is no activity to show.'}</div>`;

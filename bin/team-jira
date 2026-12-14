@@ -4,6 +4,7 @@
   team-jira comment KEY 'markdown-ish text'   team-jira create PROJECT Type 'Summary' 'Description' [label,label] [parentKey]
   team-jira label KEY +backend -frontend   team-jira transitions KEY   team-jira move KEY 'Status name'
   team-jira link KEY OTHERKEY [Relates]  team-jira attach KEY file...
+  team-jira board PROJECT | ID | ID cards '<JQL>' [max]   a board as Jira configures it, read only (the office's wall)
 Auth: email in the floor's team.json (TEAM_DIR, else the team folder it runs in, else ~/.omniloy-team), token from
 keychain service herdr-jira.
 
@@ -175,4 +176,36 @@ elif c == "attach":
         b=uuid.uuid4().hex; ct=mimetypes.guess_type(p)[0] or "application/octet-stream"
         body=(f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{os.path.basename(p)}"\r\nContent-Type: {ct}\r\n\r\n').encode()+open(p,"rb").read()+f"\r\n--{b}--\r\n".encode()
         req("POST",f"/rest/api/3/issue/{a[1]}/attachments",headers={"X-Atlassian-Token":"no-check","Content-Type":f"multipart/form-data; boundary={b}"},raw=body); print("attached", p)
+elif c == "board":
+    # A board as Jira configures it, for the wall of a jobs floor in the office (offices/team-office/wall-api.mjs). Read only.
+    #   team-jira board PROJECT                 {"boards": [{"id", "name", "type"}]}: the boards of a project
+    #   team-jira board ID                      {"id", "name", "type", "columns": [{"name", "statuses": [{"name", "category"}]}]}:
+    #                                           the board's columns in its own order, each with the statuses mapped to it
+    #                                           (category: new | indeterminate | done). Two requests.
+    #   team-jira board ID cards '<JQL>' [max]  the cards of the board that match, in the JQL's order: a first line
+    #                                           "total<TAB>N" (every match, not only the ones printed), then one line per
+    #                                           card as `search` prints it
+    if len(a) < 2: sys.exit("usage: team-jira board PROJECT | team-jira board ID | team-jira board ID cards '<JQL>' [max]")
+    if not a[1].isdigit():
+        r = req("GET", f"/rest/agile/1.0/board?projectKeyOrId={urllib.parse.quote(a[1])}&maxResults=50")
+        print(json.dumps({"boards": [{"id": b.get("id"), "name": b.get("name", ""), "type": b.get("type", "")} for b in r.get("values", [])]}, ensure_ascii=False))
+    elif len(a) > 2:
+        if a[2] != "cards" or len(a) < 4: sys.exit("usage: team-jira board ID cards '<JQL>' [max]")
+        want = int(a[4]) if len(a) > 4 else 50; got = 0; total = None; lines = []
+        while got < want:
+            q = urllib.parse.urlencode({"jql": a[3], "fields": "summary,status,issuetype,labels", "startAt": got, "maxResults": min(100, want - got)})
+            r = req("GET", f"/rest/agile/1.0/board/{a[1]}/issue?{q}"); page = r.get("issues", [])
+            if total is None and isinstance(r.get("total"), int): total = r["total"]
+            for i in page:
+                f = i["fields"]; lines.append(f'{i["key"]}\t{f["status"]["name"]}\t{f["issuetype"]["name"]}\t{",".join(f.get("labels") or [])}\t{(f.get("summary") or "").replace(chr(9), " ")}')
+            got += len(page)
+            if not page or (total is not None and got >= total): break
+        print(f"total\t{total if total is not None else len(lines)}")
+        for l in lines: print(l)
+    else:
+        b = req("GET", f"/rest/agile/1.0/board/{a[1]}/configuration")
+        names = {str(s.get("id")): (s.get("name", ""), ((s.get("statusCategory") or {}).get("key") or "")) for s in req("GET", "/rest/api/3/status")}
+        cols = [{"name": col.get("name", ""), "statuses": [{"name": names[str(st.get("id"))][0], "category": names[str(st.get("id"))][1]} for st in col.get("statuses") or [] if str(st.get("id")) in names]}
+                for col in (b.get("columnConfig") or {}).get("columns") or []]
+        print(json.dumps({"id": b.get("id"), "name": b.get("name", ""), "type": b.get("type", ""), "columns": cols}, ensure_ascii=False))
 else: print(__doc__); sys.exit(1)

@@ -8,6 +8,7 @@ but the cards live in a file on this Mac and nothing reaches Jira. No network ca
   team-board label KEY +backend -frontend   team-board transitions KEY   team-board move KEY 'Status name'
   team-board link KEY OTHERKEY [Relates]  team-board attach KEY file...
   team-board board [product|dev]         the board as columns, like the Jira board
+  team-board board product|dev --json [--done N]   the same as one JSON object (the office's wall), read only
   team-board info                        prefix, card types and their statuses
 
 PROJECT is the local prefix (`team-board info`). Card types, statuses and the two boards (Product, Dev) copy the
@@ -346,6 +347,31 @@ elif c == "attach":
             if n not in x["attachments"]: x["attachments"].append(n)
             print("attached", p)
         x["updated"] = now()
+elif c == "board" and "--json" in a:
+    # One board for the wall of a jobs floor in the office (offices/team-office/wall-api.mjs), read only:
+    #   {"name", "board", "columns": [{"name", "statuses": [{"name", "category"}]}],      the columns in the board's order
+    #    "open": [{"key", "status", "type", "summary"}],                                  every card that is not finished
+    #    "done": [{"column": i, "total": n, "cards": [...]}]}                             per column: how many finished cards
+    #                                                                                     it holds and the N changed last
+    # A card's status is the one this board files it under (board_status), so each card falls in one column.
+    n = int(a[a.index("--done") + 1]) if "--done" in a and a.index("--done") + 1 < len(a) else 12
+    w = next((x.lower() for x in a[1:] if not x.startswith("--") and not x.isdigit()), "product")
+    b = BOARDS.get(w) or sys.exit("boards: " + ", ".join(BOARDS))
+    with Box() as d: cards = d["cards"]
+    kind = {}                                   # a status is new, indeterminate or done: what any card type says of it
+    for sts in TYPES.values():
+        for st, k in sts: kind.setdefault(st, k)
+    row = lambda k, x, st: {"key": k, "status": st, "type": x["type"], "summary": x["summary"]}
+    opened, done = [], []
+    for i, (col, sts) in enumerate(b["columns"]):
+        mine = [(k, x, board_status(w, x)) for k, x in cards.items() if x["type"] in b["types"] and board_status(w, x) in sts]
+        opened += [(k, x, st) for k, x, st in mine if cat(x) != D]
+        fin = sorted([(k, x, st) for k, x, st in mine if cat(x) == D], key=lambda r: r[1].get("updated", ""), reverse=True)
+        if fin: done.append({"column": i, "total": len(fin), "cards": [row(*r) for r in fin[:max(0, n)]]})
+    opened.sort(key=lambda r: int(r[0].rsplit("-", 1)[1]))
+    print(json.dumps({"name": b["name"], "board": CFG.get("name", PRE),
+                      "columns": [{"name": col, "statuses": [{"name": st, "category": kind.get(st, I)} for st in sts]} for col, sts in b["columns"]],
+                      "open": [row(*r) for r in opened], "done": done}, ensure_ascii=False))
 elif c == "board":
     which = [a[1].lower()] if len(a) > 1 else list(BOARDS)
     with Box() as d: cards = d["cards"]

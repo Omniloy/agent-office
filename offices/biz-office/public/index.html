@@ -63,6 +63,7 @@ button { cursor: pointer; }
 #roster .card + .card { border-top: 1px solid var(--line); }
 #roster .card:hover { background: var(--glass-2); }
 #roster .card.sel { background: color-mix(in srgb, var(--c) 15%, transparent); box-shadow: inset 3px 0 0 var(--c); }
+#roster .card.lead .who span { color: #ffd166; } #roster .card.lead .avatar { box-shadow: 0 0 0 2px #ffd166; } /* the lead of a jobs floor, among its workers */
 .avatar { width: 30px; height: 30px; border-radius: 50%; background: var(--c); display: grid; place-items: center; font-weight: 700; font-size: 11.5px; color: #fff; grid-row: span 2; position: relative; }
 .avatar::after { content: ""; position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--panel); background: var(--s, var(--idle)); }
 .card .who { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
@@ -207,6 +208,8 @@ body.panel-open #cmd { left: calc((100vw - var(--panel-w)) / 2); width: min(560p
 .tag .chip { pointer-events: auto; cursor: pointer; display: flex; align-items: center; gap: 6px; padding: 3px 10px 3px 8px; border-radius: 99px; background: #0d0f18; border: 1px solid rgba(255, 255, 255, .12); font-size: 12px; white-space: nowrap; }
 .tag .chip b { font-weight: 600; }
 .tag .chip span { color: var(--muted); font-size: 11px; }
+.tag.lead .chip { border: 2px solid #ffd166; padding: 3px 11px 3px 9px; font-size: 13px; box-shadow: 0 0 0 3px rgba(255, 209, 102, .18); } /* the lead of a jobs floor, among its workers */
+.tag.lead .chip b { font-weight: 700; } .tag.lead .chip span { color: #ffd166; }
 .tag .doing { max-width: 210px; padding: 3px 9px; border-radius: 8px; background: #0d3a2b; border: 1px solid #2fbf8a; color: #fff; font-weight: 500; font-size: 11.5px; box-shadow: 0 4px 14px rgba(0, 0, 0, .45); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: none; }
 .tag.hot[data-status=working] .doing:not(:empty) { display: block; } /* only for the person you point at */
 .tag.hot[data-status=blocked] .doing:not(:empty) { display: block; background: #45330a; border-color: var(--needs); color: #fff; }
@@ -317,7 +320,7 @@ html body #requests, html body.panel-open #requests, html body.clients-open #req
   <div class="tools">
     <button id="btn-home" title="Whole office (0)">Overview</button>
     <button id="btn-clients" title="List of clients: state, integrations, last contact (C)">Clients</button>
-    <button id="btn-board" title="Zoom to the clients board on the wall (B)">Board</button>
+    <button id="btn-board" data-jobs-name="Wall" title="Zoom to the clients board on the wall (B)">Board</button>
     <button id="btn-trace" title="Zoom to the whiteboard of clients longest without contact (L)">No contact</button>
     <button id="btn-more" title="Light, sound, feed, open in browser">More</button>
     <div class="menu glass" id="more">
@@ -364,6 +367,7 @@ html body #requests, html body.panel-open #requests, html body.clients-open #req
 <script src="/js/artcopy.js"></script>
 <script type="module" src="/js/main.js"></script>
 <script type="module" src="/js/drafts.js"></script>
+<script type="module" src="/js/board.js"></script>
 <script type="module" src="/js/inbox.js"></script>
 <link rel="stylesheet" href="/phone.css">
 <script type="module" src="/js/phone.js"></script>

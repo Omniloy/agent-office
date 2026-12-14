@@ -48,6 +48,10 @@ step "team-worker: one fresh worker per job, its first message, the claim, the l
 step "team-starter: a job's whole life, checks, limits, ceilings, dry, the lead's daily restart" python3 -W ignore bin/tests/team-starter.test.py
 step "jobs mode in the older tools: no watchdog messages, workers are not temps" python3 -W ignore bin/tests/team-jobs-mode.test.py
 step "a jobs floor in the office: the board's API and owner-only writes, workers under their job's label, people or computers" python3 -W ignore bin/tests/office-jobs.test.py
+step "Slack drafts: Send hands the exact text to one agent, refused when nobody is free, sent and unsend, a second Send refused" python3 -W ignore bin/tests/team-draft-slack.test.py
+step "the drafts API: a Slack send answers who it was handed to" bash -c "cd offices/team-office && node --no-warnings drafts-api.test.mjs"
+step "the wall of a jobs floor: the tracked board by status (Jira board columns, local board, jobs), nobody's column, one Jira read for many polls, the reason when it fails, classic unchanged" python3 -W ignore bin/tests/office-wall.test.py
+step "the wall of a jobs floor, its cache: columns six hours, cards two minutes, the last good board with its time when a read fails" node --no-warnings --test offices/team-office/wall-api.test.mjs
 step "new floor in jobs mode: mode and shape questions, one named lead, rules and lead files from teams/jobs, the board, classic unchanged" python3 -W ignore bin/tests/new-floor-jobs.test.py
 step "team-jobs-import: held cards become jobs; --dry touches nothing; a second run inserts nothing; a classic floor is refused" python3 -W ignore bin/tests/team-jobs-import.test.py
 step "a room on another machine, the tools: the registry's machine and the address of its people; office-machine prepare, status, ls; restart, off/on, office-up, team-start, launcher and starter run there (hc exec --on); the installer removes the old link" python3 -W ignore bin/tests/office-machine.test.py

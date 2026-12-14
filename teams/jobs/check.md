@@ -7,6 +7,8 @@ Done when:
 {done_when}
 {facts}
 
+{skills}
+
 {merge}
 
 Pace: {pace}

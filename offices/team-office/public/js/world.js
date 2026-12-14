@@ -332,14 +332,16 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     let cx = Math.max(276, Math.ceil(44 + g.measureText(texts.board).width + 20)); const cx0 = cx;
     g.font = '600 21px system-ui';
     for (const c of M.chips || []) {
-      const label = `${c.label} ${c.n}`, w = g.measureText(label).width + 30;
+      const label = c.n == null ? c.label : `${c.label} ${c.n}`, w = g.measureText(label).width + 30;
+      if (c.gap) cx += 16; // a second set of chips (the wall of a jobs floor: which project, then which of its boards)
+      if (cx + w > W - 44) break;
       g.fillStyle = c.on ? '#3b4a8a' : '#1b2031'; g.beginPath(); g.roundRect(cx, 36, w, 40, 20); g.fill();
       if (c.on) { g.strokeStyle = '#7c9cff'; g.lineWidth = 2; g.stroke(); }
       g.fillStyle = c.on ? '#fff' : '#9aa5bd'; g.fillText(label, cx + 15, 57);
-      boardHits.push({ x: cx, y: 30, w, h: 52, id: `filter:${c.id}` });
+      boardHits.push({ x: cx, y: 30, w, h: 52, id: c.hit || `filter:${c.id}` });
       cx += w + 10;
     }
-    if (!(M.chips || []).length) { g.fillStyle = '#7f8aa3'; g.font = '26px system-ui'; g.fillText(texts.boardSub || 'open cards by who has to move them', cx0 - 6, 59); }
+    if (!(M.chips || []).length && !M.wall) { g.fillStyle = '#7f8aa3'; g.font = '26px system-ui'; g.fillText(texts.boardSub || 'open cards by who has to move them', cx0 - 6, 59); }
     const TONE = { approval: ['#ddd6fe', '#5b21b6'], waiting: ['#fde68a', '#8a6a12'], caught: ['#fecaca', '#991b1b'], working: ['#d9f99d', '#3f6212'], idle: ['#fff3c4', '#7a6a2c'], done: ['#dcfce7', '#166534'] };
     const card = (t, x, y, w, tone) => {
       const [bg, fg] = TONE[tone] || TONE.idle;
@@ -348,7 +350,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
       g.fillStyle = '#1f2433'; g.font = '700 21px Menlo, monospace'; g.fillText(t.key, x + 10, y + 22);
       const kw = g.measureText(t.key).width;
       const st = t.step && t.step.label ? t.step : null; // the coarse step from Jira (steps.mjs); an unknown status comes raw
-      const tag = tone === 'approval' ? 'your approval' : tone === 'waiting' ? 'waiting' : tone === 'caught' ? '⚡ stopped' : tone === 'working' ? 'working' : st ? st.label : (t.status || '');
+      const tag = t.tag != null ? t.tag : tone === 'approval' ? 'your approval' : tone === 'waiting' ? 'waiting' : tone === 'caught' ? '⚡ stopped' : tone === 'working' ? 'working' : st ? st.label : (t.status || '');
       g.fillStyle = fg; g.font = '19px system-ui'; g.textAlign = 'right'; g.fillText(fit(tag, w - 36 - kw), x + w - 10, y + 22); g.textAlign = 'left';
       g.fillStyle = '#2b3142'; g.font = '21px system-ui';
       wrap(g, t.summary || t.title || '', w - 22, 2).forEach((l, j) => g.fillText(l, x + 10, y + 50 + j * 24));
@@ -365,6 +367,61 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
       }
       boardHits.push({ x, y, w, h: 102, id: `card:${t.key}` });
     };
+    if (M.wall) { // a jobs floor: the board it tracks, by status (server wall-api.mjs). Nobody has a column.
+      const Wl = M.wall, cols = Wl.columns || [];
+      g.font = '22px system-ui'; g.textAlign = 'right'; g.fillStyle = Wl.stale ? '#fbbf24' : '#7f8aa3';
+      if (W - 44 - cx > 140) g.fillText(fit(Wl.note || '', W - 64 - cx), W - 44, 57);
+      g.textAlign = 'left';
+      if (!cols.length) { // not read yet, or it cannot be read: one plain line, never a bare wall
+        g.fillStyle = '#9aa5bd'; g.font = '28px system-ui';
+        wrap(g, Wl.error || Wl.empty || 'Loading the board…', W - 140, 5).forEach((l, j) => g.fillText(l, 60, 170 + j * 40));
+        board.tex.needsUpdate = true; return;
+      }
+      const grouped = cols.some((c) => c.group), foot = Wl.error ? 34 : 0; // a board column shown as several: its name over them
+      const y0 = grouped ? 126 : 100, bh = H - y0 - 22 - foot, shown = Math.max(1, Math.floor((bh - 78) / 114));
+      const gap = 14, slimW = 58, slim = (c) => cols.length > 6 && !c.total && !c.cards.length; // nothing in it: a strip, so the others keep their width
+      const nSlim = cols.filter(slim).length, nFull = cols.length - nSlim;
+      const cw = nFull ? Math.min(430, (W - 88 - (cols.length - 1) * gap - nSlim * slimW) / nFull) : 0;
+      const xs = []; { let x = 44; for (const c of cols) { xs.push(x); x += (slim(c) ? slimW : cw) + gap; } }
+      if (grouped) for (let i = 0; i < cols.length; i++) {
+        if (!cols[i].group || (i && cols[i - 1].group === cols[i].group)) continue;
+        let j = i; while (j + 1 < cols.length && cols[j + 1].group === cols[i].group) j++;
+        const x1 = xs[i], x2 = xs[j] + (slim(cols[j]) ? slimW : cw);
+        g.fillStyle = '#9aa5bd'; g.font = '600 19px system-ui'; g.fillText(fit(cols[i].group, x2 - x1 - 12), x1 + 6, 104);
+        g.fillStyle = '#3a4460'; g.fillRect(x1, 117, x2 - x1, 3);
+      }
+      cols.forEach((c, i) => {
+        const x = xs[i], w = slim(c) ? slimW : cw;
+        g.save(); g.beginPath(); g.roundRect(x, y0, w, bh, 18); g.clip();
+        g.fillStyle = '#191d2c'; g.fillRect(x, y0, w, bh);
+        g.fillStyle = c.done ? '#14532d' : '#2b3550'; g.fillRect(x, y0, w, 66);
+        if (slim(c)) {
+          g.fillStyle = '#c3cbdc'; g.font = '700 24px system-ui'; g.textAlign = 'center'; g.fillText('0', x + w / 2, y0 + 33); g.textAlign = 'left';
+          g.save(); g.translate(x + w / 2, y0 + 84); g.rotate(Math.PI / 2); g.fillStyle = '#7f8aa3'; g.font = '600 21px system-ui'; g.fillText(fit(c.name, bh - 110), 0, 0); g.restore();
+          g.restore(); return;
+        }
+        const count = String(c.total), sub = c.statuses && c.statuses.length > 1 ? c.statuses.join(' · ') : '';
+        g.fillStyle = '#fff'; g.font = '700 27px system-ui';
+        const cwid = g.measureText(count).width;
+        g.textAlign = 'right'; g.fillText(count, x + w - 16, y0 + (sub ? 24 : 33)); g.textAlign = 'left';
+        g.fillText(fit(c.name, w - 44 - cwid), x + 16, y0 + (sub ? 24 : 33));
+        if (sub) { g.font = '500 19px system-ui'; g.globalAlpha = 0.85; g.fillText(fit(sub, w - 32), x + 16, y0 + 49); g.globalAlpha = 1; }
+        if (!c.cards.length) { g.fillStyle = '#5d6780'; g.font = '22px system-ui'; g.fillText(fit('Nothing here', w - 32), x + 16, y0 + 102); }
+        const id = `w:${c.group}:${c.name}`, off = scrollOf(id, c.cards.length, shown); boardCols.push({ id, x, y: y0, w, h: bh, len: c.cards.length, shown });
+        const o0 = Math.floor(off), fr = off - o0;
+        g.save(); g.beginPath(); g.rect(x, y0 + 72, w, shown * 114 - 2); g.clip(); // cards slide behind the column's own window
+        c.cards.slice(o0, o0 + shown + 1).forEach((t, k) => {
+          const mark = t.job ? `${t.tone === 'approval' ? 'your approval · ' : t.tone === 'waiting' ? 'waiting · ' : '▶ '}${t.job}` : t.tone === 'working' ? '▶ running' : t.tone === 'approval' ? 'your approval' : t.tone === 'waiting' ? 'waiting' : '';
+          card({ ...t, tag: mark || (sub ? t.status : t.type) || '' }, x + 10, y0 + 80 + (k - fr) * 114, w - 20, t.tone || (c.done ? 'done' : 'idle'));
+        });
+        g.restore();
+        const more = moreText(off, c.cards.length - shown - off), rest = c.total > c.cards.length ? `latest ${c.cards.length} of ${c.total}` : '';
+        if (more || rest) { g.fillStyle = '#7f8aa3'; g.font = '20px system-ui'; g.fillText(fit([more, rest].filter(Boolean).join('    '), w - 28), x + 16, y0 + bh - 20); }
+        g.restore();
+      });
+      if (foot) { g.fillStyle = '#fbbf24'; g.font = '22px system-ui'; g.fillText(fit(Wl.error, W - 100), 48, H - 26); }
+      board.tex.needsUpdate = true; return;
+    }
     if (M.flat) { // finished cards: no holder any more, so one plain grid
       const cols = 5, cw = (W - 88 - (cols - 1) * 16) / cols, rows = 6, max = cols * rows;
       const rowsAll = Math.ceil(M.flat.length / cols), offR = scrollOf('@flat', rowsAll, rows), o0 = Math.floor(offR), fr = offR - o0, off = Math.round(offR) * cols; boardCols.push({ id: '@flat', x: 44, y: 100, w: W - 88, h: H - 100, len: rowsAll, shown: rows });
@@ -2056,7 +2113,8 @@ html.phone .holo { font-size: 11px; max-width: 170px; padding: 4px 9px 5px; }
       dayNow = -1; applyLight();
     },
     focus,
-    // what the wall board shows: { chips, show:Set|null, tone:{KEY:state}, flat:[cards]|null, selected }
+    // what the wall board shows: { chips, show:Set|null, tone:{KEY:state}, flat:[cards]|null, selected }; on a jobs floor
+    // { chips, wall: { columns, note, error, stale, empty }, selected }: the tracked board by status, nobody's column
     setBoard(model) { boardModel = model; if (boardLast) drawBoard(boardLast[0], boardLast[1]); },
     planeTo,
     // { herdrName: { req, note } }: who has an open question or message for the person

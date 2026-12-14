@@ -3,7 +3,9 @@
 //              same order, that Zeus asks in his chat and setup/install.py --new-floor asks in the terminal
 //   suggest    after the purpose: the builder's rule-based suggestion at once (kind, roles, name, colour, layout);
 //              after the vibe: Claude Code's suggestion as a job (names, roles, how the floor works), used when it
-//              arrives and the team was not edited yet, offered with a button otherwise
+//              arrives and the team was not edited yet, offered with a button otherwise. On a jobs floor the people
+//              step has "Agents that stay" (the question's `standing` field; 1, the lead alone, unless raised): the
+//              rule-based suggestion for that many, the lead first, each one more a paid session that is always there
 //   props      the last question: props for the 3D room from the purpose and the vibe, POST /api/floors/props (the
 //              built-in library's at once, Claude Code's as a job that replaces them when it arrives), drawn in a small
 //              3D preview (props.js, the same code that draws them in the room; a list when 3D is off), with
@@ -98,6 +100,9 @@ body.embed #newfloor { display: none !important; }`;
 
   // ---------------------------------------------------------------- state
   let Q = null, step = 0, spec = {}, sug = null, touched = {}, ai = { job: '', state: '', spec: null, why: '', for: '' }, pv = null, job = null, busy = false, opener = null;
+  // How many agents stay, on the people step of a jobs floor (the question's `standing` field): 1 is the lead alone. It is what the suggestion is asked
+  // for; the people on the screen are what the builder gets (the number is never sent with the spec).
+  let standing = 1;
   const steps = () => [...Q.questions.map((q) => q.id), 'preview', 'build'];
   const qOf = (id) => Q.questions.find((q) => q.id === id);
   const say = (t, err) => { const m = $('.msg', foot); m.textContent = t || ''; m.classList.toggle('err', !!err); };
@@ -122,7 +127,7 @@ body.embed #newfloor { display: none !important; }`;
     render();
   }
   function reset() {
-    step = 0; sug = null; touched = {}; pv = null; job = null; ai = { job: '', state: '', spec: null, why: '', for: '' };
+    step = 0; sug = null; touched = {}; pv = null; job = null; ai = { job: '', state: '', spec: null, why: '', for: '' }; standing = 1;
     spec = { purpose: '', name: '', vibe: '', kind: '', people: [], layout: '', mstack: true, cards: { localBoard: { prefix: '' } }, color: '', focus: '', props: null };
     pr = { key: '', seed: 0, recipe: null, source: '', why: '', state: '', job: '', none: false };
     for (const q of Q.questions) if ('default' in q) spec[q.field] = q.default;
@@ -158,16 +163,39 @@ body.embed #newfloor { display: none !important; }`;
     if (!touched.cards && s.cards && s.cards.localBoard) spec.cards = { localBoard: { prefix: s.cards.localBoard.prefix } };
     if (from !== 'ai') sug = s; else sug = { ...(sug || {}), name: s.name, id: s.id };
   }
+  const standQ = () => { const q = qOf('people'); return spec.mode === 'jobs' && q && q.standing ? q.standing : null; }; // the people question's `standing` field: a jobs floor only
+  const standN = () => (standQ() && standing > 1 ? standing : undefined); // what a suggestion is asked for; the lead alone needs no saying
   async function suggestRules(kind) {
-    const r = await api('/api/floors/suggest', { purpose: spec.purpose, vibe: spec.vibe, kind: kind || undefined, mode: spec.mode || undefined, shape: spec.shape || undefined });
+    const r = await api('/api/floors/suggest', { purpose: spec.purpose, vibe: spec.vibe, kind: kind || undefined, mode: spec.mode || undefined, shape: spec.shape || undefined, standing: standN() });
     take(r.spec, 'rules');
   }
+  // More agents that stay than the lead, or fewer: the builder's suggestion for that many (the rules, at once: no
+  // Claude Code run), put next to what is on the screen. A name or a role the owner typed stays; a role that is still
+  // the suggested one follows the new suggestion (the lead alone is "Lead", the lead of three a coordinator).
+  async function setStanding(n) {
+    const st = standQ(); if (!st || busy) return;
+    read(qOf('people'));
+    n = Math.max(st.min || 1, Math.min(st.max || 6, Math.round(Number(n)) || 1));
+    busy = true; say('Suggesting who stays…');
+    try {
+      const r = await api('/api/floors/suggest', { purpose: spec.purpose, vibe: spec.vibe, kind: spec.kind || undefined, mode: spec.mode, shape: spec.shape || undefined, standing: n });
+      const first = (p) => p.name.trim().split(/\s+/)[0].toLowerCase(), had = new Set(spec.people.slice(0, n).map(first).filter(Boolean));
+      spec.people = r.spec.people.map(personOf).slice(0, n).map((g, i) => {
+        const p = spec.people[i];
+        if (!p) return had.has(first(g)) ? { ...g, name: '' } : g; // someone on the screen has that first name already: the owner types another
+        const role = !p.role.trim() || p.role.trim() === p.suggestedRole ? { role: g.role, suggestedRole: g.role, mstackRole: g.mstackRole } : {};
+        return { ...p, ...role, name: p.name.trim() ? p.name : g.name };
+      });
+      standing = n; busy = false; render();
+      const sel = $('[name=standing]', body); if (sel) sel.focus(); // the screen was drawn again: back to where the owner was
+    } catch (e) { busy = false; render(); say(e.message || 'That did not work.', true); }
+  }
   async function suggestAI() { // Claude Code's suggestion, in the background
-    const key = `${spec.purpose}\n${spec.vibe}\n${spec.mode || ''}\n${spec.shape || ''}`;
+    const key = `${spec.purpose}\n${spec.vibe}\n${spec.mode || ''}\n${spec.shape || ''}\n${standN() || 1}`;
     if (ai.for === key && ai.state) return;
     ai = { job: '', state: 'thinking', spec: null, why: '', for: key }; paintAI();
     try {
-      const { job: id } = await api('/api/floors/suggest', { purpose: spec.purpose, vibe: spec.vibe, kind: spec.kind || undefined, mode: spec.mode || undefined, shape: spec.shape || undefined, llm: true });
+      const { job: id } = await api('/api/floors/suggest', { purpose: spec.purpose, vibe: spec.vibe, kind: spec.kind || undefined, mode: spec.mode || undefined, shape: spec.shape || undefined, standing: standN(), llm: true });
       ai.job = id;
       for (let n = 0; n < 60 && ai.job === id; n++) {
         await new Promise((r) => setTimeout(r, 1500));
@@ -175,7 +203,7 @@ body.embed #newfloor { display: none !important; }`;
         if (j.state === 'running') continue;
         if (ai.job !== id) return;
         const s = j.result;
-        if (s && s._source === 'llm') { ai.state = 'ready'; ai.spec = s; if (!touched.people && spec.kind === s.kind) { take(s, 'ai'); ai.state = 'used'; if (steps()[step] === 'people') render(); } }
+        if (s && s._source === 'llm') { ai.state = 'ready'; ai.spec = s; if (!touched.people && spec.kind === s.kind && (spec.mode !== 'jobs' || s.people.length === spec.people.length)) { take(s, 'ai'); ai.state = 'used'; if (steps()[step] === 'people') render(); } }
         else { ai.state = 'none'; ai.why = (s && s._why) || 'no answer'; }
         paintAI(); return;
       }
@@ -221,7 +249,11 @@ body.embed #newfloor { display: none !important; }`;
       return `${head}<fieldset><legend>${esc(q.ask)}</legend><div class="swatches">${all.map((c) => `<label class="sw" style="background:${esc(c)}" title="${esc(c)}"><input type="radio" name="color" value="${esc(c)}"${c === v ? ' checked' : ''} aria-label="${esc(c)}"></label>`).join('')}</div></fieldset><label>Or any colour<input type="color" name="colorpick" value="${esc(v || '#2563eb')}"></label>`;
     }
     if (q.type === 'people') {
-      return `${head}${aiNote() || '<div data-ai hidden></div>'}<div data-people>${spec.people.map((p, i) => `<div class="person" data-i="${i}">
+      const st = standQ(), n = spec.people.length, nums = []; // a jobs floor: how many agents stay (what is on the screen, also when one was added by hand)
+      if (st) { for (let k = st.min || 1; k <= (st.max || 6); k++) nums.push(k); if (!nums.includes(n)) nums.push(n); }
+      const stand = st ? `<div class="prow"><label>${esc(st.label)}<select name="standing" style="width:auto">${nums.map((k) => `<option value="${k}"${k === n ? ' selected' : ''}${k > (st.max || 6) ? ' disabled' : ''}>${k}${k === 1 ? ' (the lead alone)' : ''}</option>`).join('')}</select></label></div>
+        <p class="help" data-standhelp>${n > 1 ? `<b>${n} agents stay:</b> the lead and ${n - 1} more. ` : ''}${esc(st.help || '')}</p>` : '';
+      return `${head}${stand}${aiNote() || '<div data-ai hidden></div>'}<div data-people>${spec.people.map((p, i) => `<div class="person" data-i="${i}">
           <label>Name<input type="text" name="pname" value="${esc(p.name)}" placeholder="First name and surname" autocomplete="off"></label>
           <label>Role<input type="text" name="prole" value="${esc(p.role)}" placeholder="e.g. Development" autocomplete="off"></label>
           <label class="rt">Runtime<select name="prt">${Q.runtimes.map((r) => `<option value="${esc(r)}"${r === p.runtime ? ' selected' : ''}>${esc(RT[r] || r)}</option>`).join('')}</select></label>
@@ -424,6 +456,7 @@ body.embed #newfloor { display: none !important; }`;
   el.addEventListener('input', (e) => {
     const n = e.target.name;
     if (['pname', 'prole', 'prt', 'focus'].includes(n)) touched.people = true;
+    else if (n === 'standing') return; // the change below asks for the suggestion
     else if (n === 'colorpick') { touched.color = true; spec.color = e.target.value; body.querySelectorAll('[name=color]').forEach((r) => { r.checked = false; }); }
     else if (n === 'cardsKind') { touched.cards = true; const j = e.target.value === 'jira'; $('[data-lb]', body).hidden = j; $('[data-jr]', body).hidden = !j; }
     else if (n === 'prefix' || n === 'project') { touched.cards = true; e.target.value = e.target.value.toUpperCase(); }
@@ -431,6 +464,7 @@ body.embed #newfloor { display: none !important; }`;
   });
   el.addEventListener('change', (e) => {
     if (e.target.name === 'prt') touched.people = true;
+    if (e.target.name === 'standing') setStanding(e.target.value);
     if (e.target.name === 'noprops') { pr.none = e.target.checked; paintProps(); }
   });
   el.addEventListener('click', (e) => {

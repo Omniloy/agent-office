@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""A floor in jobs mode in the team office (docs/jobs.md): the board's API, the workers in the room, and the
+"""A floor in jobs mode in the office (docs/jobs.md): the board's API, the workers in the room, and the
 people-or-computers setting. The office server runs on a free port with a fake HOME and a fake Herdr, against a made-up
-floor whose board is built here with the schema docs/jobs.md gives.
+floor whose board is built here with the schema docs/jobs.md gives. Every check runs against the team office and
+against the business office (the Biz* classes): the two apps are the same office for a jobs floor, but for the
+people-or-computers setting and the list of one person's commands, which only the team office has.
 
   - GET /api/jobs gives each part of the board: waiting for the owner, running (used and limit, from the job or the
     floor's defaults), ready, waiting on other jobs, finished today (verdict and PR), unseen problems, today's spend
@@ -14,12 +16,14 @@ floor whose board is built here with the schema docs/jobs.md gives.
   - `shape` is saved for the floor and for one person, read back, and applied to the room without a restart; only the
     owner changes it
   - /api/jobs?name= still answers as before (one person's commands)
+  - a jobs floor with three standing agents (a lead and two more, as a business floor has) keeps the three with their
+    names and roles, the lead first, and its workers come and go after them
 Nothing live is touched."""
 import json, os, re, shutil, socket, sqlite3, subprocess, tempfile, time, unittest, urllib.request, urllib.error, datetime
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-APP = f"{ROOT}/offices/team-office"
+TEAM, BIZ = "team-office", "biz-office"
 SCHEMA = re.search(r"```sql\n(.*?)```", open(f"{ROOT}/docs/jobs.md", encoding="utf-8").read(), re.S).group(1)   # the contract's own
-OWNER_ID = re.search(r"jobsRoute\(req, res, p, \{[^}]*owner: '(.*?)'", open(f"{APP}/server.mjs", encoding="utf-8").read()).group(1)   # a placeholder here
+owner_of = lambda app: (re.search(r"jobsRoute\(req, res, p, \{[^}]*owner: '(.*?)'", open(f"{ROOT}/offices/{app}/server.mjs", encoding="utf-8").read()) or [0, "(this app has no board)"])[1]   # a placeholder here
 HC = r'''#!/usr/bin/env python3
 import json, os, sys
 a = sys.argv[1:]; pid = int(open(os.environ["HOME"] + "/pid").read())
@@ -40,8 +44,8 @@ def free_port():
 
 
 class Floor(unittest.TestCase):
-    """One office server on a made-up floor. Subclasses say what the floor is."""
-    team, temps, terminals, board = None, [], [], False
+    """One office server on a made-up floor. Subclasses say what the floor is, and which of the two apps serves it."""
+    team, temps, terminals, board, app = None, [], [], False, TEAM
 
     @classmethod
     def setUpClass(cls):
@@ -52,6 +56,9 @@ class Floor(unittest.TestCase):
         os.chmod(f"{H}/.local/bin/hc", 0o755)
         with open(f"{H}/.local/bin/team-starter", "w") as f: f.write('#!/bin/sh\necho "$@" >> "$HOME/starter.calls"\n')   # the pass the office asks for after a write: only noted
         os.chmod(f"{H}/.local/bin/team-starter", 0o755)
+        with open(f"{H}/.local/bin/team-draft", "w") as f: f.write("#!/bin/sh\n")   # the office's once-a-minute `team-draft sync`: never the machine's own
+        os.chmod(f"{H}/.local/bin/team-draft", 0o755)
+        cls.OWNER = owner_of(cls.app)
         cls.sleeper = subprocess.Popen(["sleep", "600"])   # the "terminals"
         with open(f"{H}/pid", "w") as f: f.write(str(cls.sleeper.pid))
         with open(f"{H}/terminals.json", "w") as f: json.dump(cls.terminals, f)
@@ -60,7 +67,7 @@ class Floor(unittest.TestCase):
             with open(f"{D}/temps.json", "w") as f: json.dump(cls.temps, f)
         if cls.board: cls.build_board()
         cls.port = free_port()
-        app = f"{cls.T}/app"; shutil.copytree(APP, app, ignore=shutil.ignore_patterns(".token*", "*.test.mjs", "node_modules"))
+        app = f"{cls.T}/app"; shutil.copytree(f"{ROOT}/offices/{cls.app}", app, ignore=shutil.ignore_patterns(".token*", "*.test.mjs", "node_modules"))
         env = {**os.environ, "HOME": H, "PATH": f"{H}/.local/bin:" + os.environ["PATH"], "TEAM_DIR": D, "PORT": str(cls.port), "OFFICE_TOKEN": "t0k"}
         cls.out = open(f"{cls.T}/log", "w")
         cls.srv = subprocess.Popen(["node", "--no-warnings", "server.mjs"], cwd=app, env=env, stdout=cls.out, stderr=subprocess.STDOUT)
@@ -204,12 +211,12 @@ class JobsFloor(Floor):
         c, d = self.call("/api/jobs/answer", {"question": 1, "answer": " One at a time "}); self.assertEqual((c, d["ok"]), (200, True), d)
         self.assertEqual(self.passes(more_than=0)[0], f"once --floor {self.D}")   # an answer takes effect at once: a pass of the starter over this floor, not the wait for its next one
         (answer, when, by), = self.sql("SELECT answer, answered_at, answered_by FROM questions WHERE id = 1")
-        self.assertEqual((answer, by), ("One at a time", OWNER_ID)); self.assertRegex(when, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$"); self.assertEqual(when[:10], TODAY)
+        self.assertEqual((answer, by), ("One at a time", self.OWNER)); self.assertRegex(when, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$"); self.assertEqual(when[:10], TODAY)
         c, d = self.call("/api/jobs/answer", {"question": 1, "answer": "All at once"}); self.assertEqual(c, 409, d); self.assertIn("already answered", d["error"])   # only once
         c, d = self.call("/api/jobs/answer", {"question": 5, "answer": "Yes"}); self.assertEqual(c, 409, d)                                                          # answered by someone else before
         self.assertEqual(self.sql("SELECT answer FROM questions WHERE id IN (1, 5) ORDER BY id"), [("One at a time",), ("No",)])
         c, d = self.call("/api/jobs/answer", {"question": 2, "answer": "approve"}); self.assertEqual(c, 200, d)   # the Approve button
-        self.assertEqual(self.sql("SELECT answer, answered_by FROM questions WHERE id = 2"), [("approve", OWNER_ID)])
+        self.assertEqual(self.sql("SELECT answer, answered_by FROM questions WHERE id = 2"), [("approve", self.OWNER)])
         self.assertEqual(self.sql("SELECT state FROM jobs WHERE id IN (6, 9)"), [("approval",), ("waiting",)])     # the states are the starter's to move
         self.assertEqual({j["id"]: j["why"] for j in self.board_now()["waiting"] if j["id"] in (6, 9)}, {6: "closing", 9: "soon"})   # until it has, the approved one says so
         self.assertEqual(sorted(q["id"] for q in self.board_now()["questions"]), [3, 4])
@@ -224,7 +231,7 @@ class JobsFloor(Floor):
         c, d = self.call("/api/jobs/add", {"label": "  Ship  the banner ", "goal": "Put the spring banner on the home page", "why": "The sale starts on Monday", "done_when": "The banner shows on the home page", "repo": "acme/shop", "risky": True})
         self.assertEqual((c, d["ok"], d["label"]), (200, True, "Ship the banner"), d)
         row, = self.sql("SELECT label, goal, why, done_when, repo, risky, state, kind, created_by, created_at, parent, worker FROM jobs WHERE id = ?", d["job"])
-        self.assertEqual(row[:9], ("Ship the banner", "Put the spring banner on the home page", "The sale starts on Monday", "The banner shows on the home page", "acme/shop", 1, "ready", "work", OWNER_ID))
+        self.assertEqual(row[:9], ("Ship the banner", "Put the spring banner on the home page", "The sale starts on Monday", "The banner shows on the home page", "acme/shop", 1, "ready", "work", self.OWNER))
         self.assertRegex(row[9], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$"); self.assertEqual(row[10:], (None, ""))
         c, d2 = self.call("/api/jobs/add", {"label": "Research", "goal": "Find out which pages are slow"}); self.assertEqual(c, 200, d2)   # only what is needed
         self.assertEqual(self.sql("SELECT why, done_when, repo, risky, state FROM jobs WHERE id = ?", d2["job"]), [("", "", "", 0, "ready")])
@@ -286,7 +293,7 @@ class JobsFloor(Floor):
         self.assertEqual((s["team"]["mode"], s["team"]["lead"]), ("jobs", "ada"))
         a = {x["herdrName"]: x for x in s["agents"]}
         w, k = a["j1-dev"], a["j13-dev"]
-        self.assertEqual((w["name"], w["role"], w["worker"], w["job"], w["kind"], w["of"], w["tickets"]), ("Fix login bug", "worker", True, 1, "work", "", []))
+        self.assertEqual((w["name"], w["role"], w["worker"], w["job"], w["kind"], w["of"], w.get("tickets", [])), ("Fix login bug", "worker", True, 1, "work", "", []))
         self.assertEqual((k["name"], k["role"], k["kind"]), ("Check dark mode", "check", "check"))
         for x in (w, k):
             self.assertNotRegex(json.dumps(x), r"(?i)temp copy|undefined|\(temp\)"); self.assertTrue(x["online"]); self.assertRegex(x["color"], r"^#[0-9a-f]{6}$")
@@ -299,11 +306,12 @@ class JobsFloor(Floor):
         self.assertEqual(self.call("/api/chat?name=ada")[1]["person"]["name"], "Ada")
         c, d = self.call("/api/chat/look?name=j1-dev"); self.assertEqual((c, d), (200, {"worker": True, "name": "Fix login bug", "kind": "work"}))
         c, d = self.call("/api/chat/look", {"name": "j1-dev", "set": {"color": "#112233"}}); self.assertEqual(c, 400, d); self.assertNotRegex(d["error"], r"(?i)temp|copy")
-        # /api/jobs?name= is still one person's commands (the chat's Now strip), not the board
-        c, d = self.call("/api/jobs?name=nobody"); self.assertEqual((c, d), (404, {"error": "nobody by that name on this floor"}))
+        # /api/jobs?name= is still one person's commands (the chat's Now strip), not the board; the business office has no such list
+        c, d = self.call("/api/jobs?name=nobody"); self.assertEqual((c, d), (404, {"error": "nobody by that name on this floor" if self.app == TEAM else "not found"}))
         c, d = self.call("/api/jobs?name=ada"); self.assertNotIn("board", d)
 
     def test_09_shape(self):
+        if self.app == BIZ: self.skipTest("the business room draws people only: it has no shape setting")
         team = lambda: json.load(open(f"{self.D}/team.json")); ada = lambda: team()["personas"][1]
         shapes = lambda s: {x["herdrName"]: x["shape"] for x in s["agents"]}
         c, d = self.call("/api/shape"); self.assertEqual((c, d["shape"]), (200, "person"), d)
@@ -358,14 +366,58 @@ class PlainFloor(Floor):
             c, d = self.call(path, body); self.assertEqual(c, 409, d); self.assertIn("not in jobs mode", d["error"])
         self.assertEqual(self.sql("SELECT COUNT(*) FROM jobs"), n); self.assertEqual(self.sql("SELECT answer FROM questions WHERE id = 1"), [(None,)])
         s = self.state(lambda s: len(s["agents"]) == 3)
-        self.assertEqual((s["team"]["mode"], s["team"]["shape"]), ("", "person"))   # what the page shows the Board tab on
-        self.assertEqual({x.get("shape") for x in s["agents"]}, {"person"}); self.assertFalse(any(x.get("worker") for x in s["agents"]))
+        self.assertEqual(s["team"]["mode"], ""); self.assertFalse(any(x.get("worker") for x in s["agents"]))   # what the page shows the Board tab on
+        if self.app == TEAM: self.assertEqual((s["team"]["shape"], {x.get("shape") for x in s["agents"]}), ("person", {"person"}))
 
     def test_a_temp_is_still_a_temp(self):
         t = next(x for x in self.state(lambda s: len(s["agents"]) == 3)["agents"] if x["herdrName"] == "dan2")
         self.assertEqual((t["name"], t["temp"], t["of"], t["color"]), ("Dan 2 (temp)", True, "dan", "#2563eb")); self.assertIn("Temp copy of dan", t["description"])
         self.assertEqual(self.call("/api/chat?name=dan2")[1]["person"]["name"], "Dan 2")
         self.assertEqual(self.call("/api/chat/look?name=dan2")[1], {"temp": True, "name": "Dan 2 (temp)", "of": "dan", "ofName": "Dan"})
+
+
+class ThreeStanding(Floor):
+    """A jobs floor as a business floor is: three standing agents with three roles (a lead and two more, listed on purpose),
+    a board, and workers that come and go."""
+    team = {**JOBS_TEAM, "name": "Business Team", "lead": "lea", "personas": [
+        {"name": "Cal Clients", "herdrName": "cal", "slug": "cal", "role": "Clients", "color": "#2563eb"},   # listed before the lead
+        {"name": "Lea Lead", "herdrName": "lea", "slug": "lea", "role": "Coordinator", "color": "#e11d48"},
+        {"name": "Pat Partner", "herdrName": "pat", "slug": "pat", "role": "Partner", "color": "#16a34a"}]}
+    temps, terminals, board, app = WORKERS[:1], ["cal", "lea", "pat", "j1-dev"], True, BIZ
+
+    def test_three_stay_and_workers_come_and_go(self):
+        s = self.state(lambda s: len(s["agents"]) == 4)
+        self.assertEqual((s["team"]["mode"], s["team"]["lead"]), ("jobs", "lea"))
+        self.assertEqual([(x["herdrName"], x["name"], x["role"], bool(x.get("lead")), bool(x.get("worker"))) for x in s["agents"]],
+                         [("lea", "Lea Lead", "Coordinator", True, False), ("cal", "Cal Clients", "Clients", False, False), ("pat", "Pat Partner", "Partner", False, False),
+                          ("j1-dev", "Fix login bug", "worker", False, True)])   # the lead first, the other two as listed, the worker after them under its job's label
+        self.assertEqual([x["color"] for x in s["agents"][:3]], ["#e11d48", "#2563eb", "#16a34a"])   # their own colours
+        c, d = self.call("/api/jobs"); self.assertEqual((c, d["mode"], d["lead"]), (200, "jobs", "lea"), d)
+        self.assertEqual(([q["id"] for q in d["board"]["questions"]], [j["worker"] for j in d["board"]["running"]]), ([1, 2, 3, 4], ["j1-dev", "j13-dev"]))
+        c, d = self.call("/api/jobs/answer", {"question": 1, "answer": "One at a time"}); self.assertEqual(c, 200, d)
+        self.assertEqual(self.passes(more_than=0)[0], f"once --floor {self.D}")
+        for name, shown in (("j1-dev", "Fix login bug"), ("lea", "Lea"), ("cal", "Cal")):
+            self.assertEqual(self.call(f"/api/chat?name={name}")[1]["person"]["name"], shown)
+        # the job ends: its worker leaves the room and the three stay as they were; the next job's worker takes a desk after them
+        with open(f"{self.D}/temps.json", "w") as f: json.dump([], f)
+        s = self.state(lambda s: len(s["agents"]) == 3)
+        self.assertEqual([(x["herdrName"], x["name"], x["role"]) for x in s["agents"]], [("lea", "Lea Lead", "Coordinator"), ("cal", "Cal Clients", "Clients"), ("pat", "Pat Partner", "Partner")])
+        with open(f"{self.H}/terminals.json", "w") as f: json.dump(["cal", "lea", "pat", "j2-dev"], f)
+        with open(f"{self.D}/temps.json", "w") as f: json.dump([{**WORKERS[0], "herdrName": "j2-dev", "slug": "job-2", "name": "Tidy the docs", "job": 2}], f)
+        s = self.state(lambda s: len(s["agents"]) == 4)
+        self.assertEqual([x["herdrName"] for x in s["agents"]], ["lea", "cal", "pat", "j2-dev"]); self.assertEqual((s["agents"][3]["name"], s["agents"][3]["online"]), ("Tidy the docs", True))
+
+
+class ThreeStandingTeam(ThreeStanding):
+    app = TEAM
+
+
+class BizJobsFloor(JobsFloor):
+    app = BIZ
+
+
+class BizPlainFloor(PlainFloor):
+    app = BIZ
 
 
 if __name__ == "__main__":

@@ -716,7 +716,7 @@ export function createHub({ port, stuck, agents, teamDir, report }) { // report:
   // setup/new-floor-questions.json, the same ones Zeus and the installer ask.
   //   GET  questions   the questions, this computer's runtimes and Jira site, and the machines Herdr knows (a room may
   //                    run on one: the spec's "machine", which the builder takes care of; docs/machines.md)
-  //   POST suggest     {purpose, vibe, kind, llm}: the rule-based suggestion at once, or with llm a job (Claude Code)
+  //   POST suggest     {purpose, vibe, kind, mode, shape, standing, llm}: the rule-based suggestion at once, or with llm a job (Claude Code)
   //   POST plan        {spec}: the builder's preview (text and JSON); when it would build, a confirm token for that
   //                    exact spec (its hash), good for 30 minutes and once
   //   POST create      {spec, confirm}: refused unless confirm came from plan for this very spec; then a job running
@@ -787,7 +787,8 @@ export function createHub({ port, stuck, agents, teamDir, report }) { // report:
       const purpose = String(b.purpose || '').replace(/\s+/g, ' ').trim(), vibe = String(b.vibe || '').replace(/\s+/g, ' ').trim().slice(0, 600);
       if (purpose.length < 3 || purpose.length > 600) { json(res, 400, { error: 'Say what the floor is for (3 to 600 characters).' }); return true; }
       const args = [b.llm ? '--suggest-llm' : '--suggest', purpose, ...(vibe ? ['--vibe', vibe] : []), ...(['engineering', 'business', 'research', 'custom'].includes(b.kind) ? ['--kind', b.kind] : []),
-        ...(['jobs', 'classic'].includes(b.mode) ? ['--mode', b.mode] : []), ...(['person', 'computer'].includes(b.shape) ? ['--shape', b.shape] : [])]; // a jobs floor has one lead; a computer lead has a computer's name
+        ...(['jobs', 'classic'].includes(b.mode) ? ['--mode', b.mode] : []), ...(['person', 'computer'].includes(b.shape) ? ['--shape', b.shape] : []),
+        ...(Number.isInteger(b.standing) && b.standing >= 1 && b.standing <= 99 ? ['--standing', String(b.standing)] : [])]; // a jobs floor has one lead, or as many agents that stay as asked for (the builder says no past its cap); a computer lead has a computer's name
       if (b.llm) { json(res, 200, { job: await startJob('suggest', args) }); return true; }
       const r = await runBuilder(args, null, 20_000), d = parsed(r.out);
       json(res, d ? 200 : 502, d ? { spec: d } : { error: `no suggestion: ${clip(r.err, 160)}` });

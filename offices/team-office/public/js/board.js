@@ -57,8 +57,11 @@ html.phone #jobs input[type=text], html.phone #jobs textarea { font-size: 16px; 
 #btn-jobs b { margin-left: 6px; padding: 0 6px; border-radius: 99px; background: var(--needs, #fbbf24); color: #201600; font-size: 11px; font-weight: 700; } #btn-jobs b:empty { display: none; }
 body.embed #jobs { display: none !important; }`;
   document.head.appendChild(css);
+  // The button that zooms to the wall is called Board on a floor of roles. On a jobs floor that word is the jobs', so
+  // the wall's button takes another name meanwhile: Cards, or what the page says its wall holds (data-jobs-name).
+  const wall = $('#btn-board'), wallText = wall ? wall.textContent : '', WALL = (wall && wall.dataset.jobsName) || 'Cards';
   const el = document.createElement('div'); el.id = 'jobs';
-  el.innerHTML = `<div class="pp" role="dialog" aria-label="Board"><header><h3>Board</h3>${PHONE ? '<button type="button" class="cards" title="The cards on the wall, as a list">Cards</button>' : ''}<button type="button" class="new">New job</button><button type="button" class="x" title="Close">✕</button></header><div class="body">
+  el.innerHTML = `<div class="pp" role="dialog" aria-label="Board"><header><h3>Board</h3>${PHONE ? `<button type="button" class="cards" title="What is on the wall, as a list">${esc(WALL)}</button>` : ''}<button type="button" class="new">New job</button><button type="button" class="x" title="Close">✕</button></header><div class="body">
     <form autocomplete="off">
       <label>Label <small data-words>three words or less: what the job, and its worker, is called</small><input type="text" name="label" maxlength="60" required></label>
       <label>Goal <small>what is wanted</small><textarea name="goal" rows="2" maxlength="4000" required></textarea></label>
@@ -194,8 +197,7 @@ body.embed #jobs { display: none !important; }`;
   const toggle = () => (isOpen() ? close() : open());
   $('.x', el).onclick = close; el.addEventListener('click', (e) => { if (e.target === el) close(); });
   addEventListener('keydown', (e) => { if (e.key === 'Escape' && isOpen()) { e.stopPropagation(); if (form.classList.contains('on')) showForm(false); else close(); } }, true);
-  // desktop: a Board button in the top bar; the button that zooms to the cards on the wall is called Cards meanwhile
-  const wall = $('#btn-board'), wallText = wall ? wall.textContent : '';
+  // desktop: a Board button in the top bar, before the wall's
   let btn = null;
   if (!PHONE && $('.tools')) { btn = document.createElement('button'); btn.type = 'button'; btn.id = 'btn-jobs'; btn.hidden = true; btn.innerHTML = 'Board<b></b>'; btn.title = 'The jobs of this floor: what waits for you, what is running, what is ready, what finished today'; btn.onclick = toggle; $('.tools').insertBefore(btn, wall || $('.tools').firstChild); }
   // phone: the Board tab is this board on a jobs floor (phone.js asks office.jobs); the cards list is one press away
@@ -210,7 +212,7 @@ body.embed #jobs { display: none !important; }`;
     if (!s || m === mode) return;
     mode = m;
     if (btn) btn.hidden = !mode;
-    if (wall && !PHONE) wall.textContent = mode ? 'Cards' : wallText;
+    if (wall && !PHONE) wall.textContent = mode ? WALL : wallText;
     if (mode) { load(); tick(); } else { clearTimeout(timer); close(); data = null; count(null); }
   }
   setInterval(follow, 1000); follow();

@@ -642,7 +642,8 @@ body.embed #chat { display: none !important; }`;
   const BOX = /^(\d\.\s+)(\[[ xX✓✔]\]|[☐☑◻◼□▣])\s*/;
   const isMulti = (m) => !!m && m.options.some((o) => BOX.test(o));
   const ticked = (o) => { const b = BOX.exec(o); return !!b && !/\[ \]|[☐◻□]/.test(b[2]); };
-  const firstName = () => (nm.textContent || '').split(' ')[0] || target || '';
+  const whole = () => { const a = (office().agents ? office().agents() : []).find((x) => x.herdrName === target); return !!(a && a.worker); }; // a worker of a jobs floor is called by its job's label, whole
+  const firstName = () => (whole() ? nm.textContent : (nm.textContent || '').split(' ')[0]) || target || '';
   // The box under the chat says where the text goes: to them, or with the menu's "type something" option.
   function composeHint() {
     const m = currentMenu, free = m && m.options.find(freeMenu), n = firstName();
@@ -871,6 +872,10 @@ body.embed #chat { display: none !important; }`;
   function paintLook() {
     if (sec !== 'setup') return;
     if (!lkInfo) { lkEl.innerHTML = lkMsg ? `<div class="msg${lkBad ? ' bad' : ''}">${esc(lkMsg)}</div>` : ''; return; }
+    if (lkInfo.worker) { // a worker of a jobs floor: no name or look of its own
+      lkEl.innerHTML = `<h4>Name and look</h4><div class="note">${esc(lkInfo.name || nm.textContent || target)} is a worker started for one job: it is called by the job’s label. There is nothing to set here.</div>`;
+      return;
+    }
     if (lkInfo.temp) { // a temp wears the look of the person it copies and keeps its hired name: edited on that person
       const of = lkInfo.ofName || lkInfo.of || 'the person they copy';
       lkEl.innerHTML = `<h4>Name and look</h4><div class="note">${esc(nm.textContent || target)} is a temp: they look like ${esc(of)}, the person they copy, and keep the name they were hired with. Change the look on ${esc(of)}.</div>${lkInfo.of ? `<div class="acts"><button type="button" data-lk-of="${esc(lkInfo.of)}">Open ${esc(of)}</button></div>` : ''}`;

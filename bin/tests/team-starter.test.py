@@ -159,6 +159,12 @@ class Starter(JF.Jobs):
         self.assertEqual(self.state(a), "ready", "its terminal is still open: it counts until it is closed")
         self.rest(c); self.once(); self.assertEqual(self.state(a), "running")
 
+    def test_a_floor_has_no_days_cap_unless_it_sets_one(self):
+        self.team["jobs"].pop("dailyBudgetUsd", None); self.save_team()
+        a = self.add("first"); self.once(); self.spend(self.runs(a)[0], 900)
+        b = self.add("second"); out = self.once()
+        self.assertEqual(self.state(b), "running", out); self.assertNotIn("budget", out); self.assertEqual([p for p in self.problems() if "budget" in p], [])
+
     def test_the_days_budget_holds_and_is_said_once(self):
         self.team["jobs"]["dailyBudgetUsd"] = 5; self.save_team()
         a = self.add("first"); self.once(); self.spend(self.runs(a)[0], 6.25)

@@ -9,7 +9,8 @@
                                                    (claude -p, strict JSON, short timeout); falls back to --suggest when
                                                    claude is missing, slow or its answer fails the spec validation
      both take [--vibe "<vibe>"] [--kind KIND] [--mode jobs|classic] [--shape person|computer] [--seed N: another
-     name for the lead]; "_source" says which one answered (llm or rules)
+     name for the lead] [--standing N: on a jobs floor, N agents that stay (1 to 6; default 1, the lead alone): the
+     lead and the roles a floor of that kind starts with]; "_source" says which one answered (llm or rules)
   office-new-floor --props "<purpose>"             props for the floor's 3D room from the built-in library, by the themes the
                                                    vibe and the purpose name (lab, studio, cozy, war room, garden, workshop...)
   office-new-floor --props-llm "<purpose>"         the same, designed by Claude Code (claude -p, strict JSON, no tools, a
@@ -39,6 +40,7 @@ The spec (JSON):
                                                             a jobs floor lists one person, the lead, or none (the lead is
                                                             then named here: an English name, or a computer-like one such
                                                             as Vanta-3 when the shape is computer); more only on purpose
+   "standing": 3 (optional, a jobs floor that lists no people: that many agents that stay, 1 to 6, named here),
    "lead": "alma" (optional: the person whose role reads as a lead, else the first),
    "mstack": true,                                          mstack is our version of pstack by Lauren Tan (docs/mstack.md)
    "cards": {"jira": {"site": "https://x.atlassian.net", "project": "LAB"}} | {"localBoard": {"prefix": "LAB"}},
@@ -80,8 +82,15 @@ HOME = os.path.expanduser("~"); BIN = f"{HOME}/.local/bin"
 KINDS = ("engineering", "business", "research", "custom")
 MODES = ("jobs", "classic"); DEFAULT_MODE = "jobs"       # what the wizard suggests; a spec that does not say is classic
 SHAPES = ("person", "computer"); DEFAULT_SHAPE = "person"
+MAX_STANDING = 6   # the most agents that stay on a jobs floor when the wizard is asked for more than the lead ("standing")
+# The roles a floor of each kind starts with, the lead first: a classic team, and the agents that stay on a jobs floor
+# that asks for more than one (title, mstack role).
+KIND_ROLES = {"engineering": [("Product lead", "lead"), ("Development", "development"), ("Verification", "verification"), ("Infrastructure", "infrastructure")],
+              "research": [("Research lead", "lead"), ("Research engineer", "development"), ("Evaluation", "verification"), ("Infrastructure", "infrastructure")],
+              "business": [("Coordinator", "lead"), ("Clients", ""), ("Partners and proposals", "")],
+              "custom": [("Lead", "lead"), ("Specialist", ""), ("Reviewer", "verification")]}
 # The "jobs" block of a jobs floor's team.json, as docs/jobs.md gives it (teams/jobs/team.json's own, when it has one)
-JOBS_SETTINGS = {"ceiling": 12, "dailyBudgetUsd": 150,
+JOBS_SETTINGS = {"ceiling": 12,
                  "defaults": {"time_limit_s": 7200, "spend_limit_usd": 15, "runtime": "claude", "model": "", "effort": ""},
                  "check": {"time_limit_s": 3600, "spend_limit_usd": 8, "runtime": "claude", "model": "", "effort": ""},
                  "leadRestartAt": "05:00"}
@@ -231,24 +240,47 @@ def lead_name(shape, taken, seed="", draw=0):
     while f"{h}{n}" in taken: n += 1
     return name, f"{h}{n}"
 def machine_name(name): return bool(re.search(r"\d", name or ""))   # Vanta-3, not Alice Ashby
+def standing_count(v):
+    """The "standing" of a spec or of --standing as a number from 1 to MAX_STANDING, or None when it is not one."""
+    if isinstance(v, bool): return None
+    if isinstance(v, str) and re.fullmatch(r"\d{1,3}", v.strip()): v = int(v)
+    return v if isinstance(v, int) and 1 <= v <= MAX_STANDING else None
+def standing_roles(kind, n):
+    """The roles of the n agents that stay on a jobs floor, the lead first: one is the lead alone ("Lead"); more are the
+    roles a floor of that kind starts with, and past those a numbered specialist, so that no two roles are the same."""
+    if n <= 1: return [("Lead", "lead")]
+    roles = list(KIND_ROLES.get(kind) or KIND_ROLES["custom"])[:n]; k = 1
+    while len(roles) < n:
+        title = "Specialist" if k == 1 else f"Specialist {k}"; k += 1
+        if title not in [r for r, _ in roles]: roles.append((title, ""))
+    return roles
+def standing_people(kind, shape, fid, repo, n, seed=0):
+    """The n agents that stay on a jobs floor, as spec people, the lead first. Every name is made here in the floor's
+    shape (lead_name), no two alike and none that someone on this computer has; the lead's is the one a floor with one
+    standing agent gets, so raising the number does not rename it."""
+    taken, out = set(taken_names(repo)), []
+    for i, (role, mr) in enumerate(standing_roles(kind, n)):
+        nm, h = lead_name(shape, taken, fid if i == 0 else f"{fid}/{i}", seed)
+        taken.add(h)
+        out.append({"name": nm, "role": role, "slug": f"{h}-{fid}"[:41], "herdrName": h, "runtime": "claude", **({"mstackRole": mr} if mr else {})})
+    return out
 
 # ------------------------------------------------------------------ suggest
-def suggest(purpose, kind=None, vibe="", mode=None, shape=None, repo="", seed=0):
-    """A spec skeleton from simple rules. A jobs floor (the default) has one person, the lead, with a name made here; a
-    classic team's names are placeholders (--suggest-llm asks Claude Code for real ones), except a computer-shaped
-    lead's."""
+def suggest(purpose, kind=None, vibe="", mode=None, shape=None, repo="", seed=0, standing=1):
+    """A spec skeleton from simple rules. A jobs floor (the default) has one person, the lead, with a name made here,
+    or `standing` of them when more agents are to stay (the lead and the roles a floor of that kind starts with, every
+    name made here); a classic team's names are placeholders (--suggest-llm asks Claude Code for real ones), except a
+    computer-shaped lead's. `standing` means nothing on a classic floor."""
     mode = mode if mode in MODES else DEFAULT_MODE; shape = shape if shape in SHAPES else DEFAULT_SHAPE
+    standing = (standing_count(standing) or 1) if mode == "jobs" else 1
     p = purpose.lower()
     if kind in KINDS: pass
     elif re.search(r"sales|client|customer|inbox|email|partner|proposal|tender|account|finance|legal|marketing|business", p): kind = "business"
     elif re.search(r"research|experiment|benchmark|model|study|evaluat|science|lab\b", p): kind = "research"
     elif re.search(r"code|app|web|api|product|software|service|platform|repo|feature|bug|dev", p): kind = "engineering"
     else: kind = "custom"
-    roles = {"engineering": [("Product lead", "lead"), ("Development", "development"), ("Verification", "verification"), ("Infrastructure", "infrastructure")],
-             "research": [("Research lead", "lead"), ("Research engineer", "development"), ("Evaluation", "verification"), ("Infrastructure", "infrastructure")],
-             "business": [("Coordinator", "lead"), ("Clients", ""), ("Partners and proposals", "")],
-             "custom": [("Lead", "lead"), ("Specialist", ""), ("Reviewer", "verification")]}[kind]
-    if mode == "jobs": roles = [("Lead", "lead")]   # one standing agent; the work is done by workers that come and go
+    roles = KIND_ROLES[kind]
+    if mode == "jobs": roles = standing_roles(kind, standing)   # the lead alone unless more are asked for; the work is done by workers that come and go
     stop = {"floor", "team", "that", "with", "from", "this", "what", "work", "works", "for", "and", "the", "our", "about", "into", "people"}
     folded = unicodedata.normalize("NFKD", purpose).encode("ascii", "ignore").decode().lower()
     words = [w for w in re.findall(r"[a-z]+", folded) if len(w) > 3 and w not in stop][:2]
@@ -256,15 +288,19 @@ def suggest(purpose, kind=None, vibe="", mode=None, shape=None, repo="", seed=0)
     fid = ascii_word(words[0])[:12] if words else "newfloor"
     people = [{"name": f"Person {i + 1}", "role": r, "slug": f"person{i + 1}-{fid}", "herdrName": f"person{i + 1}", "runtime": "claude",
                **({"mstackRole": m} if m else {})} for i, (r, m) in enumerate(roles)]
-    if mode == "jobs" or shape == "computer":   # the lead's name is made here: a person's, or a computer-like one
+    if mode == "jobs": people = standing_people(kind, shape, fid, repo, standing, seed)   # every name of a jobs floor is made here
+    elif shape == "computer":   # the lead's name is made here: a computer-like one
         nm, h = lead_name(shape, taken_names(repo), fid, seed)
         people[0].update(name=nm, herdrName=h, slug=f"{h}-{fid}"[:41])
     pre = (fid[:3] or "NEW").upper()
     pre = pre if len(pre) >= 2 else (pre + "X")
     about = ("A skeleton for a jobs floor: one lead (rename it if you like) and a board of jobs; workers come and go with the "
-             "work, so nobody else is listed. Choose Jira " if mode == "jobs" else
+             "work, so nobody else is listed. Choose Jira " if mode == "jobs" and standing == 1 else
+             f"A skeleton for a jobs floor: {standing} agents that stay (the lead first; rename them if you like), each a paid session "
+             "that is always there, and a board of jobs; workers still come and go with the work. Choose Jira " if mode == "jobs" else
              "A skeleton: replace the people's placeholder names, slugs and herdrNames, choose Jira ")
     return {"name": name, "id": fid, "purpose": purpose, "vibe": vibe or "", "kind": kind, "mode": mode, "shape": shape,
+            **({"standing": standing} if mode == "jobs" else {}),   # how many agents stay: the people below are that many
             "people": people, "lead": people[0]["herdrName"],
             "mstack": True, "cards": {"localBoard": {"prefix": pre}}, "layout": layout_for(len(people)), "focus": "",
             "color": free_color({"engineering": "#2563eb", "research": "#7c3aed", "business": "#ea580c", "custom": "#0d9488"}[kind]),
@@ -293,7 +329,9 @@ def llm_schema(people=True):
     return {**LLM_SCHEMA, "required": ["name", "protocolFocus"], "properties": {k: v for k, v in LLM_SCHEMA["properties"].items() if k != "people"}}
 def llm_prompt(purpose, vibe, kind, roles, avoid, mode="classic", people=True):
     who = ("Each person is a persistent AI agent with a human first and last name and a short role title." if mode != "jobs" else
-           "The floor has one persistent AI agent, its lead; the work is done by short-lived workers that have no names.")
+           "The floor has one persistent AI agent, its lead; the work is done by short-lived workers that have no names." if len(roles) == 1 else
+           f"The floor has {len(roles)} persistent AI agents, its lead and {len(roles) - 1} more with a role each, every one with a human first "
+           "and last name; the rest of the work is done by short-lived workers that have no names.")
     return (f"You suggest the team for a new floor of an office of AI agents. {who} Answer with ONE JSON object and nothing else, matching this "
             f"JSON schema: {json.dumps(llm_schema(people))}\n"
             "Rules: name is the floor's short name (1 to 3 words). " + (
@@ -317,8 +355,8 @@ def parse_llm(out):
     if not m: return None
     try: return json.loads(m.group(0))
     except Exception: return None
-def suggest_llm(purpose, repo, kind=None, vibe="", mode=None, shape=None, seed=0):
-    base = suggest(purpose, kind, vibe, mode, shape, repo, seed)
+def suggest_llm(purpose, repo, kind=None, vibe="", mode=None, shape=None, seed=0, standing=1):
+    base = suggest(purpose, kind, vibe, mode, shape, repo, seed, standing)
     def fallback(why): return {**base, "_source": "rules", "_why": why}
     exe = claude_bin()
     if not exe: return fallback("Claude Code (claude) is not installed here")
@@ -326,7 +364,8 @@ def suggest_llm(purpose, repo, kind=None, vibe="", mode=None, shape=None, seed=0
     avoid |= reserved_names(repo)
     roles = [p["role"] for p in base["people"]]
     machine = base["shape"] == "computer"   # a computer-shaped lead keeps the name made here: Claude Code is not asked for one
-    named = not (machine and len(roles) == 1)
+    made = machine and base["mode"] == "jobs"   # ...and so does every agent that stays on a computer-shaped jobs floor
+    named = not (machine and (len(roles) == 1 or made))
     import tempfile
     cmd = [exe, "-p", llm_prompt(purpose, vibe, base["kind"], roles, avoid, base["mode"], named), "--output-format", "json", "--json-schema", json.dumps(llm_schema(named)),
            "--tools", "", "--no-session-persistence", "--strict-mcp-config"]
@@ -342,9 +381,11 @@ def suggest_llm(purpose, repo, kind=None, vibe="", mode=None, shape=None, seed=0
     nm, people, focus = d.get("name"), d.get("people"), d.get("protocolFocus", "")
     word = re.compile(r"[A-Za-z](?:[A-Za-z]|[' .-]){1,39}")   # English names: plain letters, with spaces, apostrophes, dots and dashes
     if not isinstance(nm, str) or not 1 <= len(nm.strip()) <= 40: return fallback("the suggested floor name is missing or too long")
-    if not named: people = [{"name": base["people"][0]["name"], "role": base["people"][0]["role"]}]
+    if not named: people = [{"name": p["name"], "role": p["role"]} for p in base["people"]]
     if not isinstance(people, list) or not 1 <= len(people) <= 8: return fallback("the suggested team is not 1 to 8 people")
-    if base["mode"] == "jobs": people = people[:1]   # a jobs floor has one standing agent, the lead
+    if base["mode"] == "jobs":   # a jobs floor has the agents that stay and nobody else: the lead, or as many as were asked for
+        if len(people) < len(base["people"]): return fallback(f"the suggested team is not the {len(base['people'])} agents that stay")
+        people = people[:len(base["people"])]
     if not isinstance(focus, str) or len(focus) > 1200: return fallback("the suggested protocol focus is not one paragraph")
     out, fid = [], ascii_word(nm.strip().split(" ")[0])[:12]   # the floor's id follows the suggested name
     if not re.fullmatch(r"[a-z][a-z0-9]{1,15}", fid) or fid in RESERVED_IDS: fid = base["id"]
@@ -352,7 +393,7 @@ def suggest_llm(purpose, repo, kind=None, vibe="", mode=None, shape=None, seed=0
         if not isinstance(p, dict): return fallback(f"person {i + 1} is not an object")
         pn, role = str(p.get("name") or "").strip(), str(p.get("role") or "").strip()
         old = base["people"][i] if i < len(base["people"]) else {}
-        if machine and i == 0: pn, h = old["name"], old["herdrName"]   # the lead of a computer-shaped floor: the name made here
+        if machine and (i == 0 or made): pn, h = old["name"], old["herdrName"]   # the lead of a computer-shaped floor (on a jobs floor everyone who stays): the name made here
         else:
             if not word.fullmatch(pn) or len(pn.split()) < 2: return fallback(f"person {i + 1}: {pn!r} is not a first and last name in plain English letters")
             h = ascii_word(pn.split()[0])[:16]
@@ -764,9 +805,16 @@ def plan(spec, repo):
     owner_id = ((cfg or {}).get("owner") or {}).get("id")
     people, seen = [], {"name": set(), "slug": set(), "herdrName": set()}
     raw = spec.get("people")
-    if mode == "jobs" and not raw:   # a jobs floor starts with one agent, the lead: named here when the spec names nobody
-        nm, h = lead_name(shape, taken_names(repo), fid)
-        raw = [{"name": nm, "role": "Lead", "herdrName": h, "slug": f"{h}-{fid}"[:41]}]
+    standing = 1
+    if "standing" in spec:   # a jobs floor: how many agents stay, when the spec lists no people (the people it lists win)
+        standing = standing_count(spec["standing"])
+        if standing is None: E.append(f"standing: a whole number from 1 to {MAX_STANDING} (the agents that stay on a jobs floor; one is the lead alone)"); standing = 1
+        elif mode != "jobs":
+            if standing != 1: W.append(f'standing: {standing} was not used: it is for a jobs floor ("mode": "jobs"); on a classic floor every person listed stays')
+        elif isinstance(raw, list) and raw and len(raw) != standing:
+            W.append(f"standing: {standing} was not used: the spec lists {len(raw)} {'person' if len(raw) == 1 else 'people'} and the people it lists are who stays")
+    if mode == "jobs" and not raw:   # a jobs floor starts with one agent, the lead (or as many as "standing" says): named here when the spec names nobody
+        raw = standing_people(kind, shape, fid, repo, standing)
     if not isinstance(raw, list) or not 1 <= len(raw) <= 8: E.append("people: 1 to 8 people (a floor has at most 8 desks)"); raw = raw if isinstance(raw, list) else []
     for i, p in enumerate(raw):
         if not isinstance(p, dict): E.append(f"people[{i}]: must be an object"); continue
@@ -878,7 +926,7 @@ def plan(spec, repo):
              "mode": mode, "shape": shape, "shapeSet": "shape" in spec, "jobs": jobs}
     if jobs:
         js = jobs["settings"]
-        create = [f"~/{rel}/team.json (\"mode\": \"jobs\", \"shape\": \"{shape}\", the jobs settings: at most {js.get('ceiling')} workers at once, ${js.get('dailyBudgetUsd')} a day)",
+        create = [f"~/{rel}/team.json (\"mode\": \"jobs\", \"shape\": \"{shape}\", the jobs settings: at most {js.get('ceiling')} workers at once)",
                   f"~/{rel}/RULES.md (the house rules every worker gets, from teams/jobs/RULES.md)",
                   *([f"~/{rel}/jobs.db (the board: team-jobs init)"] if jobs["tool"] else []),   # without team-jobs: the NOTE above says so
                   f"~/{rel}/memory/ (the lead's file)" if len(people) == 1 else f"~/{rel}/memory/ (one file per standing agent)"]
@@ -925,7 +973,7 @@ def show(pl):
         leadp = next((p for p in pl["people"] if p["herdrName"] == f["lead"]), None); js = (f.get("jobs") or {}).get("settings") or {}
         L += [f"New floor: {f['name']} (id {f['id']}, port {f['port']}, {f['kind']}, app {f['app']}, colour {f['color']})",
               *([f"  machine: {pl['machine']['name']} ({pl['machine']['says']})"] if pl.get("machine") else []),
-              "  mode:    " + (f"jobs: one standing lead and a board of jobs. Workers come and go with the work: a fresh one for each job, gone when it ends (at most {js.get('ceiling')} at once, ${js.get('dailyBudgetUsd')} a day)"
+              "  mode:    " + (f"jobs: one standing lead and a board of jobs. Workers come and go with the work: a fresh one for each job, gone when it ends (at most {js.get('ceiling')} at once)"
                                 if f["mode"] == "jobs" else "classic: a team of roles, every person below a standing agent"),
               f"  shape:   {f['shape']} (its agents are drawn as {'computers' if f['shape'] == 'computer' else 'people'}; it can be changed later in the office)",
               *([f"  lead:    {leadp['name']}" + (", the floor's one standing agent and the only one with a name" if f["mode"] == "jobs" and len(pl["people"]) == 1 else
@@ -1343,13 +1391,15 @@ def main(a):
             purpose = opt(flag)
             if not purpose or not purpose.strip(): print(f"{flag} needs the purpose in quotes", file=sys.stderr); return 2
             kind, vibe, mode, shape, seed = opt("--kind"), opt("--vibe") or "", opt("--mode"), opt("--shape"), opt("--seed") or "0"
+            standing = standing_count(opt("--standing") or "1") if "--standing" in a else 1
+            if standing is None: print(f"--standing is a whole number from 1 to {MAX_STANDING}: the agents that stay on a jobs floor (1: the lead alone)", file=sys.stderr); return 2
             if "--mode" in a and mode not in MODES: print(f"--mode is one of {', '.join(MODES)}", file=sys.stderr); return 2
             if "--shape" in a and shape not in SHAPES: print(f"--shape is one of {', '.join(SHAPES)}", file=sys.stderr); return 2
             if not re.fullmatch(r"\d{1,9}", seed): print("--seed is a whole number", file=sys.stderr); return 2
             repo = repo_dir(a)
-            s = suggest_llm(purpose, repo, kind, vibe, mode, shape, int(seed)) if flag == "--suggest-llm" else suggest(purpose, kind, vibe, mode, shape, repo, int(seed))
+            s = suggest_llm(purpose, repo, kind, vibe, mode, shape, int(seed), standing) if flag == "--suggest-llm" else suggest(purpose, kind, vibe, mode, shape, repo, int(seed), standing)
             print(json.dumps(s, indent=2, ensure_ascii=False)); return 0
-    vals = {a[i + 1] for i, x in enumerate(a[:-1]) if x in ("--repo", "--kind", "--vibe", "--mode", "--shape", "--seed", "--machine")}
+    vals = {a[i + 1] for i, x in enumerate(a[:-1]) if x in ("--repo", "--kind", "--vibe", "--mode", "--shape", "--seed", "--machine", "--standing")}
     src = next((x for x in a if (not x.startswith("--") or x == "-") and x not in vals), None)
     if not src: print("give a spec file (or - for stdin); see --help", file=sys.stderr); return 2
     try: spec = json.load(sys.stdin) if src == "-" else json.load(open(src))

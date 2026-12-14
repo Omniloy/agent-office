@@ -99,7 +99,10 @@ you propose, he confirms.
    each job; or classic, a team of roles where every person stays); `shape` (people or computers: how the floor's
    agents are drawn, and it can be changed later in the office); `people` (on a jobs floor one, the lead, with a
    suggested English name he may change, a computer-like one such as Vanta-3 when the shape is computer; workers are
-   not listed, and anyone he adds is a standing agent on purpose. On a classic floor names, roles, runtime: Claude
+   not listed, and anyone he adds is a standing agent on purpose. One is enough for most floors: ask how many agents
+   stay only when the purpose names a few roles that must always be there, as a business floor has (a coordinator, a
+   clients person, a partners person); then `--suggest ... --standing N` (1 to 6) gives the lead and the kind's roles,
+   each with a name, and each one beyond the lead is a paid session that is always there. On a classic floor names, roles, runtime: Claude
    Code or Codex; he may edit, add or remove, 1 to 8);
    `layout` (studio, pods, rows or ring, suggested from the team size); `mstack` (on by default: say in one or two
    lines that mstack is our version of pstack by Lauren Tan (@poteto), verification-first skills and an evidence gate,
@@ -199,7 +202,8 @@ starter (`team-starter`), that starts a fresh worker for each ready job; the wor
 a floor that does not set the mode works as before.
 - **Create one**: the wizard above with `mode` jobs (the suggested answer). Its preview states the mode, the shape,
   the one lead and its name, and that workers come and go with the work. More standing agents exist only when he
-  lists them on purpose. `"shape"` (`person` or `computer`, on the floor and optionally on a persona) only changes how
+  lists them on purpose or asks for them at the people step ("Agents that stay", `--standing N`, 1 to 6; one by
+  default): the preview then names them and says each is a paid session that never ends. `"shape"` (`person` or `computer`, on the floor and optionally on a persona) only changes how
   agents are drawn; in the office it is changed in the Theme menu (the floor) and in a chat's Setup (one agent). After the build: `office-restart <port>`, `omniloy-<id> start` (the lead: his go), `team-jobs ls`.
 - **Move a classic floor to jobs.** This is __OWNER__'s decision each time, floor by floor: never because another
   floor moved, never on your own. With his yes for that floor:
@@ -221,6 +225,15 @@ a floor that does not set the mode works as before.
      no pull request is linked), so go through goal and done-when of each job with him before the starter runs.
   5. Only then take the people who do not stay off the floor (`team-person remove`), keep the lead, restart the
      floor (`office-restart <port>`), start the lead and look at `team-jobs ls` together.
+  A floor may keep more people than the lead (a business floor keeps its coordinator, its clients person and its
+  partner person): leave them in `personas`, give each role file a short section on the board (when to write a job,
+  that a worker never sends anything, that nobody starts or supervises workers), add the floor's own hard rules to
+  its `RULES.md` (a worker gets that page and nothing else: on a business floor, that nothing leaves in __OWNER__'s
+  name, drafts only, read-only by default), and set `"leadRestartAt": ""` when the lead's long conversation is worth
+  more than a fresh start each morning. Two things that are easy to get wrong: the launcher takes its floor from
+  `OMNILOY_TEAM_DIR` (not `TEAM_DIR`), so `omniloy-team stop` with the wrong one stops the main floor's people; and
+  the starter loads the worker tool when it starts, so after the tools are updated it is restarted
+  (`team-starter start`) or its workers keep getting the old first message.
 
 **Test before saying it works.** Playwright may not be installed: `cd ~ && npm i playwright && npx playwright install chromium` once, then a script
 requires it from `~/node_modules/playwright`. `window.office.floors.show()` opens the building view.

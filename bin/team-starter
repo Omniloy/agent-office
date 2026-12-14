@@ -40,8 +40,8 @@ floor, in this order:
          wrote `waiting` before its question is not started twice); a check whose job is no longer `checking` is
          cancelled; an ended job gets its `ended_at`.
   4. A worker is started (team-worker) for each `ready` job, oldest first, while fewer than `ceiling` worker terminals
-     are open and the workers started today have spent less than `dailyBudgetUsd` (said once a day in `problems` when
-     reached). A job already at its limit gets a limit question instead of a worker. A start that fails three times in
+     are open and, when the floor sets `dailyBudgetUsd`, the workers started today have spent less than it (said once
+     a day in `problems` when reached). A job already at its limit gets a limit question instead of a worker. A start that fails three times in
      a row is a question for __OWNER__.
   5. The floor's temps.json gets exactly one "worker": true entry per open worker (other entries are not touched), the
      lead's daily restart is looked at, and queued messages for the floor's workers and lead are typed in.
@@ -418,7 +418,7 @@ def starts(F):
     spent = sum(F.spent.get(r["id"], r["spent_usd"]) for r in F.all("SELECT id, spent_usd FROM runs WHERE substr(started_at, 1, 10) = ?", today))
     ready = F.all("SELECT * FROM jobs WHERE state = 'ready' ORDER BY created_at, id")
     if not ready: return
-    if spent >= budget:
+    if budget and spent >= budget:   # a day's cap only when the floor's team.json sets one (dailyBudgetUsd)
         if F.mget("budget") != today:
             F.problem(None, f"The day's budget is used up: the workers started today have spent {J.usd(spent)} of {J.usd(budget)}. No new worker starts until tomorrow, "
                             f"or until dailyBudgetUsd is raised in team.json. {len(ready)} job(s) are ready.")
@@ -598,7 +598,7 @@ def status():
         today = F.at[:10]; spent = F.one("SELECT COALESCE(SUM(spent_usd), 0) AS n FROM runs WHERE substr(started_at, 1, 10) = ?", today)["n"]
         runs = F.all("SELECT * FROM runs WHERE ended_at IS NULL ORDER BY id")
         by = {r["state"]: r["n"] for r in F.all("SELECT state, COUNT(*) AS n FROM jobs GROUP BY state")}
-        print(f'{F.name} ({L.short(d)}): {len(runs)} of {F.cfg["ceiling"]} workers open; spent today by workers {J.usd(spent)} of {J.usd(F.cfg["dailyBudgetUsd"])}; '
+        print(f'{F.name} ({L.short(d)}): {len(runs)} of {F.cfg["ceiling"]} workers open; spent today by workers {J.usd(spent)}{(" of " + J.usd(F.cfg["dailyBudgetUsd"])) if F.cfg.get("dailyBudgetUsd") else ""}; '
               + (", ".join(f"{by[s]} {s}" for s in J.OPEN + J.ENDED if by.get(s)) or "no jobs"))
         for r in runs:
             j = F.job(r["job"]); term = terms.get(r["worker"])

@@ -403,7 +403,44 @@ function boardSets(d) { // the filters of the board and what each card is doing;
     idle: ['Stopped', open.filter((c) => ['idle', 'caught'].includes(st[c.key]))], today: ['Done today', d.doneToday], week: ['Done this week', d.doneWeek] };
   return { sets, st };
 }
+// A jobs floor: the wall is the board the floor tracks, by status (server wall-api.mjs), with nobody's column. Which
+// project and which of its boards is this browser's choice, kept per floor. The server keeps the board (Jira is asked
+// at most every two minutes whatever the pages do), so asking again each minute costs one local request.
+let wallData = null, wallPick = {}, wallFloor = null, wallTimer = 0, wallBusy = false, wallErr = '';
+const jobsFloor = () => !!(state && state.team && state.team.mode === 'jobs');
+const wallKey = () => `office.wall.${(state && state.team && state.team.name) || ''}`;
+function wallModel() { // what world.setBoard draws from /api/wall
+  const d = wallData, b = (d && d.board) || {};
+  if (!d || !d.columns) return { chips: [], wall: { columns: [], empty: wallErr ? `The board could not be asked for: ${wallErr}` : 'Loading the board…' }, selected: cardOpen };
+  const chips = [];
+  if ((d.choices || []).length > 1) for (const c of d.choices) chips.push({ id: `p:${c.project}`, hit: `wall:p:${c.project}`, label: c.key || c.name, on: c.project === b.project });
+  if ((b.views || []).length > 1) b.views.forEach((v, i) => chips.push({ id: `v:${v.id}`, hit: `wall:v:${v.id}`, label: v.label, on: v.id === b.view, gap: !i && chips.length > 0 }));
+  const at = d.at ? dayTime(new Date(d.at).toISOString()) : '';
+  return { chips, selected: cardOpen, wall: { columns: d.columns, stale: !!d.stale, note: [b.title, at].filter(Boolean).join(' · '),
+    error: d.columns.length ? (d.stale ? `${d.error} Showing the board as it was at ${at}.` : '') : d.error || 'This board has no columns.' } };
+}
+async function loadWall() {
+  if (!jobsFloor() || document.hidden || wallBusy) return;
+  wallBusy = true;
+  try { const q = new URLSearchParams(Object.entries(wallPick).filter(([, v]) => v)).toString(); wallData = await api(`/api/wall${q ? `?${q}` : ''}`); wallErr = ''; } catch (err) { wallErr = err.message; } finally { wallBusy = false; }
+  paintBoard();
+}
+function wallFollows() { // called with each state: starts and stops the wall of a jobs floor, and forgets another floor's
+  const key = jobsFloor() ? wallKey() : null;
+  if (key === wallFloor) return;
+  wallFloor = key; wallData = null; wallPick = {}; clearInterval(wallTimer); wallTimer = 0;
+  if (!key) return paintBoard();
+  try { wallPick = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch { wallPick = {}; }
+  paintBoard(); loadWall(); wallTimer = setInterval(loadWall, 60000);
+}
+function wallChoose(what) { // a chip on the wall: p:<project> or v:<view of the project shown>
+  const [k, v] = what.split(/:(.*)/), now = (wallData && wallData.board) || {};
+  wallPick = k === 'p' ? { project: v } : { project: wallPick.project || now.project || '', view: v };
+  try { localStorage.setItem(wallKey(), JSON.stringify(wallPick)); } catch { /* private mode: the choice lasts this visit */ }
+  loadWall();
+}
 function paintBoard() {
+  if (jobsFloor()) return world.setBoard(wallModel());
   if (!cardsData) return world.setBoard(null);
   const d = cardsData, { sets, st } = boardSets(d);
   if (!sets[cardsFilter]) cardsFilter = 'open';
@@ -416,13 +453,16 @@ function showCards() {
   const on = atPlace === '@board';
   clearInterval(cardsTimer);
   if (!on) return closeCard();
+  if (jobsFloor()) return loadWall(); // the wall of a jobs floor has its own, slower refresh (wallFollows)
   loadCards(); cardsTimer = setInterval(loadCards, 30000);
 }
 function closeCard() { cardOpen = null; cardsEl.classList.remove('show'); document.body.classList.remove('card-open'); paintBoard(); }
 function boardClick(id) {
   if (atPlace !== '@board') select('@board');
   const [kind, v] = id.split(/:(.*)/);
-  if (kind === 'filter') { cardsFilter = v; paintBoard(); } else if (kind === 'card') openCard(v);
+  if (kind === 'filter') { cardsFilter = v; paintBoard(); } else if (kind === 'wall') wallChoose(v);
+  else if (kind === 'card' && v.startsWith('#')) { if (window.office.jobs) window.office.jobs.open(); } // a job on the wall: the floor's Board has it
+  else if (kind === 'card') openCard(v);
 }
 async function openCard(key) {
   cardOpen = key; paintBoard();
@@ -727,7 +767,7 @@ function away(isAway) {
 }
 document.addEventListener('visibilitychange', () => away(document.hidden));
 window.office.pause = (p) => { world.setPaused(!!p); away(!!p); };
-Object.assign(window.office, { menus: { body: menuBody, answer: answerMenuItem, hidden: menuHidden, isNew: menuIsNew, hide: (id, ms = 10000) => menuHide.set(id, Date.now() + ms), next: (id, quiet) => (quiet ? menuQuiet.add(id) : menuFresh.set(id, Date.now() + 20000)) }, answers: { acts: answerActs, click: answerClick, key: answerKey, failed: answerFailed, live: openLive, said: sayDelivered }, forYouKeys: () => asks.items.map((x) => (x.menu ? x.notifyId : `r${x.id}`)), rich, md, selected: () => selected, zap: runZap, api, openCard, closeCard, boardSets, personName, agoOf, toast, chime, select, applyAsks, state: () => state, agents: () => (state ? state.agents : []), refreshAsks: () => { asksSig = ''; pollAsks(); } }); // for inbox.js
+Object.assign(window.office, { menus: { body: menuBody, answer: answerMenuItem, hidden: menuHidden, isNew: menuIsNew, hide: (id, ms = 10000) => menuHide.set(id, Date.now() + ms), next: (id, quiet) => (quiet ? menuQuiet.add(id) : menuFresh.set(id, Date.now() + 20000)) }, answers: { acts: answerActs, click: answerClick, key: answerKey, failed: answerFailed, live: openLive, said: sayDelivered }, forYouKeys: () => asks.items.map((x) => (x.menu ? x.notifyId : `r${x.id}`)), rich, md, selected: () => selected, zap: runZap, api, openCard, closeCard, boardSets, wall: () => (jobsFloor() ? { data: wallData, choose: wallChoose, load: loadWall } : null), personName, agoOf, toast, chime, select, applyAsks, state: () => state, agents: () => (state ? state.agents : []), refreshAsks: () => { asksSig = ''; pollAsks(); } }); // for inbox.js
 window.office.recap = (sinceMs) => setTimeout(() => recap(sinceMs), 2500); // after a fresh page: let the first state and questions arrive
 
 // ------------------------------------------------------------------ state stream
@@ -742,7 +782,8 @@ function onState(s) {
   { const sig = `${(s.team && s.team.shape) || ''}|${(s.agents || []).map((a) => `${a.herdrName}:${a.shape || ''}`).join(',')}`; if (shapeSig !== null && sig !== shapeSig) dispatchEvent(new Event('office:shape')); shapeSig = sig; } // people or computers changed (here or on another page): an open Setup follows
   world.setAgents(s.agents, { jira: s.jira, trace: pickTrace(s.trace) });
   world.setQueues(s.queues || []);
-  if (cardsData) paintBoard();
+  wallFollows();
+  if (cardsData && !jobsFloor()) paintBoard();
   { const w = s.watchdog || {}, b = $('#btn-watch'); if (b) {
     const down = w.on && !w.running, blind = w.on && w.running && w.error;
     b.textContent = `Watchdog: ${!w.on ? 'off' : down ? '⚠ not running' : blind ? '⚠ cannot see Herdr' : 'on'}`; b.dataset.on = w.on ? '1' : '';

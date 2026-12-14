@@ -6,6 +6,8 @@ Done when:
 {done_when}
 {facts}
 
+{skills}
+
 {risky}
 
 Pace: {pace}

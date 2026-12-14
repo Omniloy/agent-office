@@ -18,7 +18,7 @@ OFFICE_PORTS = set(range(4317, 4323)) | {4340}
 def free_port():
     while True:
         s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
-        if p not in OFFICE_PORTS: return p
+        if p not in OFFICE_PORTS and p <= 64535: return p   # the builder takes 1024 to 64535; the system hands out up to 65535
 def wj(f, v):
     os.makedirs(os.path.dirname(f), exist_ok=True)
     with open(f, "w", encoding="utf-8") as fh: json.dump(v, fh)
@@ -65,6 +65,16 @@ class Repo(Base):
         f = f"{self.H}/spec.json"; wj(f, spec())
         rc, out, err = self.tool(f, "--json", exe=exe, AGENT_OFFICE_REPO=ROOT)
         self.assertNotIn("agent-office repo was not found", " ".join(json.loads(out)["errors"]))
+    def test_the_installed_builder_suggests_as_many_agents_that_stay_as_asked(self):
+        exe = self.installed_copy(); ask = ("--suggest", "Answer client email and prepare proposals with partners", "--repo", ROOT)
+        rc, out, err = self.tool(*ask, exe=exe); self.assertEqual(rc, 0, err); one = json.loads(out)
+        self.assertEqual((one["mode"], one["standing"], len(one["people"])), ("jobs", 1, 1))
+        rc, out, err = self.tool(*ask, "--standing", "3", exe=exe); self.assertEqual(rc, 0, err); s = json.loads(out)
+        self.assertEqual((s["standing"], [p["role"] for p in s["people"]], s["people"][0]["name"]), (3, ["Coordinator", "Clients", "Partners and proposals"], one["people"][0]["name"]))
+        self.assertEqual(len({p["herdrName"] for p in s["people"]}), 3)
+        rc, out, err = self.tool(*ask, "--standing", "7", exe=exe); self.assertEqual((rc, out), (2, "")); self.assertIn("--standing is a whole number from 1 to 6", err)
+        f = f"{self.H}/spec.json"; wj(f, {**{k: v for k, v in s.items() if not k.startswith("_")}, "people": [], "port": free_port()})   # "standing" alone in a spec: the builder names the three
+        rc, out, err = self.tool(f, "--json", "--repo", ROOT, exe=exe); p = json.loads(out); self.assertEqual([x["role"] for x in p["people"]], ["Coordinator", "Clients", "Partners and proposals"], p["errors"])
     def test_installer_records_the_repo_next_to_the_tools(self):
         r = subprocess.run([sys.executable, "-c", "import importlib.util,sys; s=importlib.util.spec_from_file_location('i', sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); "
                             "m.Run({'owner': {'name': 'Owner', 'id': 'owner'}, 'runtimes': ['claude']}, False).tools()", f"{ROOT}/setup/install.py"],

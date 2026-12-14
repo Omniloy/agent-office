@@ -30,7 +30,6 @@ changes a floor that does not set it.
   "shape": "person",
   "jobs": {
     "ceiling": 12,
-    "dailyBudgetUsd": 150,
     "defaults": { "time_limit_s": 7200, "spend_limit_usd": 15, "runtime": "claude", "model": "", "effort": "" },
     "check":    { "time_limit_s": 3600, "spend_limit_usd": 8,  "runtime": "claude", "model": "", "effort": "" },
     "leadRestartAt": "05:00"
@@ -40,13 +39,17 @@ changes a floor that does not set it.
 
 - `ceiling`: the most workers at once. It is a safety backstop, not a staffing number: the starter starts as many
   workers as there are ready jobs, up to it.
-- `dailyBudgetUsd`: the starter starts no new worker once the day's spend on the floor reaches it, and says so once in
-  `problems`.
+- `dailyBudgetUsd` (optional, not set by default: a floor has no cap on a day's spend unless it sets one, for example
+  `"dailyBudgetUsd": 150`): the starter starts no new worker once the day's spend on the floor reaches it, and says so
+  once in `problems`. Each job keeps its own limits either way.
 - `defaults` / `check`: what a job gets when its own columns are empty. `runtime` is a key of `team.json` `runtimes`.
 - `leadRestartAt`: local time at which the lead is restarted fresh (see "The lead").
 - `shape`: how agents of this floor are drawn in the office, `person` or `computer`. A persona may set its own `shape`.
 - `personas`: a jobs floor has one by default, the lead (`team.json` `lead`). More standing agents exist only when
-  they are listed here on purpose.
+  they are listed here on purpose: each is a paid session that is always there, and workers still come and go with
+  the jobs. The new-floor wizard asks on its people step ("Agents that stay", 1 to 6, one unless raised;
+  `office-new-floor --suggest "<purpose>" --standing N`): the lead first, then the roles a floor of that kind starts
+  with (a business floor: a coordinator, a clients person, a partners person), each with a name.
 
 ## The board: `<floor>/jobs.db`
 
@@ -155,8 +158,8 @@ team-starter start           start `run` in the Herdr terminal "starter" unless 
 ```
 
 Each pass, per floor: close what has ended, move states as the table above says, update `spent_usd` and `spent_s`,
-enforce limits, then start a worker for each ready job, oldest first, while the floor is under `ceiling` and
-`dailyBudgetUsd`.
+enforce limits, then start a worker for each ready job, oldest first, while the floor is under `ceiling` and,
+when it sets one, `dailyBudgetUsd`.
 
 - **Limits a worker can see.** The worker's first message states its time and spending limits. The starter tells the
   worker once at half, once at 80% and once at the limit how much time and money the job has used. Five minutes after
@@ -178,6 +181,12 @@ enforce limits, then start a worker for each ready job, oldest first, while the 
 - **A worker's first message** comes from `<floor>/worker.md` or `<floor>/check.md` when the floor has its own, else
   from `teams/jobs/` in the repo. Claude Code workers get `RULES.md` as `--append-system-prompt` and no persona
   (`--agent` is dropped from the runtime's command); other CLIs get the rules at the top of the first message.
+- **The floor's own skills.** A worker has no role file, so the first message is where it learns how the floor works:
+  when the floor has skills (`<floor>/.claude/skills`, put there with mstack), the message tells a worker to load
+  `mx-mode` before anything else and a check to load `mx-verify-this`, names the floor's own `verify-*` kits, and asks
+  for the skills used to be named in the last note. The check judges with the same skills, so work that skipped them
+  comes back. A floor without skills gets no such paragraph. A floor's own `worker.md` puts it where it writes
+  `{skills}`; one written before the word existed gets it after its first paragraph.
 - **A new floor's folder is trusted once by __OWNER__.** Claude Code asks "do you trust this folder?" on the first
   session in a folder, per account. The starter never answers a question on a worker's screen: until __OWNER__ has
   answered it once (start any session there and say yes), every worker stops at it.
@@ -196,13 +205,40 @@ lead can look up any past day.
 
 ## The office
 
-- Workers appear in the room while they run, shown with their job label. The lead keeps its name and stands out.
+Both office apps are the office of a jobs floor: `offices/team-office` and `offices/biz-office` (a business floor: its
+room has the clients wall). The board's server side is one file, `jobs-api.mjs`, and its page side is one file,
+`public/js/board.js`, the same in both apps.
+
+- Workers appear in the room while they run, shown with their job label, and leave it when their job ends. The lead
+  keeps its name, has the first desk and stands out; the other standing agents keep their names, roles and desks after
+  it; the workers come after them.
 - A **Board** tab (jobs floors only) shows: waiting for the owner, running (time and spend against the limit), ready,
-  finished today, problems.
+  finished today, problems. Its button carries the number of questions waiting for the owner. While it is there, the
+  button that zooms to the wall is called Cards (team office) or Wall (business office).
+- The wall board in the room (team office; its zoomed view is the Cards button) shows the board the floor tracks **by
+  status**, not by person: one column per column of the real board, in the board's order and under its names, each
+  card under its status. Nobody has a column, the lead and the workers included; a card a worker is on now carries the
+  job's label. A board column that holds several statuses with cards in more than one is shown as one column per
+  status, with the board column's name over them, so a board of "To Do / In Progress / Done" still shows what is in
+  each status. A column of finished statuses shows the 12 cards changed last and the count of all. A classic floor
+  keeps its wall by person.
+  - Which board: `wall: { "project": "<project id>", "view": "product" | "dev" }` in the floor's `team.json` when set;
+    else the project most of the floor's open jobs have their `card` in; else the first project listed with a board;
+    else the local board; else the floor's own jobs by state. The view is the product board unless asked. Chips on the
+    wall switch project and board; the browser remembers the choice per floor.
+  - Where the columns come from: a Jira project's `productBoard` / `devBoard` ids, read with `team-jira board ID` (a
+    project with no ids gets the boards Jira lists for it, `team-jira board PROJECT`); the local board's own columns,
+    `team-board board product|dev --json`. Both tools must be the ones of this repo.
+  - How often Jira is asked: a board's columns once every 6 hours, its cards at most every 2 minutes however many pages
+    are open, and not again for a minute after a failed read. When the board cannot be read the wall keeps the last
+    good one with its time and the reason; with none yet it shows the reason in one line. The last good board lives in
+    the office server's memory.
+  - `GET /api/wall?project=&view=` gives it (`offices/team-office/wall-api.mjs`).
 - API, on the floor's office server: `GET /api/jobs` (the board), `POST /api/jobs/answer {question, answer}`,
   `POST /api/jobs/add {label, goal, why, done_when, repo, risky}`, `POST /api/jobs/cancel {job}`,
   `POST /api/jobs/problem-seen {problem}`; `GET`/`POST /api/shape` reads and sets the shape of the floor or of one
-  persona. Writes are __OWNER__'s only. (`GET /api/jobs?name=` is the older per-person commands list and stays.)
+  persona (team office only, see Shape). Writes are __OWNER__'s only. (`GET /api/jobs?name=` is the team office's
+  older per-person commands list and stays; the business office has no such list.)
 - An answer, a new job and a cancel take effect at once: after the write the office asks the starter for one pass over
   the floor (`team-starter once --floor <dir>`), which is safe beside `team-starter run`. The page says the answer was
   taken, and a job that was approved shows as "approved: closing now" until the starter has closed it.
@@ -210,7 +246,8 @@ lead can look up any past day.
   are drawn. It is asked when a floor is created. In the office the floor's choice is in the Theme menu ("Agents on
   this floor"), and one agent's own is in their chat's Setup ("Drawn as"); a Setup shows only what fits the shape (a
   computer has a name and a colour; skin, hair and glasses stay saved for when it is a person again). A lead created
-  with the computer shape gets a computer-like name; names of people are in English.
+  with the computer shape gets a computer-like name; names of people are in English. Only the team office draws
+  computers: the business office has no `/api/shape` and draws every agent as a person, whatever `shape` says.
 
 ## Moving a classic floor
 

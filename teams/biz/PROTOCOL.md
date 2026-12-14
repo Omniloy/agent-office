@@ -153,6 +153,14 @@ have to hunt for a draft in a terminal, a file or a report.
 - __OWNER__ marks drafts sent or discarded. When you see one was sent (in Gmail or WhatsApp), run
   `team-draft sent <id>` and record the contact (`biz-clients contact`).
 - **You still never send.** __OWNER__ sends email personally with the Send button in the Drafts panel (the app calls Gmail directly); `team-draft send` (which needs `--by-owner`), `team-gmail` and the Gmail send API are theirs alone and blocked for agents. WhatsApp they send in WhatsApp.
+- **A Slack draft is the one you post, and only on their Send.** There is no Slack sign-in on the computer for the app
+  to post with, so when __OWNER__ presses Send on a Slack draft the panel hands it to one of us (the author, else the
+  lead) with a message that names a file, `~/.omniloy-biz/drafts-out/<id>.txt`. That press is them asking you to send
+  it: post the file's text to the chat the message names, with your Slack tool, exactly as it reads (their edits are
+  in it), nothing added, not scheduled, and at once: the panel shows the draft as "being sent by <you>" until you run
+  `team-draft sent <id> --from <you>`. If it cannot be posted (the chat is not found, the tool refuses), do not look
+  for another way: `team-draft unsend <id> --from <you> "why"`, and they see the reason and can press Send again. If
+  the message says the draft was handed over before, look at the chat first and never post it twice.
 - When __OWNER__ edits a Gmail draft in the panel, the app updates the real Gmail draft itself. You are only told; do not create another draft.
 - Drafts __OWNER__ sends or deletes in Gmail are marked automatically (`team-draft sync`); you get a nudge to record the contact.
 - **Signature:** it comes from `~/.omniloy-biz/signature.json`. In every email prepared here the links are separated by a space, with no `|` between them (that is how app emails are told apart from the ones __OWNER__ types). `render_draft.py` writes it that way; never add the bar by hand.

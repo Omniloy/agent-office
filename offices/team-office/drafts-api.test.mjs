@@ -66,5 +66,31 @@ await get('/api/drafts/body?id=1'); // cached: Gmail is not asked again
 assert.equal(fs.readFileSync(path.join(T, 'gmail.log'), 'utf8').trim().split('\n').length, 1);
 assert.equal(fs.readFileSync(path.join(T, 'gmail.log'), 'utf8').trim(), 'get r-1'); // read-only: only `get`, never update or send
 
+// --- Send: a Slack draft is not out when the tool returns, it was handed to an agent, and the page is told to whom;
+// a calendar draft answers with its links; a Gmail send with neither; a refusal comes back as the tool said it
+fs.writeFileSync(path.join(BIN, 'team-draft'), `#!/bin/sh
+echo "$@" >> "${T}/draft.log"
+[ "$1" = send ] || exit 0
+case "$2" in
+  4) echo '{"sent": false, "handed": "ana", "at": "2026-12-01T10:02:03"}' ;;
+  5) echo '{"sent": true, "eventLink": "https://cal.example/e", "meetLink": ""}' ;;
+  6) echo sent ;;
+  *) echo 'nobody can send draft #7 in Slack right now: ana is not running. Nothing was sent or queued.' >&2; exit 1 ;;
+esac
+`, { mode: 0o755 });
+async function post(url, body) {
+  const { Readable } = await import('node:stream');
+  const req = Readable.from([JSON.stringify(body)]); req.url = url; req.method = 'POST'; req.headers = { 'content-type': 'application/json' };
+  let code = 0, out = '';
+  await draftsRoute(req, { writeHead: (c) => { code = c; }, end: (b) => { out = b; } }, url);
+  return { code, d: JSON.parse(out) };
+}
+assert.deepEqual(await post('/api/drafts/send', { id: 4 }), { code: 200, d: { ok: true, handed: { by: 'ana', at: '2026-12-01T10:02:03' } } });
+assert.deepEqual(await post('/api/drafts/send', { id: 5 }), { code: 200, d: { ok: true, made: { eventLink: 'https://cal.example/e', meetLink: '' } } });
+assert.deepEqual(await post('/api/drafts/send', { id: 6 }), { code: 200, d: { ok: true } });
+const no = await post('/api/drafts/send', { id: 7 });
+assert.equal(no.code, 502); assert.match(no.d.error, /nobody can send draft #7 in Slack right now: ana is not running\. Nothing was sent or queued/);
+assert.deepEqual(fs.readFileSync(path.join(T, 'draft.log'), 'utf8').trim().split('\n'), ['send 4 --by-owner', 'send 5 --by-owner', 'send 6 --by-owner', 'send 7 --by-owner']); // always his own send, never another command
+
 fs.rmSync(T, { recursive: true, force: true });
 console.log('drafts-api: ok');

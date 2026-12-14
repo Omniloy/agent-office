@@ -7,7 +7,6 @@
   "shape": "person",
   "jobs": {
     "ceiling": 12,
-    "dailyBudgetUsd": 150,
     "defaults": {
       "time_limit_s": 7200,
       "spend_limit_usd": 15,

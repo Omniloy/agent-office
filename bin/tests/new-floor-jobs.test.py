@@ -42,7 +42,7 @@ def rt(f):
 def free_port():
     while True:
         s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
-        if p not in OFFICE_PORTS: return p
+        if p not in OFFICE_PORTS and p <= 64535: return p   # the builder takes 1024 to 64535; the system hands out up to 65535
 
 RULES = "# House rules\n\nThe __FLOOR_NAME__ floor (`__TEAM_DIR__`, id __TEAM_ID__, board key __BOARD_KEY__). You write as __OWNER__ (`__OWNER_ID__`), in __LANGUAGE__.\n"
 LEAD = ('---\nname: example-lead\ndescription: "The lead of a jobs floor."\nmodel: claude-test-model\ncolor: "#000000"\n---\n\n'
@@ -116,6 +116,14 @@ class Questions(unittest.TestCase):
         for w in ("docs/jobs.md", '"mode": "jobs"', "bin/tests/new-floor-jobs.test.py", "bin/tests/team-jobs-import.test.py", "team-jobs-import"): self.assertIn(w, table)
         for f in re.findall(r"`(bin/tests/[\w.-]+)`", table): self.assertTrue(os.path.exists(f"{ROOT}/{f}"), f"the table names {f}")
 
+    def test_the_people_question_carries_agents_that_stay(self):
+        st = {q["id"]: q for q in rj(QFILE)["questions"]}["people"]["standing"]
+        self.assertEqual((st["label"], st["default"], st["min"], st["max"], st["option"]), ("Agents that stay", 1, 1, B.MAX_STANDING, "--standing")); self.assertEqual(B.MAX_STANDING, 6)
+        for w in ("jobs floor", "lead alone", "paid session that is always there", "workers still come and go"): self.assertIn(w, st["help"])
+        self.assertEqual({q["id"]: q for q in B.wizard_info(ROOT)["questions"]}["people"]["standing"], st, "what the page and the terminal wizard are given")
+        for f, words in ((f"{ROOT}/docs/jobs.md", ("Agents that stay", "--standing N")), (f"{ROOT}/teams/admin/HANDBOOK.md", ("--standing N", "paid session"))):
+            for w in words: self.assertIn(w, rt(f), f)
+
 class Names(Base):
     PERSON, MACHINE = re.compile(r"[A-Z][a-z]+ [A-Z][a-z]+"), re.compile(r"[A-Z][a-z]+-[2-9]")
     def test_a_jobs_floor_is_suggested_with_one_named_lead(self):
@@ -127,6 +135,57 @@ class Names(Base):
         self.assertNotEqual(self.suggest("--seed", "1")["people"][0]["name"], lead["name"])
         ok = {k: v for k, v in s.items() if not k.startswith("_")}; ok.update(id="lab", cards={"localBoard": {"prefix": "LAB"}})
         p = self.plan(ok); self.assertTrue(p["ok"], p["errors"])   # the suggestion plans as it is
+    BUSINESS = "Answer client email and prepare proposals with partners"
+    def stay(self, *a):
+        rc, out = self.tool("--suggest", self.BUSINESS, *a); self.assertEqual(rc, 0, out); return json.loads(out)
+    def test_one_agent_stays_unless_more_are_asked_for(self):
+        one = self.stay(); self.assertEqual((one["kind"], one["mode"], one["standing"], [p["role"] for p in one["people"]]), ("business", "jobs", 1, ["Lead"]))
+        self.assertEqual(self.stay("--standing", "1"), one)
+        s = self.stay("--standing", "3"); ps = s["people"]   # a business floor: the three roles a business floor has, the lead first
+        self.assertEqual((s["standing"], [p["role"] for p in ps], s["lead"], s["layout"]), (3, ["Coordinator", "Clients", "Partners and proposals"], ps[0]["herdrName"], "studio"))
+        self.assertEqual([p.get("mstackRole") for p in ps], ["lead", None, None]); self.assertEqual(ps[0]["name"], one["people"][0]["name"], "asking for more does not rename the lead")
+        for k in ("name", "herdrName", "slug"): self.assertEqual(len({p[k] for p in ps}), 3, k)
+        for p in ps:
+            self.assertRegex(p["name"], self.PERSON); self.assertEqual((p["herdrName"], p["slug"]), (p["name"].split()[0].lower(), f"{p['name'].split()[0].lower()}-{s['id']}"))
+            self.assertNotIn(p["herdrName"], ("lucia", "irene", "owner"))
+        for w in ("3 agents that stay", "paid session that is always there", "workers still come and go"): self.assertIn(w, s["_about"])
+        ok = {k: v for k, v in s.items() if not k.startswith("_")}; ok.update(cards={"localBoard": {"prefix": "CLI"}}); p = self.plan(ok); self.assertTrue(p["ok"], p["errors"])
+        self.assertTrue(any("2 more on purpose" in w and "each is a paid session that never ends" in w and "Workers are not listed" in w for w in p["warnings"]), p["warnings"])
+        self.assertFalse(any(w.startswith("standing:") for w in p["warnings"]), p["warnings"])
+        m = self.stay("--standing", "3", "--shape", "computer")["people"]   # computers: every one a computer-like name
+        for p in m: self.assertRegex(p["name"], self.MACHINE)
+        self.assertEqual((len({p["herdrName"] for p in m}), [p["role"] for p in m]), (3, ["Coordinator", "Clients", "Partners and proposals"]))
+        for kind in B.KINDS:   # as many as the cap, whatever the kind: no role twice, no name twice
+            six = self.stay("--standing", "6", "--kind", kind)["people"]; self.assertEqual(len(six), 6)
+            self.assertEqual([r for r, _ in B.KIND_ROLES[kind]], [p["role"] for p in six][:len(B.KIND_ROLES[kind])], "the roles a floor of that kind starts with, in that order")
+            for k in ("name", "herdrName", "role"): self.assertEqual(len({p[k] for p in six}), 6, (kind, k))
+        self.assertEqual(self.stay("--standing", "2", "--seed", "4")["people"][0]["name"], self.stay("--seed", "4")["people"][0]["name"])
+    def test_classic_ignores_the_number_and_past_the_cap_is_refused(self):
+        classic = self.stay("--mode", "classic"); self.assertNotIn("standing", classic)
+        self.assertEqual(self.stay("--mode", "classic", "--standing", "5"), classic, "a classic team is its kind's roles, whatever the number")
+        for bad in ("7", "0", "x", "-1", "2.5"):   # refused, never cut down to the cap: the owner asked for something the floor will not be
+            rc, out = self.tool("--suggest", self.BUSINESS, "--standing", bad); self.assertEqual(rc, 2, out)
+            for w in ("--standing", "1 to 6"): self.assertIn(w, out)
+            self.assertNotIn("{", out)
+    def test_claude_code_names_as_many_as_stay(self):
+        fake = f"{self.H}/claude"
+        wt(fake, '#!/usr/bin/env python3\nimport json, os, sys\nopen(os.path.expanduser("~/claude-args"), "w").write(json.dumps(sys.argv[1:]))\nprint(json.dumps({"structured_output": json.loads(os.environ["FAKE"])}))\n')
+        os.chmod(fake, 0o755)
+        def llm(answer, *a):
+            rc, out = self.tool("--suggest-llm", self.BUSINESS, *a, env={"OFFICE_CLAUDE": fake, "FAKE": json.dumps(answer)}); self.assertEqual(rc, 0, out); return json.loads(out)
+        three = [{"name": "Miriam Okafor", "role": "Coordinator"}, {"name": "Theo Lindqvist", "role": "Client care"}, {"name": "Priya Raman", "role": "Proposals"}]
+        good = {"name": "Front Desk", "protocolFocus": "Answer the same day.", "people": three}
+        s = llm(good, "--standing", "3")
+        self.assertEqual((s["_source"], s["standing"], [p["name"] for p in s["people"]], [p["role"] for p in s["people"]], s["lead"]),
+                         ("llm", 3, [p["name"] for p in three], [p["role"] for p in three], "miriam"), s.get("_why"))
+        prompt = json.loads(rt(f"{self.H}/claude-args"))[1]
+        for w in ("3 persistent AI agents", "Roles: Coordinator; Clients; Partners and proposals"): self.assertIn(w, prompt)
+        self.assertEqual([p["name"] for p in llm(good)["people"]], ["Miriam Okafor"], "one stays unless more are asked for")
+        s = llm({**good, "people": three[:2]}, "--standing", "3"); self.assertEqual((s["_source"], len(s["people"])), ("rules", 3)); self.assertIn("3 agents that stay", s["_why"])
+        s = llm({"name": "Front Desk", "protocolFocus": "Answer the same day."}, "--standing", "3", "--shape", "computer")   # computers keep the names made here
+        self.assertEqual((s["_source"], len(s["people"])), ("llm", 3), s.get("_why"))
+        for p in s["people"]: self.assertRegex(p["name"], self.MACHINE)
+        args = json.loads(rt(f"{self.H}/claude-args")); self.assertNotIn("people", json.loads(args[args.index("--json-schema") + 1])["properties"])
     def test_a_computer_shaped_lead_gets_a_computer_like_name(self):
         s = self.suggest("--shape", "computer"); lead = s["people"][0]
         self.assertEqual((s["mode"], s["shape"], len(s["people"])), ("jobs", "computer", 1))
@@ -177,12 +236,13 @@ class Names(Base):
 class Preview(Base):
     def test_it_states_mode_shape_lead_and_that_workers_come_and_go(self):
         rc, out = self.tool(spec=spec()); self.assertEqual(rc, 0, out)
-        for w in ("mode:    jobs: one standing lead and a board of jobs. Workers come and go with the work", "at most 12 at once, $150 a day",
+        for w in ("mode:    jobs: one standing lead and a board of jobs. Workers come and go with the work", "gone when it ends (at most 12 at once)", "the jobs settings: at most 12 workers at once)",
                   "shape:   computer (its agents are drawn as computers", "lead:    Vanta-3, the floor's one standing agent and the only one with a name", "The lead:",
                   '~/.omniloy-lab/team.json ("mode": "jobs", "shape": "computer"', "~/.omniloy-lab/RULES.md (the house rules every worker gets, from teams/jobs/RULES.md)",
                   "~/.omniloy-lab/jobs.db (the board: team-jobs init)", "~/.claude/agents/vanta3-lab.md (Vanta-3, Lead: the lead, from teams/jobs/agents/lead.md)",
                   "start the lead (1 paid agent session", "omniloy-lab start", "Ready: run again with --apply"): self.assertIn(w, out)
         self.assertNotIn("PROTOCOL.md", out); self.assertNotIn("People:", out)
+        self.assertNotIn("a day", out); self.assertNotIn("dailyBudgetUsd", B.JOBS_SETTINGS, "a new jobs floor has no daily money cap unless someone sets one")
         self.assertFalse(glob.glob(f"{self.H}/.omniloy-lab*") + glob.glob(f"{self.H}/.claude/agents/*"), "a preview writes nothing")
         p = self.plan(spec()); self.assertEqual((p["floor"]["mode"], p["floor"]["shape"], p["floor"]["lead"], len(p["people"])), ("jobs", "computer", "vanta3", 1))
         self.assertIn("mode:    jobs", p["preview"])
@@ -308,6 +368,34 @@ class RealTemplates(Base):
             db = sqlite3.connect(f"{d}/jobs.db"); tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}; db.close()
             self.assertLessEqual({"jobs", "notes", "questions", "finished", "problems", "days", "rules", "runs", "meta"}, tables)
 
+class Stay(Base):
+    """ "standing" in a spec that lists nobody: that many agents that stay, named by the builder. The people a spec lists win."""
+    def test_the_build_writes_as_many_as_stay_and_says_what_they_cost(self):
+        s = spec(people=None, standing=3, kind="business", shape="person"); p = self.plan(s); self.assertTrue(p["ok"], p["errors"])
+        ps = p["people"]; self.assertEqual(([x["role"] for x in ps], p["floor"]["lead"], len({x["herdrName"] for x in ps})), (["Coordinator", "Clients", "Partners and proposals"], ps[0]["herdrName"], 3))
+        note = [w for w in p["warnings"] if "more on purpose" in w]; self.assertEqual(len(note), 1, p["warnings"])
+        for w in (f"this spec lists 2 more on purpose ({ps[1]['name']}, {ps[2]['name']})", "each is a paid session that never ends", "Workers are not listed"): self.assertIn(w, note[0])
+        for w in (f"lead:    {ps[0]['name']}, with 2 more standing agent(s) listed on purpose", "Standing agents:", "memory/ (one file per standing agent)", "Workers come and go with the work"): self.assertIn(w, p["preview"])
+        rc, out = self.tool("--apply", spec=s); self.assertEqual(rc, 0, out); t = self.team()
+        self.assertEqual(([x["name"] for x in t["personas"]], [x["role"] for x in t["personas"]], t["lead"], t["mode"]),
+                         ([x["name"] for x in ps], ["Coordinator", "Clients", "Partners and proposals"], ps[0]["herdrName"], "jobs"), "the build has who the preview showed")
+        self.assertNotIn("standing", t)
+        rc, shown = self.tool(spec=spec(people=None, standing=3, kind="business", shape="person", id="labb", name="Lab Two", cards={"localBoard": {"prefix": "LABB"}}))   # the preview the owner reads before the yes
+        self.assertEqual(rc, 0, shown); self.assertRegex(shown, r"NOTE: a jobs floor has one standing agent, the lead; this spec lists 2 more on purpose \(.*\): each is a paid session that never ends")
+        for x in ps: self.assertTrue(os.path.exists(f"{self.H}/.claude/agents/{x['slug']}.md"), x["slug"])
+        self.assertEqual(len(glob.glob(f"{self.H}/.claude/agents/*-lab.md")), 3); self.assertEqual(len(glob.glob(f"{self.H}/.omniloy-lab/memory/*.md")), 3)
+        self.assertIn(f"You are **{ps[1]['name']}**, Clients", rt(f"{self.H}/.claude/agents/{ps[1]['slug']}.md"))
+    def test_one_by_default_and_the_people_a_spec_lists_win(self):
+        p = self.plan(spec(people=None)); self.assertEqual(len(p["people"]), 1); self.assertFalse(any("more on purpose" in w for w in p["warnings"]), p["warnings"])
+        self.assertEqual(self.plan(spec(people=None, standing=1))["people"], p["people"])
+        p = self.plan(spec(standing=3)); self.assertTrue(p["ok"], p["errors"])   # the spec names its lead: that is who stays
+        self.assertEqual([x["name"] for x in p["people"]], ["Vanta-3"]); self.assertTrue(any(w.startswith("standing: 3 was not used: the spec lists 1 person") for w in p["warnings"]), p["warnings"])
+        p = self.plan(spec(mode="classic", shape="person", people=CLASSIC, standing=5)); self.assertTrue(p["ok"], p["errors"])   # a classic floor: the number means nothing
+        self.assertEqual([x["name"] for x in p["people"]], [x["name"] for x in CLASSIC]); self.assertTrue(any("standing: 5 was not used: it is for a jobs floor" in w for w in p["warnings"]), p["warnings"])
+        for bad in (7, 0, "many", True, 2.5):   # past the cap, or not a number: refused, nothing built
+            p = self.plan(spec(people=None, standing=bad)); self.assertFalse(p["ok"], bad); self.assertTrue(any(e.startswith("standing: a whole number from 1 to 6") for e in p["errors"]), p["errors"])
+            rc, out = self.tool("--apply", spec=spec(people=None, standing=bad)); self.assertNotEqual(rc, 0, out); self.assertFalse(os.path.exists(f"{self.H}/.omniloy-lab"))
+
 class Installer(Base):
     def wizard(self, answers):
         r = subprocess.run([sys.executable, f"{self.repo}/setup/install.py", "--new-floor"], input="\n".join(answers) + "\n", capture_output=True, text=True, env=self.env, timeout=300)
@@ -322,6 +410,30 @@ class Installer(Base):
         self.assertRegex(t["personas"][0]["name"], r"^[A-Z][a-z]+-[2-9]$"); self.assertIn(f"The lead is called {t['personas'][0]['name']}", out)
         self.assertTrue(os.path.exists(f"{self.H}/.omniloy-model/RULES.md")); self.assertTrue(os.path.exists(f"{self.H}/.omniloy-model/jobs.db"))
         sp = rj(glob.glob(f"{self.H}/.omniloy-team/new-floor/spec-model-*.json")[0]); self.assertEqual((sp["mode"], sp["shape"]), ("jobs", "computer"))
+    def test_the_terminal_wizard_takes_the_number_of_agents_that_stay(self):
+        #          purpose,                                                name, vibe, kind, mode (jobs), shape (people)
+        answers = ["Answer client email and prepare proposals with partners", "", "", "", "", "",
+                   "s9",                           # past the cap: said, nothing changes
+                   "s3",                           # three stay: the lead and two more, as a business floor has
+                   "e2", "Olive Marsh", "", "",    # the second one renamed (role and runtime kept)
+                   "s2",                           # two after all: what was typed stays
+                   "",                             # kept
+                   "", "n", "CLI", "2", "n", "yes", "n"]   # layout, mstack, prefix, colour, props, build, start
+        rc, out = self.wizard(answers); self.assertEqual(rc, 0, out[-3000:])
+        for w in ("Agents that stay: A jobs floor only.", "s<N> agents that stay (1 to 6; now 1)", "1 to 6 agents can stay (1 is the lead alone)", "The 3 agents that stay (the lead first; each one beyond the lead is a paid session that is always there",
+                  "s<N> agents that stay (1 to 6; now 3)", ": Partners and proposals (claude)", "The 2 agents that stay", "2. Olive Marsh: Clients (claude)", "with 1 more standing agent(s) listed on purpose",
+                  "this spec lists 1 more on purpose (Olive Marsh)", "each is a paid session that never ends", "Ready to build.", "and 2 people: paid agent sessions"): self.assertIn(w, out)
+        fid = os.path.basename(glob.glob(f"{self.H}/.omniloy-team/new-floor/spec-*.json")[0]).split("-")[1]; t = self.team(fid)
+        self.assertEqual((t["mode"], len(t["personas"]), [p["role"] for p in t["personas"]], t["personas"][1]["name"], t["lead"]), ("jobs", 2, ["Coordinator", "Clients"], "Olive Marsh", t["personas"][0]["herdrName"]))
+        self.assertRegex(t["personas"][0]["name"], r"^[A-Z][a-z]+ [A-Z][a-z]+$"); self.assertEqual(len(glob.glob(f"{self.H}/.claude/agents/*-{fid}.md")), 2)
+    def test_classic_in_the_terminal_wizard_has_no_number(self):
+        answers = ["Answer client email and prepare proposals with partners", "", "", "", "2", "",   # mode 2: classic
+                   "s3",                                                                             # not a thing on a classic floor: the hint, nothing changes
+                   "e1", "Olive Marsh", "", "", "e2", "Edwin Vale", "", "", "e3", "Greta Lowe", "", "", "", "", "n", "CLI", "2", "n", "yes", "n"]
+        rc, out = self.wizard(answers); self.assertEqual(rc, 0, out[-3000:])
+        self.assertNotIn("agents that stay", out); self.assertNotIn("Agents that stay:", out); self.assertIn("e.g. e2 to edit the second person", out)
+        fid = os.path.basename(glob.glob(f"{self.H}/.omniloy-team/new-floor/spec-*.json")[0]).split("-")[1]
+        self.assertEqual([p["role"] for p in self.team(fid)["personas"]], ["Coordinator", "Clients", "Partners and proposals"])
     def test_classic_in_the_terminal_wizard_gets_its_team_back(self):
         answers = ["Run model benchmarks and experiments", "", "", "", "2", "",   # mode 2: the classic team; shape as suggested (people)
                    "e1", "Alma Reyes", "", "", "e2", "Nico Varela", "", "", "e3", "Vera Lindqvist", "", "", "e4", "Yuki Tanabe", "", "", "", "", "n", "LAB", "2", "n", "yes", "n"]

@@ -122,6 +122,22 @@ def history(db, job, subject):
             out.append("The pieces this job was split into (their notes: SELECT at, by, text FROM notes WHERE job = <id>):")
             out.extend(f'#{k["id"]} "{k["label"]}" {k["state"]}' + (f': {str(k["result"]).strip()}' if k["result"] else "") + (f' ({k["pr"]})' if k["pr"] else "") for k in kids)
     return ("On the board for this job already:\n" + "\n".join(out)) if out else ""
+def skills(d, check):
+    """What the first message says about the floor's own skills (<floor>/.claude/skills, put there with mstack): '' for
+    a floor without them. A worker has no role file to say it, so the job's first message does."""
+    S = f"{d}/.claude/skills"
+    if not os.path.isfile(f"{S}/mx-mode/SKILL.md"): return ""
+    has = lambda n: os.path.isfile(f"{S}/{n}/SKILL.md")
+    own = sorted(n for n in os.listdir(S) if n.startswith("verify-") and has(n))
+    kit = (" This floor's own kits: " + ", ".join(f"`{n}`" for n in own) + ": use the one for the repo you touch to run and show the real thing.") if own else ""
+    how = f"Load a skill with the Skill tool, or read `{L.short(S)}/<name>/SKILL.md` when your CLI has no such tool."
+    if check:
+        return ("Skills: this floor gives its verdicts with its own skills, and yours counts only when it was reached that way. "
+                + ("Load `mx-verify-this` before anything else: it runs the claims on the change's head through the real user path, compares with the baseline and records the verdict with the evidence tool. " if has("mx-verify-this") else "Load `mx-mode` first: it names the playbook for a verdict. ")
+                + how + kit + " In your summary name the skills you used; if you left one out that applied, say why.")
+    return ("Skills: this floor works with its own skills, and the check judges the work by them. Load `mx-mode` before anything else: it restates the goal, picks the playbook for this "
+            "job and names the skills it needs (the claim file and baseline before a change in behaviour, the failing test before a fix, the repo's own kit to see it work). "
+            + how + kit + " In your last note name the skills you used; if you left one out that applied, say why.")
 def message(d, t, db, job, name, claude=True):
     """The first message of the worker `name` on `job` (a row of jobs)."""
     cfg = J.settings(t); check = job["kind"] == "check"
@@ -152,11 +168,12 @@ def message(d, t, db, job, name, claude=True):
                      + ", so a passed check stands in for the approval. When every claim holds, merge the pull request yourself and then write the pass. "
                        "If it cannot be merged, that is a finding and the verdict is fail.")
         else: merge = f"Merging: a pass goes to {OWNER}, who approves and merges. You do not merge."
-    vals = {"id": job["id"], "judged": subject["id"], "label": subject["label"], "floor": t.get("name") or os.path.basename(d), "worker": name,
+    vals = {"skills": skills(d, check), "id": job["id"], "judged": subject["id"], "label": subject["label"], "floor": t.get("name") or os.path.basename(d), "worker": name,
             "rules": L.short(rules_at), "goal": str(subject["goal"]).strip(), "why": str(subject["why"]).strip() or "(no reason was written)",
             "done_when": claims(subject["done_when"]), "facts": "\n".join(x for x in facts if x), "risky": risky, "merge": merge, "pace": pace,
             "limits": lim, "history": history(db, job, subject), "db": L.short(J.path(d)),
             "repo": embed(subject["repo"]), "card": embed(subject["card"]), "pr": embed(subject["pr"])}
+    if "{skills}" not in tpl and vals["skills"]: tpl = tpl.replace("\n\n", "\n\n{skills}\n\n", 1)   # a floor's own older page: after its first paragraph
     text = re.sub(r"\{(\w+)\}", lambda m: str(vals[m.group(1)]) if m.group(1) in vals else m.group(0), tpl)   # one pass: a goal with {id} in it stays as written
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 

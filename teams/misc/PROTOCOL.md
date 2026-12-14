@@ -361,6 +361,10 @@ phone, with your name; __OWNER__ reads, edits and sends it from there.
 - __OWNER__'s questions about it reach your terminal: answer with `team-draft note <id> --from <you> "..."`.
 - **You never send.** __OWNER__ sends from the drafts view; `team-draft send`, `team-gmail` and the Gmail send API are
   theirs alone.
+- One case reaches your terminal: __OWNER__ pressed Send on a **Slack** draft and the panel handed it to you (the
+  computer has no Slack sign-in of its own). The message names a file with the exact text: post it to the chat it
+  names with your Slack tool, unchanged and at once, then `team-draft sent <id> --from <you>`. If you cannot (no Slack
+  tool, the chat is not found), `team-draft unsend <id> --from <you> "why"` and they see it. Never post it twice.
 
 ## Artifacts
 

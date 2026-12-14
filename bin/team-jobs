@@ -83,7 +83,7 @@ TABLES = ("jobs", "notes", "questions", "finished", "problems", "days", "rules",
 OPEN = ("draft", "ready", "running", "waiting", "checking", "approval")   # a job that has not ended
 ENDED = ("done", "failed", "cancelled")
 # What a jobs floor gets when its team.json `jobs` block leaves something out (the values docs/jobs.md shows).
-SETTINGS = {"ceiling": 12, "dailyBudgetUsd": 150, "leadRestartAt": "05:00",
+SETTINGS = {"ceiling": 12, "leadRestartAt": "05:00",   # no "dailyBudgetUsd": a floor has a day's cap only when its team.json sets one
             "defaults": {"time_limit_s": 7200, "spend_limit_usd": 15, "runtime": "claude", "model": "", "effort": ""},
             "check": {"time_limit_s": 3600, "spend_limit_usd": 8, "runtime": "claude", "model": "", "effort": ""}}
 
@@ -252,7 +252,7 @@ def glance(d, db):
     drafts = len(by("draft")); probs = db.execute("SELECT COUNT(*) FROM problems WHERE seen_at IS NULL").fetchone()[0]
     spent = db.execute("SELECT COALESCE(SUM(spent_usd), 0) FROM runs WHERE substr(started_at, 1, 10) = ?", (today,)).fetchone()[0]
     tail = [f"{drafts} draft(s)" if drafts else "", f"{probs} problem(s) nobody has looked at (SELECT * FROM problems WHERE seen_at IS NULL)" if probs else "",
-            f'workers have spent {usd(spent)} today of {usd(cfg["dailyBudgetUsd"])}']
+            f'workers have spent {usd(spent)} today' + (f' of {usd(cfg["dailyBudgetUsd"])}' if cfg.get("dailyBudgetUsd") else "")]
     head = f'{t.get("name") or os.path.basename(d)}: the board at {now()[11:16]} ({L.short(path(d))})'
     return "\n".join([head] + (out or ["  nothing on it"]) + ["  " + "; ".join(x for x in tail if x)])
 
