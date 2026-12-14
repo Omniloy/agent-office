@@ -133,7 +133,7 @@ class JiraWall(Floor):
         self.assertEqual([k["key"] for k in by["Next"]["cards"]], ["SHOP-5"])
         self.assertEqual([k["key"] for k in by["Dev"]["cards"]], ["SHOP-3"])
         self.assertEqual([k["key"] for k in by["Stg"]["cards"]], ["SHOP-4"])
-        self.assertEqual(by["Later"]["cards"][0], {"key": "SHOP-1", "status": "Later", "type": "Feature", "title": "Export to CSV", "url": "https://jira.example/browse/SHOP-1"})
+        self.assertEqual(by["Later"]["cards"][0], {"key": "SHOP-1", "status": "Later", "type": "Feature", "title": "Export to CSV", "mine": "", "url": "https://jira.example/browse/SHOP-1"})
         self.assertNotIn("SHOP-6", [k["key"] for c in d["columns"] for k in c["cards"]])
         self.assertEqual((by["Prod"]["done"], by["Prod"]["total"], len(by["Prod"]["cards"]), by["Prod"]["cards"][0]["key"]), (True, 20, 12, "SHOP-120"))   # the last ones, and how many in all
         self.assertEqual(d["board"]["title"], "Shop product board"); self.assertEqual((d["board"]["project"], d["board"]["view"]), ("shop", "product"))

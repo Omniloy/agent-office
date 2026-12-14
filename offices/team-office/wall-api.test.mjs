@@ -100,3 +100,29 @@ test('a column with one status keeps the board column\'s name; statuses inside o
   assert.deepEqual(out.map((c) => [c.name, c.group, c.total]), [['Doing', '', 1], ['Later', 'Mixed', 1], ['Stg', 'Mixed', 1], ['Zeta', 'Mixed', 1], ['Passed', 'Mixed', 9]]);
   assert.deepEqual(assemble([{ name: 'To Do', statuses: [{ name: 'A', category: 'new' }, { name: 'B', category: 'new' }] }], []).map((c) => [c.name, c.total]), [['To Do', 0]]); // nothing in it: the column itself, empty
 });
+
+test('the reader\'s own cards come first in every column, then the ones they review, then the rest in the board\'s order', async () => {
+  const calls = [], roles = { 'SHOP-4': 'assignee', 'SHOP-9': 'reviewer', 'SHOP-8': 'assignee', 'SHOP-198': 'reviewer' };
+  const open = [['SHOP-1', 'Later'], ['SHOP-9', 'Later'], ['SHOP-7', 'Later'], ['SHOP-4', 'Later'], ['SHOP-8', 'Later'], ['SHOP-5', 'Next']];
+  const mine = ([k, st]) => `${k}\t${st}\tFeature\tapi\t${roles[k] || ''}\tThe card ${k}`;
+  const run = async (tool, args) => {
+    calls.push(args.join(' '));
+    if (args[0] === 'board' && args.length === 2) return { ok: true, stdout: JSON.stringify({ ...BOARD, me: '712020:ab-12', review: ['customfield_20001', 'bad field'] }), stderr: '' };
+    if (args[2] === 'cards' && args[3].startsWith('statusCategory != Done')) return { ok: true, stdout: `total\t${open.length}\n${open.map(mine).join('\n')}\n`, stderr: '' };
+    if (args[2] === 'cards') return { ok: true, stdout: `total\t40\n${Array.from({ length: Number(args[4]) }, (_, i) => mine([`SHOP-${200 - i}`, 'Released'])).join('\n')}\n`, stderr: '' };
+    return { ok: false, stdout: '', stderr: 'unexpected' };
+  };
+  const wall = createWall({ teamDir: mkdtempSync(path.join(os.tmpdir(), 'wall-')), jiraTool: 'team-jira', boardTool: 'team-board', run, urlOf: () => '', now: () => 1_000_000 });
+  const d = await wall.read(TEAM);
+  assert.ok(calls.some((c) => c.startsWith('board 7 cards statusCategory != Done') && c.endsWith('--mine 712020:ab-12 --review customfield_20001')), calls.join(' | ')); // asked as the reader, only with a field id that is one
+  const later = d.columns.find((c) => c.name === 'Later');
+  assert.deepEqual(later.cards.map((c) => [c.key, c.mine]), [['SHOP-4', 'assignee'], ['SHOP-8', 'assignee'], ['SHOP-9', 'reviewer'], ['SHOP-1', ''], ['SHOP-7', '']]);
+  assert.equal(later.cards[0].title, 'The card SHOP-4'); // the mark is not read as part of the title
+  const prod = d.columns.find((c) => c.done); assert.equal(prod.cards[0].key, 'SHOP-198'); assert.equal(prod.cards[1].key, 'SHOP-200');
+});
+
+test('a Jira tool that does not say who reads still gives the board, in the board\'s order and with no marks', async () => {
+  const s = setup(); const d = await s.wall.read(TEAM);
+  assert.ok(!s.calls.some((c) => c.includes('--mine')));
+  assert.deepEqual(d.columns[0].cards.map((c) => [c.key, c.mine]), [['SHOP-1', ''], ['SHOP-4', '']]);
+});

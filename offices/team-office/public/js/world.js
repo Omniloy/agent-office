@@ -365,6 +365,12 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
         g.fillStyle = '#fff'; g.fillText(txt, x + w - 3 - vw, y + 91.5);
         boardHits.unshift({ x: x + w - 10 - vw, y: y + 78, w: vw, h: 24, id: `card:${v.key}` }); // checked before the card under it
       }
+      if (t.mine === 'assignee' || t.mine === 'reviewer') { // the reader's own card, or one they review: an edge in its colour and two words, nothing louder
+        const col = t.mine === 'assignee' ? '#2563eb' : '#9333ea', txt = t.mine === 'assignee' ? 'yours' : 'you review';
+        g.save(); g.beginPath(); g.roundRect(x, y, w, 102, 10); g.clip(); g.fillStyle = col; g.fillRect(x, y, 7, 102); g.restore();
+        g.font = '600 16px system-ui'; g.fillStyle = col; g.textAlign = v && v.state !== 'open' ? 'left' : 'right';
+        g.fillText(txt, v && v.state !== 'open' ? x + 14 : x + w - 10, y + 94); g.textAlign = 'left';
+      }
       boardHits.push({ x, y, w, h: 102, id: `card:${t.key}` });
     };
     if (M.wall) { // a jobs floor: the board it tracks, by status (server wall-api.mjs). Nobody has a column.
