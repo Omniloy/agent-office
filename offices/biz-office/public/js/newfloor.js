@@ -3,7 +3,9 @@
 //              same order, that Zeus asks in his chat and setup/install.py --new-floor asks in the terminal
 //   suggest    after the purpose: the builder's rule-based suggestion at once (kind, roles, name, colour, layout);
 //              after the vibe: Claude Code's suggestion as a job (names, roles, how the floor works), used when it
-//              arrives and the team was not edited yet, offered with a button otherwise
+//              arrives and the team was not edited yet, offered with a button otherwise. On a jobs floor the people
+//              step has "Agents that stay" (the question's `standing` field; 1, the lead alone, unless raised): the
+//              rule-based suggestion for that many, the lead first, each one more a paid session that is always there
 //   props      the last question: props for the 3D room from the purpose and the vibe, POST /api/floors/props (the
 //              built-in library's at once, Claude Code's as a job that replaces them when it arrives), drawn in a small
 //              3D preview (props.js, the same code that draws them in the room; a list when 3D is off), with
@@ -13,7 +15,7 @@
 //   create     POST /api/floors/create, a job polled until it ends. The build restarts the floors (this one too): the
 //              job id is kept in sessionStorage, so a reloaded page picks the wizard up where it was
 // The same file runs in both office apps.
-if (!new URLSearchParams(location.search).has('embed') && !window.__GUEST__) start();
+if (!new URLSearchParams(location.search).has('embed')) start();
 
 function start() {
   const $ = (s, r = document) => r.querySelector(s);
@@ -98,6 +100,9 @@ body.embed #newfloor { display: none !important; }`;
 
   // ---------------------------------------------------------------- state
   let Q = null, step = 0, spec = {}, sug = null, touched = {}, ai = { job: '', state: '', spec: null, why: '', for: '' }, pv = null, job = null, busy = false, opener = null;
+  // How many agents stay, on the people step of a jobs floor (the question's `standing` field): 1 is the lead alone. It is what the suggestion is asked
+  // for; the people on the screen are what the builder gets (the number is never sent with the spec).
+  let standing = 1;
   const steps = () => [...Q.questions.map((q) => q.id), 'preview', 'build'];
   const qOf = (id) => Q.questions.find((q) => q.id === id);
   const say = (t, err) => { const m = $('.msg', foot); m.textContent = t || ''; m.classList.toggle('err', !!err); };
@@ -122,7 +127,7 @@ body.embed #newfloor { display: none !important; }`;
     render();
   }
   function reset() {
-    step = 0; sug = null; touched = {}; pv = null; job = null; ai = { job: '', state: '', spec: null, why: '', for: '' };
+    step = 0; sug = null; touched = {}; pv = null; job = null; ai = { job: '', state: '', spec: null, why: '', for: '' }; standing = 1;
     spec = { purpose: '', name: '', vibe: '', kind: '', people: [], layout: '', mstack: true, cards: { localBoard: { prefix: '' } }, color: '', focus: '', props: null };
     pr = { key: '', seed: 0, recipe: null, source: '', why: '', state: '', job: '', none: false };
     for (const q of Q.questions) if ('default' in q) spec[q.field] = q.default;
@@ -158,16 +163,39 @@ body.embed #newfloor { display: none !important; }`;
     if (!touched.cards && s.cards && s.cards.localBoard) spec.cards = { localBoard: { prefix: s.cards.localBoard.prefix } };
     if (from !== 'ai') sug = s; else sug = { ...(sug || {}), name: s.name, id: s.id };
   }
+  const standQ = () => { const q = qOf('people'); return spec.mode === 'jobs' && q && q.standing ? q.standing : null; }; // the people question's `standing` field: a jobs floor only
+  const standN = () => (standQ() && standing > 1 ? standing : undefined); // what a suggestion is asked for; the lead alone needs no saying
   async function suggestRules(kind) {
-    const r = await api('/api/floors/suggest', { purpose: spec.purpose, vibe: spec.vibe, kind: kind || undefined });
+    const r = await api('/api/floors/suggest', { purpose: spec.purpose, vibe: spec.vibe, kind: kind || undefined, mode: spec.mode || undefined, shape: spec.shape || undefined, standing: standN() });
     take(r.spec, 'rules');
   }
+  // More agents that stay than the lead, or fewer: the builder's suggestion for that many (the rules, at once: no
+  // Claude Code run), put next to what is on the screen. A name or a role the owner typed stays; a role that is still
+  // the suggested one follows the new suggestion (the lead alone is "Lead", the lead of three a coordinator).
+  async function setStanding(n) {
+    const st = standQ(); if (!st || busy) return;
+    read(qOf('people'));
+    n = Math.max(st.min || 1, Math.min(st.max || 6, Math.round(Number(n)) || 1));
+    busy = true; say('Suggesting who stays…');
+    try {
+      const r = await api('/api/floors/suggest', { purpose: spec.purpose, vibe: spec.vibe, kind: spec.kind || undefined, mode: spec.mode, shape: spec.shape || undefined, standing: n });
+      const first = (p) => p.name.trim().split(/\s+/)[0].toLowerCase(), had = new Set(spec.people.slice(0, n).map(first).filter(Boolean));
+      spec.people = r.spec.people.map(personOf).slice(0, n).map((g, i) => {
+        const p = spec.people[i];
+        if (!p) return had.has(first(g)) ? { ...g, name: '' } : g; // someone on the screen has that first name already: the owner types another
+        const role = !p.role.trim() || p.role.trim() === p.suggestedRole ? { role: g.role, suggestedRole: g.role, mstackRole: g.mstackRole } : {};
+        return { ...p, ...role, name: p.name.trim() ? p.name : g.name };
+      });
+      standing = n; busy = false; render();
+      const sel = $('[name=standing]', body); if (sel) sel.focus(); // the screen was drawn again: back to where the owner was
+    } catch (e) { busy = false; render(); say(e.message || 'That did not work.', true); }
+  }
   async function suggestAI() { // Claude Code's suggestion, in the background
-    const key = `${spec.purpose}\n${spec.vibe}`;
+    const key = `${spec.purpose}\n${spec.vibe}\n${spec.mode || ''}\n${spec.shape || ''}\n${standN() || 1}`;
     if (ai.for === key && ai.state) return;
     ai = { job: '', state: 'thinking', spec: null, why: '', for: key }; paintAI();
     try {
-      const { job: id } = await api('/api/floors/suggest', { purpose: spec.purpose, vibe: spec.vibe, kind: spec.kind || undefined, llm: true });
+      const { job: id } = await api('/api/floors/suggest', { purpose: spec.purpose, vibe: spec.vibe, kind: spec.kind || undefined, mode: spec.mode || undefined, shape: spec.shape || undefined, standing: standN(), llm: true });
       ai.job = id;
       for (let n = 0; n < 60 && ai.job === id; n++) {
         await new Promise((r) => setTimeout(r, 1500));
@@ -175,7 +203,7 @@ body.embed #newfloor { display: none !important; }`;
         if (j.state === 'running') continue;
         if (ai.job !== id) return;
         const s = j.result;
-        if (s && s._source === 'llm') { ai.state = 'ready'; ai.spec = s; if (!touched.people && spec.kind === s.kind) { take(s, 'ai'); ai.state = 'used'; if (steps()[step] === 'people') render(); } }
+        if (s && s._source === 'llm') { ai.state = 'ready'; ai.spec = s; if (!touched.people && spec.kind === s.kind && (spec.mode !== 'jobs' || s.people.length === spec.people.length)) { take(s, 'ai'); ai.state = 'used'; if (steps()[step] === 'people') render(); } }
         else { ai.state = 'none'; ai.why = (s && s._why) || 'no answer'; }
         paintAI(); return;
       }
@@ -199,6 +227,12 @@ body.embed #newfloor { display: none !important; }`;
     if (q.type === 'text') return `${head}<label>${esc(q.ask)}<input type="text" name="${q.id}" value="${esc(v)}" maxlength="${q.max || 200}" autocomplete="off"></label>`;
     if (q.type === 'longtext') return `${head}<label>${esc(q.ask)}<textarea name="${q.id}" rows="4">${esc(v)}</textarea></label>`;
     if (q.type === 'choice') return head + opts(q, q.id, v) + (q.id === 'layout' ? `<p class="help">The team has ${spec.people.length} ${spec.people.length === 1 ? 'person' : 'people'}.</p>` : '');
+    if (q.type === 'machine') { // this computer, or a machine Herdr is connected to (docs/machines.md); a machine it has lost is listed, not offered
+      const ms = Q.machines || [], here = q.here || {}, lost = (m) => (m.state === 'connected' ? '' : `Herdr says it is ${String(m.state || 'not connected').replace(/_/g, ' ')}`);
+      const options = [{ value: '', label: here.label || 'This computer', help: here.help || '' }, ...ms.map((m) => ({ value: m.name, label: m.name, help: 'a machine Herdr is connected to' }))];
+      return head + opts({ ask: q.ask, options }, q.id, v || '', Object.fromEntries(ms.filter(lost).map((m) => [m.name, lost(m)])))
+        + (ms.length ? '' : '<p class="help">Herdr is connected to no other machine yet (hc machine add).</p>');
+    }
     if (q.type === 'bool') { // mstack: on by default, with her sources and our credit
       return `${head}${opts({ ask: q.ask, options: [{ value: 'on', label: 'Yes, run it with mstack', help: 'recommended' }, { value: 'off', label: 'No, without mstack', help: 'the evidence rule still holds; mstack can be added later' }] }, q.id, v === false ? 'off' : 'on')}
         <ul class="links">${(q.links || []).map((l) => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a></li>`).join('')}</ul>
@@ -215,7 +249,11 @@ body.embed #newfloor { display: none !important; }`;
       return `${head}<fieldset><legend>${esc(q.ask)}</legend><div class="swatches">${all.map((c) => `<label class="sw" style="background:${esc(c)}" title="${esc(c)}"><input type="radio" name="color" value="${esc(c)}"${c === v ? ' checked' : ''} aria-label="${esc(c)}"></label>`).join('')}</div></fieldset><label>Or any colour<input type="color" name="colorpick" value="${esc(v || '#2563eb')}"></label>`;
     }
     if (q.type === 'people') {
-      return `${head}${aiNote() || '<div data-ai hidden></div>'}<div data-people>${spec.people.map((p, i) => `<div class="person" data-i="${i}">
+      const st = standQ(), n = spec.people.length, nums = []; // a jobs floor: how many agents stay (what is on the screen, also when one was added by hand)
+      if (st) { for (let k = st.min || 1; k <= (st.max || 6); k++) nums.push(k); if (!nums.includes(n)) nums.push(n); }
+      const stand = st ? `<div class="prow"><label>${esc(st.label)}<select name="standing" style="width:auto">${nums.map((k) => `<option value="${k}"${k === n ? ' selected' : ''}${k > (st.max || 6) ? ' disabled' : ''}>${k}${k === 1 ? ' (the lead alone)' : ''}</option>`).join('')}</select></label></div>
+        <p class="help" data-standhelp>${n > 1 ? `<b>${n} agents stay:</b> the lead and ${n - 1} more. ` : ''}${esc(st.help || '')}</p>` : '';
+      return `${head}${stand}${aiNote() || '<div data-ai hidden></div>'}<div data-people>${spec.people.map((p, i) => `<div class="person" data-i="${i}">
           <label>Name<input type="text" name="pname" value="${esc(p.name)}" placeholder="First name and surname" autocomplete="off"></label>
           <label>Role<input type="text" name="prole" value="${esc(p.role)}" placeholder="e.g. Development" autocomplete="off"></label>
           <label class="rt">Runtime<select name="prt">${Q.runtimes.map((r) => `<option value="${esc(r)}"${r === p.runtime ? ' selected' : ''}>${esc(RT[r] || r)}</option>`).join('')}</select></label>
@@ -319,6 +357,7 @@ body.embed #newfloor { display: none !important; }`;
     if (q.type === 'text' || q.type === 'longtext') spec[q.field] = val(q.id).trim();
     else if (q.type === 'choice') spec[q.field] = radio(q.id) || spec[q.field];
     else if (q.type === 'bool') spec[q.field] = radio(q.id) !== 'off';
+    else if (q.type === 'machine') spec.machine = radio(q.id); // '' is this computer
     else if (q.type === 'cards') spec.cards = radio('cardsKind') === 'jira' ? { jira: { site: Q.jiraSite, project: val('project').trim().toUpperCase() } } : { localBoard: { prefix: val('prefix').trim().toUpperCase() } };
     else if (q.type === 'color') spec.color = radio('color') || spec.color;
     else if (q.type === 'props') spec.props = pr.none ? null : pr.recipe;
@@ -332,8 +371,9 @@ body.embed #newfloor { display: none !important; }`;
     if (q.type === 'people') {
       const ps = spec.people.filter((p) => p.name.trim() || p.role.trim());
       if (!ps.length) return 'Add at least one person.';
-      const bad = ps.find((p) => !p.name.trim() || !p.role.trim() || p.name.trim().split(/\s+/).length < 2);
-      if (bad) return 'Every person needs a first name and surname, and a role.';
+      const one = spec.shape === 'computer'; // a computer has one name, like Vanta-3
+      const bad = ps.find((p) => !p.name.trim() || !p.role.trim() || (!one && p.name.trim().split(/\s+/).length < 2));
+      if (bad) return one ? 'Every one needs a name and a role.' : 'Every person needs a first name and surname, and a role.';
     }
     if (q.type === 'cards') {
       if (spec.cards.jira && !/^[A-Z][A-Z0-9]{1,9}$/.test(spec.cards.jira.project)) return 'The Jira project key: capitals and digits, like LAB.';
@@ -381,6 +421,7 @@ body.embed #newfloor { display: none !important; }`;
       if (id === 'purpose' && (!sug || sug.purpose !== spec.purpose)) { say('Suggesting a floor for that…'); await suggestRules(touched.kind ? spec.kind : ''); }
       if (id === 'vibe') suggestAI(); // in the background
       if (id === 'kind' && sug && spec.kind !== sug.kind && !touched.people) { await suggestRules(spec.kind); }
+      if ((id === 'mode' || id === 'shape') && sug && !touched.people && (spec.mode !== (sug.mode || 'classic') || spec.shape !== (sug.shape || 'person'))) { await suggestRules(spec.kind); if (spec.vibe) suggestAI(); } // who is on the floor, and what the lead is called, follow these two
       if (id === 'props') pr.job = ''; // what is shown is what goes into the preview: a set arriving later is not used
       if (ids[step + 1] === 'props' && pr.key !== propsKey()) { pr.seed = 0; pr.recipe = null; pr.source = ''; makeProps(); } // in the background
       if (id === 'people' && !touched.layout) { const n = spec.people.length; spec.layout = n <= 3 ? 'studio' : n <= 6 ? 'pods' : 'rows'; }
@@ -415,6 +456,7 @@ body.embed #newfloor { display: none !important; }`;
   el.addEventListener('input', (e) => {
     const n = e.target.name;
     if (['pname', 'prole', 'prt', 'focus'].includes(n)) touched.people = true;
+    else if (n === 'standing') return; // the change below asks for the suggestion
     else if (n === 'colorpick') { touched.color = true; spec.color = e.target.value; body.querySelectorAll('[name=color]').forEach((r) => { r.checked = false; }); }
     else if (n === 'cardsKind') { touched.cards = true; const j = e.target.value === 'jira'; $('[data-lb]', body).hidden = j; $('[data-jr]', body).hidden = !j; }
     else if (n === 'prefix' || n === 'project') { touched.cards = true; e.target.value = e.target.value.toUpperCase(); }
@@ -422,6 +464,7 @@ body.embed #newfloor { display: none !important; }`;
   });
   el.addEventListener('change', (e) => {
     if (e.target.name === 'prt') touched.people = true;
+    if (e.target.name === 'standing') setStanding(e.target.value);
     if (e.target.name === 'noprops') { pr.none = e.target.checked; paintProps(); }
   });
   el.addEventListener('click', (e) => {

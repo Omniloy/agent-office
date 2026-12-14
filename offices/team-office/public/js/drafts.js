@@ -129,6 +129,7 @@ document.body.appendChild(veil);
 const $ = (s) => veil.querySelector(s);
 
 let signature = null, drafts = [], people = {}, cur = null, filter = 'all', sig = '', dirty = false, flash = '', made = null;
+let sendErr = null; // { id, text }: why the last Send of a Slack draft was refused (nobody free to post it); a line, since it is too long for the button
 const allGuests = (x) => [...(x.guests || []), ...(x.optional || [])];
 // The "done" line, with the links of the event just created (Google Calendar and its Meet call) when there are any.
 const okHtml = () => flash ? `<div class="ok">${esc(flash)}${made && made.meetLink ? `<a href="${esc(made.meetLink)}" target="_blank" rel="noopener">Meet link: ${esc(made.meetLink.replace(/^https?:\/\//, ''))}</a>` : ''}${made && made.eventLink ? `<a href="${esc(made.eventLink)}" target="_blank" rel="noopener">Open in Calendar</a>` : ''}</div>` : '';
@@ -147,7 +148,7 @@ function renderList() {
       return `<div class="dr ${cur === x.id ? 'on' : ''}" data-id="${x.id}">
         <div class="l1"><i class="chn ${esc(x.channel)}">${esc(x.channel === 'calendar' ? (x.kind === 'rsvp' ? 'Invitation' : 'Event') : APP[x.channel] || x.channel)}</i><b>${esc(x.channel === 'calendar' ? (x.kind === 'rsvp' ? `from ${x.organizer || 'the organiser'}` : allGuests(x).length ? `${allGuests(x).length} ${allGuests(x).length === 1 ? 'guest' : 'guests'}: ${allGuests(x).map((g) => g.split('@')[0]).join(', ')}` : 'No guests') : x.to)}</b><time>${ago(x.created)}</time></div>
         <div class="l2">${esc(x.channel === 'calendar' ? `${x.kind === 'rsvp' ? `${RESP[x.response] || 'Answer'}: ` : ''}${x.title} · ${whenTxt(x, true)}` : x.subject || x.body.split('\n').find((l) => l.trim()) || '')}</div>
-        <div class="l3"><i class="dot" style="background:${esc(who(x.from).color)}"></i>${esc(firstName(x.from))}${x.client ? ` · ${esc(x.client)}` : ''}${x.edited ? '<span class="tag">edited by you</span>' : ''}${q ? '<span class="tag q">reply for you</span>' : ''}</div></div>`;
+        <div class="l3"><i class="dot" style="background:${esc(who(x.from).color)}"></i>${esc(firstName(x.from))}${x.client ? ` · ${esc(x.client)}` : ''}${x.edited ? '<span class="tag">edited by you</span>' : ''}${x.sending && x.sending.by ? '<span class="tag">being sent</span>' : x.sendError && x.sendError.text ? '<span class="tag q">not sent</span>' : ''}${q ? '<span class="tag q">reply for you</span>' : ''}</div></div>`;
     }).join('') : `<div class="empty">No drafts waiting.<br>When someone on the team prepares a message for you, it appears here.</div>`);
 }
 // The message as the recipient will see it: paragraphs, links, then the signature.
@@ -404,7 +405,9 @@ function renderDetail() {
   if (!x) { box.innerHTML = `${okHtml()}<div class="empty">${drafts.length ? 'Pick a draft on the left.' : ''}</div>`; flash = ''; made = null; return; }
   if (x.channel === 'calendar') return renderEvent(x, box);
   const app = APP[x.channel] || x.channel, author = firstName(x.from);
-  const stale = !x.synced, canSend = x.channel === 'gmail' && Boolean(x.draftId);
+  // A Slack draft has no Slack sign-in to go out with: Send hands it to an agent, and until that agent confirms it reads "being sent".
+  const slack = x.channel === 'slack', busy = slack && x.sending && x.sending.by ? x.sending : null, failed = slack && !busy && x.sendError && x.sendError.text ? x.sendError : null;
+  const stale = !x.synced, canSend = (x.channel === 'gmail' && Boolean(x.draftId)) || (slack && !busy);
   const openHint = x.channel === 'whatsapp' ? (x.phone ? 'Opens the chat with this text already typed. You press send there.' : `Opens WhatsApp. Find the chat${x.chat ? ` “${esc(x.chat)}”` : ''}; ${author} may have typed the text there already, or use Copy text.`)
     : x.thread ? 'Opens the thread in Gmail with the draft at the bottom. You press send there.' : 'Opens your Gmail drafts. You press send there.';
   const split = x.channel === 'gmail' && x.thread;
@@ -418,15 +421,18 @@ function renderDetail() {
     <textarea id="dr-body" aria-label="Message text" spellcheck="true" ${editing ? '' : 'hidden'}>${esc(x.body)}</textarea>
     ${x.channel === 'gmail' && x.draftId ? `<div id="dr-files">${draftFilesHtml(x)}</div>` : ''}
     ${stale ? `<div class="warn">${x.syncError ? `Gmail was not updated: ${esc(x.syncError)}` : `${app} still has the earlier text. Copy text gives you your version now.`}</div>` : ''}
+    ${busy ? `<div class="ok" id="dr-sending">Being sent by ${esc(firstName(busy.by))} since ${esc(String(busy.at || '').slice(11, 16))}. It leaves this list when ${esc(firstName(busy.by))} confirms it is in Slack.</div>` : ''}
+    ${sendErr && sendErr.id === x.id && !busy ? `<div class="warn" id="dr-sendno">Not sent: ${esc(sendErr.text)}</div>` : ''}
+    ${failed ? `<div class="warn" id="dr-senderr">${esc(firstName(failed.by || x.from))} could not send it in Slack: ${esc(failed.text)}</div>` : ''}
     ${okHtml()}
     <div class="acts">
-      ${canSend ? `<button class="pri" id="dr-send" title="Sends this email now from your Gmail, exactly as shown, with its attachments">Send</button>` : ''}
-      <button id="dr-edit">${editing ? 'Preview' : 'Edit'}</button>
+      ${canSend ? `<button class="pri" id="dr-send" title="${slack ? `Posts this in Slack now, exactly as shown. ${esc(author)} posts it for you (the floor's lead when ${esc(author)} is not free)` : 'Sends this email now from your Gmail, exactly as shown, with its attachments'}">Send</button>` : ''}
+      <button id="dr-edit" ${busy ? 'hidden' : ''}>${editing ? 'Preview' : 'Edit'}</button>
       <button id="dr-save" disabled ${editing ? '' : 'hidden'}>Save changes</button>
       ${x.link ? `<a class="${canSend ? 'lnk' : 'pri'}" id="dr-open" href="${esc(x.link)}" target="_blank" rel="noopener" title="${esc(openHint)}">Open in ${esc(app)}</a>` : ''}
       <button id="dr-copy">Copy text</button><span class="sp"></span>
       <button id="dr-sent" title="You sent it. Removes it from this list and tells ${esc(author)}.">Mark as sent</button>
-      <button id="dr-discard" title="You will not send it. Removes it from this list and tells ${esc(author)}.">Discard</button>
+      <button id="dr-discard" ${busy ? 'hidden' : ''} title="You will not send it. Removes it from this list and tells ${esc(author)}.">Discard</button>
     </div>
     <h4>Ask ${esc(author)} about this draft</h4>
     ${(x.talk || []).length ? `<div class="talk">${x.talk.map((t) => `<div class="${t.who === '__OWNER_ID__' ? 'me' : ''}"><b>${t.who === '__OWNER_ID__' ? 'You' : esc(firstName(t.who))}</b>${esc(t.text)}</div>`).join('')}</div>` : ''}
@@ -499,7 +505,9 @@ veil.addEventListener('click', async (e) => {
       if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = `Yes, send to ${x.to.split('<')[0].trim().split(' ')[0] || 'them'} now`; setTimeout(() => { if (b.isConnected) { b.dataset.sure = ''; b.textContent = 'Send'; } }, 5000); return; }
       b.disabled = true; b.textContent = 'Sending…';
       if (dirty) await api('/api/drafts/edit', { id: cur, body, subject });
-      await api('/api/drafts/send', { id: cur }); cur = null; dirty = false; editing = false; await poll(true); if (drafts.length) cur = drafts[0].id; flash = 'Sent.'; render();
+      const done = await api('/api/drafts/send', { id: cur }); dirty = false; editing = false; sendErr = null;
+      if (done.handed) { await poll(true); flash = `${firstName(done.handed.by)} is posting it in Slack now.`; return render(); } // it stays in the list until that agent confirms
+      cur = null; await poll(true); if (drafts.length) cur = drafts[0].id; flash = 'Sent.'; render();
     }
     else if (b.id === 'dr-save') { await api('/api/drafts/edit', { id: cur, body, subject }); flash = x.channel === 'gmail' ? 'Saved. The Gmail draft now says this.' : 'Saved.'; dirty = false; editing = false; await poll(true); renderDetail(); }
     else if (b.id === 'dr-open') { if (dirty) { e.preventDefault(); await api('/api/drafts/edit', { id: cur, body, subject }); dirty = false; await poll(true); const y = drafts.find((d) => d.id === cur); renderDetail(); if (y && y.link) window.open(y.link, '_blank', 'noopener'); } }
@@ -508,7 +516,11 @@ veil.addEventListener('click', async (e) => {
       if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = b.id === 'dr-sent' ? (x.channel === 'calendar' ? 'Yes, I did it myself' : 'Yes, I sent it') : 'Yes, discard it'; setTimeout(() => { if (b.isConnected) { b.dataset.sure = ''; b.textContent = b.id === 'dr-sent' ? (x.channel === 'calendar' ? 'Already done' : 'Mark as sent') : 'Discard'; } }, 4000); return; }
       await api('/api/drafts/status', { id: cur, status: b.id === 'dr-sent' ? 'sent' : 'discarded' }); cur = null; dirty = false; await poll(true); if (drafts.length) cur = drafts[0].id; render();
     } else if (b.id === 'dr-ask') { const q = $('#dr-q').value.trim(); if (!q) return; await api('/api/drafts/ask', { id: cur, text: q }); document.activeElement.blur(); await poll(true); renderDetail(); }
-  } catch (err) { flash = ''; b.textContent = err.message; b.disabled = false; b.dataset.sure = ''; }
+  } catch (err) {
+    flash = '';
+    if (b.id === 'dr-send' && x.channel === 'slack') { sendErr = { id: x.id, text: err.message }; dirty = false; await poll(true); return renderDetail(); } // an edit, if any, was saved before the send was tried
+    b.textContent = err.message; b.disabled = false; b.dataset.sure = '';
+  }
 });
 veil.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { e.preventDefault(); if ($('#dr-lb').classList.contains('show')) $('#dr-lb').classList.remove('show'); else if (['INPUT', 'TEXTAREA'].includes(e.target.tagName)) e.target.blur(); else open(false); }

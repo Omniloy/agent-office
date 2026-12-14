@@ -13,11 +13,15 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createHub, OFFICES, OWNER_ENV, withFloors, fromOwner } from './hub.mjs';
+import { remoteRoom } from './remote.mjs';
 import { menuInstance, parseMenu, terminalId, maskSecrets } from './menu.mjs';
 import { menuOrStop, stopAction } from './stop.mjs';
 import { catalogueCache, readFocus, validateFocus, saveFocus } from './skills.mjs';
 import { stepOf, verifyOf } from './steps.mjs';
 import { readLimits, usageRunner } from './usage.mjs';
+import { jobsRoute } from './jobs-api.mjs';
+import { createWall } from './wall-api.mjs';
+import { shapeRoute, shapeOf } from './shape.mjs';
 
 const HOME = os.homedir();
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -27,6 +31,9 @@ const HOST = '127.0.0.1';
 const TOKEN = process.env.OFFICE_TOKEN || crypto.randomBytes(18).toString('hex'); // OFFICE_TOKEN: a restart that keeps the pages already open working
 const LOCAL_BIN = path.join(HOME, '.local', 'bin');
 process.env.PATH = `${LOCAL_BIN}:${process.env.PATH || ''}`;
+// A room that runs on another machine (docs/machines.md, remote.mjs): this process then holds the tunnel to the room's
+// own server and passes it everything that is the room's. null for a room on this computer: nothing below changes.
+const AWAY = remoteRoom({ port: PORT, app: 'team-office' });
 const bin = (n) => (existsSync(path.join(LOCAL_BIN, n)) ? path.join(LOCAL_BIN, n) : n);
 const HC = bin('hc');
 const TEAM_ACTIVITY = bin('team-activity'); // what each person is really doing, and the shared queues (the watchdog reads the same)
@@ -58,6 +65,19 @@ function run(cmd, args, { timeout = 8000, env } = {}) {
     execFile(cmd, args, { timeout, maxBuffer: 16 * 1024 * 1024, cwd: HOME, ...(env ? { env } : {}) }, (err, stdout, stderr) => {
       resolve({ ok: !err, stdout: stdout || '', stderr: (stderr || (err && err.message) || '').trim() });
     });
+  });
+}
+// What the owner does on the board takes effect at once: one pass of the starter over this floor (`team-starter once`),
+// not the wait for its next one. The starter runs one pass at a time on the machine, so this is safe beside
+// `team-starter run`; a write that lands while a pass runs gets one more pass after it.
+let poking = false, pokeAgain = false;
+function pokeStarter() {
+  if (poking) { pokeAgain = true; return; }
+  poking = true;
+  run(bin('team-starter'), ['once', '--floor', TEAM_DIR], { timeout: 180000 }).then((r) => {
+    if (!r.ok) console.error(`team-starter once: ${r.stderr.slice(0, 300)}`);
+    poking = false;
+    if (pokeAgain) { pokeAgain = false; pokeStarter(); } else scheduleRefresh();
   });
 }
 const readJson = async (f) => JSON.parse(await fs.readFile(f, 'utf8'));
@@ -471,6 +491,7 @@ function screenLines(text) {
   return lines.filter((l, i, a) => l || a[i - 1]).slice(-18).map((l) => l.slice(0, 110));
 }
 
+const WORKER_COLOR = { work: '#64748b', check: '#0d9488' }; // workers wear one plain colour each kind: the lead keeps their own
 async function buildAgent(p, team, names, shared) {
   const hn = p.herdrName;
   const g = await run(HC, ['get', hn, '--json']);
@@ -478,13 +499,20 @@ async function buildAgent(p, team, names, shared) {
   if (g.ok) { try { term = JSON.parse(g.stdout); } catch {} }
   const status = mapStatus(term);
   const account = (team.accounts || []).find((a) => a.id === p.runtime) || {};
+  // A worker of a jobs floor (docs/jobs.md): a temps.json entry with `worker`, started for one job. It copies nobody
+  // (no `of`, no card): its name is the job's label and its role says what it is.
+  const worker = !!(p.temp && p.worker), kind = p.kind === 'check' ? 'check' : 'work';
   const agent = {
-    slug: p.slug, name: p.name, role: p.role, herdrName: hn, label: p.label,
-    color: (p.temp && ((team.personas || []).find((x) => x.slug === p.agentSlug) || {}).color) || p.color, // a temp wears the colour of the person it copies, as it wears their look
-    look: p.look || (p.temp && ((team.personas || []).find((x) => x.slug === p.agentSlug) || {}).look) || null, // set in the chat's Setup tab; a temp looks like the person it copies
+    slug: p.slug, name: worker ? String(p.name || `Job ${p.job}`) : p.name, role: worker ? (kind === 'check' ? 'check' : 'worker') : p.role, herdrName: hn, label: p.label,
+    color: (p.temp && ((team.personas || []).find((x) => x.slug === p.agentSlug) || {}).color) || p.color || (worker ? WORKER_COLOR[kind] : undefined), // a temp wears the colour of the person it copies, as it wears their look; a worker copies nobody
+    look: p.look || (p.temp && !worker && ((team.personas || []).find((x) => x.slug === p.agentSlug) || {}).look) || null, // set in the chat's Setup tab; a temp looks like the person it copies
+    shape: shapeOf(p.shape) || shapeOf(team.shape) || 'person', // a person, or a computer on the desk: their own choice, else the floor's
+    lead: !worker && !!team.lead && hn === team.lead,
     runtime: p.runtime, runtimeName: account.name || p.runtime, runtimeKind: account.kind || '',
-    description: p.temp ? `Temp copy of ${p.of}, hired by ${p.hiredBy} for ${p.ticket}: ${p.task}${p.state === 'done' ? ' (says it is finished, waiting to be released)' : ''}` : await personaDescription(p.slug),
-    temp: !!p.temp, of: p.of || '', lookSlug: p.agentSlug || p.slug,
+    description: worker ? `${kind === 'check' ? 'Checks the work of a job' : 'A worker'}, started for job ${p.job}${p.task ? `: ${p.task}` : ''}. It ends when the job does.`
+      : p.temp ? `Temp copy of ${p.of}, hired by ${p.hiredBy} for ${p.ticket}: ${p.task}${p.state === 'done' ? ' (says it is finished, waiting to be released)' : ''}` : await personaDescription(p.slug),
+    temp: !!p.temp, of: worker ? '' : p.of || '', lookSlug: p.agentSlug || p.slug,
+    ...(worker ? { worker: true, job: p.job, kind } : {}),
     status, online: status !== 'offline',
     statusSince: term ? term.status_ms : 0,
     statusMsg: (term && term.status && term.status.msg) || '',
@@ -492,7 +520,7 @@ async function buildAgent(p, team, names, shared) {
     turn: term ? term.turn : 0, startedMs: term ? term.created_ms : 0,
     screen: [], activity: [], nowDoing: '', lastSaid: '', nudges: [], menu: null,
     memory: await withPlate(await loadMemory(p.slug), hn, shared),
-    tickets: p.temp ? [Object.values(jira.byLabel).flat().find((t) => t.key === p.ticket) || { key: p.ticket, status: p.state === 'done' ? 'finished' : 'temp', type: '', summary: p.task, url: cardUrl(team, p.ticket) }] : (jira.byLabel[p.herdrName] || []),
+    tickets: worker ? [] : p.temp ? [Object.values(jira.byLabel).flat().find((t) => t.key === p.ticket) || { key: p.ticket, status: p.state === 'done' ? 'finished' : 'temp', type: '', summary: p.task, url: cardUrl(team, p.ticket) }] : (jira.byLabel[p.herdrName] || []),
   };
   if (!agent.online) return agent;
   withDoing(agent);
@@ -644,6 +672,7 @@ async function withPlate(memory, hn, shared) {
 }
 const plateFiles = async () => { const [cards, reqs] = await Promise.all([readJsonOr(path.join(SHARED, 'cards.json'), {}), readJsonOr(path.join(SHARED, 'requests.json'), {})]); return { cards, reqs }; };
 let doneCache = { at: 0, today: [], week: [] };
+const wall = createWall({ teamDir: TEAM_DIR, jiraTool: TEAM_JIRA, boardTool: TEAM_BOARD, run, urlOf: cardUrl });
 async function doneCards(team) {
   if (Date.now() - doneCache.at < 300_000) return doneCache;
   const projects = [...new Set((team.projects || []).map((p) => p.jiraProject).filter(Boolean))];
@@ -810,6 +839,7 @@ async function refresh() {
     hcFails = probe.ok ? 0 : hcFails + 1; // one slow answer (Herdr busy for a moment) is not "not answering": two in a row (5 s) is
     const plates = await plateFiles();
     const agents = await Promise.all(team.personas.map((p) => buildAgent(p, team, names, plates)));
+    if (team.mode === 'jobs') agents.sort((a, b) => (b.lead ? 1 : 0) - (a.lead ? 1 : 0)); // a jobs floor: the lead has the first desk, the workers come after
     await refreshAdmin().catch(() => {});
     floorAddrs = new Set([...agents, ...(admin ? [admin] : [])].map((a) => a.address).filter(Boolean));
     const now = Date.now();
@@ -828,9 +858,9 @@ async function refresh() {
     const next = {
       agents, feed, queues: queuesForPage(), approvals: await approvalCards(team), watchdog: await watchdogState(team), trace: await loadTrace(team), hcOk: hcFails < 2,
       prs: await assignPrs(agents), prsError: prs.error, prsAt: prs.at, prsMerged: prs.merged,
-      team: { name: await spaceName(team) }, theme: await themeSetting(),
+      team: { name: await spaceName(team), mode: team.mode === 'jobs' ? 'jobs' : '', shape: shapeOf(team.shape) || 'person', lead: team.lead || '' }, theme: await themeSetting(),
       jira: { site: team.jira && team.jira.site, error: jira.error, updatedMs: jira.updatedMs },
-      projects: [...team.projects.map((p) => ({ id: p.id, name: p.name, key: p.jiraProject })), ...(team.localBoard ? [{ id: 'local-board', name: team.localBoard.name || 'Local board', key: team.localBoard.prefix, local: true }] : [])],
+      projects: [...(team.projects || []).map((p) => ({ id: p.id, name: p.name, key: p.jiraProject })), ...(team.localBoard ? [{ id: 'local-board', name: team.localBoard.name || 'Local board', key: team.localBoard.prefix, local: true }] : [])],
     };
     lastRefreshError = '';
     const json = JSON.stringify(next);
@@ -925,7 +955,7 @@ const TEAM_ASK = bin('team-ask');
 // Free text passed to a tool as an argument: the tools read anything that starts with "--" as an option, so an answer
 // like "--no, wait" would be refused. A zero-width space in front keeps it text and is invisible.
 const argText = (t) => (/^-/.test(t) ? `\u200b${t}` : t);
-const shortName = (n) => { const m = /^(\S+) (\d+) \(temp\)/.exec(String(n)); return m ? `${m[1]} ${m[2]}` : String(n).split(' ')[0]; }; // a temp keeps its number: "Nora 3"
+const shortName = (n, p) => { if (p && p.worker) return String(n); const m = /^(\S+) (\d+) \(temp\)/.exec(String(n)); return m ? `${m[1]} ${m[2]}` : String(n).split(' ')[0]; }; // a temp keeps its number: "Nora 3"; a worker of a jobs floor (p.worker) is called by its job's label, whole
 async function loadRequests() {
   let items = [];
   // every team shares one requests store (team-ask); another team's office shows only its own people's
@@ -953,13 +983,13 @@ async function loadRequests() {
     // a question waiting in a terminal blocks its agent: those go first
     items: menus.concat(open.filter((x) => (x.to || '__OWNER_ID__') === '__OWNER_ID__').map((x) => {
       const p = person(x);
-      return { id: x.id, kind: x.kind, from: x.from, name: x.ext ? x.from : shortName(p.name || x.from), role: p.role || '', color: p.color || '#888', via: x.via || '',
+      return { id: x.id, kind: x.kind, from: x.from, name: shortName(p.name || x.from, p), role: p.role || '', color: p.color || '#888', via: x.via || '',
         title: x.title, body: x.body, ticket: x.ticket, options: x.options || [], created: x.created };
     })),
     // answered today (requests and terminal menus, team-ask menu-log): For you shows them folded under "Respondidas hoy"
     answered: items.filter(mineDone).reverse().slice(0, 30).map((x) => {
       const p = person(x);
-      return { id: x.id, kind: x.kind, menu: !!x.menu, from: x.from, name: x.ext ? x.from : shortName(p.name || x.from), color: p.color || '#888', status: x.status,
+      return { id: x.id, kind: x.kind, menu: !!x.menu, from: x.from, name: shortName(p.name || x.from, p), color: p.color || '#888', status: x.status,
         title: x.title, body: x.menu ? x.body : '', answer: x.answer || '', answeredAt: x.answeredAt, answeredVia: x.answeredVia || '' };
     }),
   };
@@ -973,7 +1003,7 @@ const saidOf = (a) => {
   return t ? clip(oneLine(maskSecrets(t)), 300) : '';
 };
 function menuItem(p, m, { said = '', created = 0, floor = '' } = {}) {
-  return { id: `menu:${p.herdrName}`, kind: 'request', from: p.herdrName, name: shortName(p.name || p.herdrName), role: p.role || '', color: p.color || '#888',
+  return { id: `menu:${p.herdrName}`, kind: 'request', from: p.herdrName, name: shortName(p.name || p.herdrName, p), role: p.role || '', color: p.color || '#888',
     title: m.title || m.question, question: m.question, context: m.context || [], said, body: '', options: m.options, menuId: m.id, terminalId: m.terminalId,
     notifyId: `menu:${p.herdrName}:${m.id}`, created: new Date(created || Date.now()).toISOString(), menu: true, floor, ...(m.stop ? { stop: true } : {}) };
 }
@@ -1089,7 +1119,7 @@ async function answerStop(name, menu, digit, body) {
 // Why a message did not reach someone, in words the owner can act on: "not running" only when that is the case.
 function notSent(name, stderr) {
   const a = state.agents.find((x) => x.herdrName === name) || (admin && admin.herdrName === name ? admin : null);
-  const who = a ? shortName(a.name || name) : name;
+  const who = a ? shortName(a.name || name, a) : name;
   if (a && a.status === 'offline') return `${who} is not running in Herdr`;
   if (a && a.status === 'blocked') return `${who} is waiting on a question in the terminal${a.menu ? ` ("${clip(oneLine(a.menu.title || a.menu.question), 80)}")` : ''}: answer it first (For you or Live screen), then send again`;
   return clip(oneLine(stderr) || `could not send to ${who}`, 240);
@@ -1158,7 +1188,7 @@ function remoteOk(req, host) {
 }
 
 // What waits for __OWNER__ in every office, and the phone notifications (hub.mjs).
-const hub = createHub({ port: PORT, teamDir: TEAM_DIR, stuck: () => [...state.agents.filter((x) => x.status === 'blocked'), ...(admin && admin.status === 'blocked' && admin.menu ? [admin] : [])], agents: () => state.agents, theme: themeSetting });
+const hub = createHub({ port: PORT, teamDir: TEAM_DIR, stuck: () => [...state.agents.filter((x) => x.status === 'blocked'), ...(admin && admin.status === 'blocked' && admin.menu ? [admin] : [])], agents: () => state.agents, report: AWAY && AWAY.report });
 
 const term = createTerm({ teamDir: TEAM_DIR, owner: '__OWNER__' }); // the room's terminal (term.mjs): the owner's page only
 
@@ -1167,12 +1197,6 @@ const term = createTerm({ teamDir: TEAM_DIR, owner: '__OWNER__' }); // the room'
 // pass the remote.json login check.
 const PROXY_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'forwarded', 'via', 'tailscale-user-login', 'tailscale-user-name', 'tailscale-user-profile-pic', 'tailscale-headers-info', 'tailscale-app-capabilities'];
 const proxied = (req) => PROXY_HEADERS.some((h) => req.headers[h] !== undefined);
-// Came in through the door of another building of the owner's (peer-link.mjs, team-peer own): the way back there.
-const backOf = (req) => {
-  const port = String(req.headers['x-peer-back'] || ''); if (!/^\d{2,5}$/.test(port)) return 'null';
-  let name = ''; try { name = decodeURIComponent(String(req.headers['x-peer-back-name'] || '')).slice(0, 60); } catch { /* not a name */ }
-  return JSON.stringify({ port: Number(port), name }).replace(/</g, '\\u003c');
-};
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
   const host = String(req.headers.host || '');
@@ -1181,11 +1205,11 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
   try {
     if (p === '/' || p === '/index.html') {
-      const html = withFloors(await fs.readFile(path.join(ROOT, 'public', 'index.html'), 'utf8')).replace('%%OFFICE_TOKEN%%', TOKEN).replace('%%OFFICE_THEME%%', (await themeSetting()).effective).replace('%%OFFICE_BACK%%', backOf(req));
+      const html = withFloors(await fs.readFile(path.join(ROOT, 'public', 'index.html'), 'utf8')).replace('%%OFFICE_TOKEN%%', TOKEN).replace('%%OFFICE_THEME%%', (await themeSetting()).effective);
       res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-store' });
       return res.end(html);
     }
-    if (p === '/health') return json(res, 200, { ok: true, app: 'team-office' });
+    if (p === '/health') return json(res, 200, { ok: true, app: 'team-office', ...(AWAY ? AWAY.health() : {}) });
     if (p.startsWith('/vendor/three/')) {
       const rel = p.slice('/vendor/three/'.length);
       if (!/^(build|examples\/jsm)\//.test(rel)) return json(res, 403, { error: 'forbidden' });
@@ -1195,10 +1219,11 @@ const server = http.createServer(async (req, res) => {
 
     const token = req.headers['x-office-token'] || url.searchParams.get('token');
     if (token !== TOKEN) return json(res, 401, { error: 'bad token' });
+    if (AWAY && !AWAY.here(p)) return AWAY.pass(req, res, url); // the room's own: its server, on its machine, answers
     if (await hub.route(req, res, p)) return;
     if (await term.route(req, res, p, url)) return;
 
-    if (p === '/api/skills' || p === '/api/skills/focus') { // the floor's highlighted skills: the owner's page only (the guest listener refuses it)
+    if (p === '/api/skills' || p === '/api/skills/focus') { // the floor's highlighted skills: the owner's page only
       const team = await loadTeam().catch(() => null), people = team ? team.personas.length : 0;
       if (req.method === 'GET' && p === '/api/skills') {
         const catalogue = await skillCatalogue(url.searchParams.has('refresh')), f = await readFocus(TEAM_DIR);
@@ -1223,6 +1248,15 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, focus: saved.focus.skills, updatedAt: saved.focus.updatedAt, people, protocolChanged: saved.protocolChanged, told });
     }
     if (p === '/api/state') return json(res, 200, state);
+    // The board of a jobs floor (jobs-api.mjs, docs/jobs.md): /api/jobs with no name, and the owner's writes under it.
+    // /api/jobs?name= was there first and stays: one person's commands, below.
+    if ((p === '/api/jobs' && !url.searchParams.has('name')) || p.startsWith('/api/jobs/')) {
+      let team = {}; try { team = await loadTeam(); } catch { /* an unreadable team.json: no board */ }
+      await jobsRoute(req, res, p, { teamDir: TEAM_DIR, team, owner: '__OWNER_ID__', poke: pokeStarter });
+      if (req.method === 'POST') scheduleRefresh();
+      return;
+    }
+    if (await shapeRoute(req, res, p, { teamDir: TEAM_DIR, changed: scheduleRefresh })) return; // people or computers (shape.mjs)
     if (p === '/api/jobs') { // one person's commands now, with their logs' last lines: the chat's "Now" strip asks while it is open
       const name = url.searchParams.get('name') || '';
       if (!state.agents.some((x) => x.herdrName === name)) return json(res, 404, { error: 'nobody by that name on this floor' });
@@ -1266,6 +1300,8 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, at: prs.at, error: prs.error });
     }
     if (req.method === 'GET' && p === '/api/cards') return json(res, 200, await cardList(await loadTeam()));
+    // The wall of a jobs floor: the board it tracks, by status (wall-api.mjs). A classic floor gets no columns and keeps its board by person.
+    if (req.method === 'GET' && p === '/api/wall') return json(res, 200, await wall.read(await loadTeam(), { project: url.searchParams.get('project') || '', view: url.searchParams.get('view') || '' }));
     if (req.method === 'GET' && p === '/api/usage') { // the Usage panel: numbers only (usage.mjs)
       const u = usageNow(), team = await loadTeam(), mine = new Set(team.personas.map((x) => x.herdrName));
       const open = Object.entries(jira.byLabel || {}).filter(([who]) => mine.has(who)).flatMap(([, l]) => l);
@@ -1353,8 +1389,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-await refresh();
-setInterval(refresh, 2500).unref();
+if (!AWAY) { await refresh(); setInterval(refresh, 2500).unref(); } // a room on another machine: its state is its own server's
 setInterval(() => { for (const res of clients) send(res, ': ping\n\n'); }, 20000).unref();
 // A second copy must not touch anything (above all its floor's token file).
 server.on('error', (e) => {
@@ -1363,6 +1398,6 @@ server.on('error', (e) => {
 });
 server.listen(PORT, HOST, async () => {
   await fs.writeFile(path.join(ROOT, `.token-${PORT}`), TOKEN, { mode: 0o600 }); // one per floor: they all run from this folder
-  followEvents();
+  if (!AWAY) followEvents();
   console.log(`Team Office → http://${HOST}:${PORT}`);
 });

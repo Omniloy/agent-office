@@ -14,7 +14,10 @@ unless it catches someone; then it sends ONE message to the floor's lead (or to 
                             office-restart call this.
 
 Every floor is watched: every floor in the registry (office-floors, ~/.omniloy-team/floors.json), Claude and Codex
-people alike. Someone is caught when they have not been working for `idleAfter` seconds AND
+people alike. The one exception is a floor in jobs mode (team.json "mode": "jobs", docs/jobs.md): its work is a board
+of jobs run by team-starter, nobody there holds a card, and it gets no nudge, check-in or stuck-work list; messages
+already queued for its people are still typed in.
+Someone is caught when they have not been working for `idleAfter` seconds AND
   - they hold cards that are not marked waiting, or
   - a teammate's request addressed to them is still open.
 The lead is also caught when
@@ -82,11 +85,14 @@ def rj(p, d):
     try: return json.load(open(p))
     except Exception: return d
 def cfg(): return {**DEF, **rj(f"{T}/watch-config.json", {})}
-def floors(): return [(d, tj) for d, tj, _ in L.teams()]   # every floor of floors.json
-def people(fl): return {n: {"name": p["name"].split(" ")[0], "lead": p["lead"], "team": p["team"], "dir": p.get("dir") or "",
+def floors(): return [(d, tj) for d, tj, _ in L.teams(machines=False) if tj.get("mode") != "jobs"]   # every floor of floors.json but those in jobs mode (team-starter runs them) and the rooms on another machine (their people are not this computer's: docs/machines.md)
+def people(fl):
+    """Everyone on the watched floors (`fl`)."""
+    dirs = {d for d, _ in fl}
+    return {n: {"name": p["name"].split(" ")[0], "lead": p["lead"], "team": p["team"], "dir": p.get("dir") or "",
                               "slug": p.get("slug") or n, "temp": bool(p.get("temp")),
                               "role": str(p.get("role") or "").split("\u00b7")[0].strip().lower(),   # "Verification · temp · Opus" is Verification
-                              "over": bool(p.get("temp")) and p.get("state") in ("done", "leaving")} for n, p in L.people().items()}
+                              "over": bool(p.get("temp")) and p.get("state") in ("done", "leaving")} for n, p in L.people().items() if p.get("dir") in dirs}
 def mins(s): return f"{int(s // 60)} min" if s >= 60 else f"{int(s)} s"
 def in_hours(c):
     h = c.get("hours")
@@ -474,11 +480,6 @@ def flush_outbox():
     """Type in what the outbox holds for people who were on a menu or not running; report once what waited 2 days."""
     try:
         for n, r in L.flush().items(): print(f"{datetime.datetime.now():%H:%M:%S} outbox {n}: {r}", flush=True)
-        pending = os.path.exists(f"{L.SHARED}/peer-outbox.json") or any((p or {}).get("tells") for p in ((L.read_quiet(f"{L.SHARED}/peers.json", {}) or {}).get("peers") or {}).values())
-        if pending:   # answers or connection changes for another building that waited for the link
-            r = subprocess.run([f"{BIN}/team-peer", "flush"], capture_output=True, text=True, timeout=120)
-            for ln in (r.stdout + r.stderr).strip().splitlines():
-                if "still waiting" not in ln: print(f"{datetime.datetime.now():%H:%M:%S} peer answer {ln}", flush=True)
         RUN["flushedAt"] = int(time.time() * 1000)
         for n, (k, since) in L.overdue().items():   # held for days (the person is not running): __OWNER__ hears it once
             lead = (L.people(admin=True).get(n) or {}).get("lead") or n

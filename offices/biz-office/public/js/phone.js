@@ -14,7 +14,7 @@ function start() {
   const click = (sel) => { const b = $(sel); if (b) b.click(); return !!b; };
   // The other offices run on this same machine, one port each.
   const OFFICES = (Array.isArray(window.__FLOOR_LIST__) ? window.__FLOOR_LIST__ : []).map((f) => [f.name, Number(f.port)]); // the floor registry (hub.mjs floorList)
-  if (!window.__GUEST__ && !OFFICES.some(([, p]) => String(p) === location.port)) OFFICES.push([document.title || 'This floor', Number(location.port)]);
+  if (!OFFICES.some(([, p]) => String(p) === location.port)) OFFICES.push([document.title || 'This floor', Number(location.port)]);
   const ICON = {
     office: '<path d="M3 10.5 12 4l9 6.5V20H3z"/><path d="M9.5 20v-6h5v6"/>',
     team: '<circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5c.6-3.3 3-5 6-5s5.4 1.7 6 5"/><circle cx="17.2" cy="9.5" r="2.4"/><path d="M17 14.6c2.3.2 3.7 1.7 4.2 4.4"/>',
@@ -89,11 +89,12 @@ function start() {
     const opened = Object.keys(now).find((k) => now[k] && !was[k]);
     if (opened) { // something the page opened by itself (a tap on a desk, a toast): close whatever else is up
       if (mine && !(opened === 'card' && mine === 'board')) { mine = null; Object.values(sheets).forEach((s) => s.classList.remove('on')); }
+      if (office().jobs && office().jobs.isOpen()) office().jobs.close();
       for (const k of Object.keys(now)) if (k !== opened && now[k] && !(opened === 'card' && k === 'person')) { shut[k](); now[k] = isUp[k](); }
     }
     was = now;
     if (el.panel && !now.person && el.panel.classList.contains('full')) el.panel.classList.remove('full'); // only when it changes: writing a class always wakes the observer
-    const active = now.inbox || now.reqs ? 'you' : now.card || mine === 'board' ? 'board' : now.person || mine === 'team' ? 'team' : now.feed || mine === 'more' || mine === 'offices' ? 'more' : 'office';
+    const active = office().jobs && office().jobs.isOpen() ? 'board' : now.inbox || now.reqs ? 'you' : now.card || mine === 'board' ? 'board' : now.person || mine === 'team' ? 'team' : now.feed || mine === 'more' || mine === 'offices' ? 'more' : 'office';
     bar.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.t === active));
     // The room: leave it centred in what the person sheet does not cover; stop drawing it when nothing of it shows.
     const w = office().world, half = now.person && !el.panel.classList.contains('full') && !root.classList.contains('typing') && innerHeight > innerWidth;
@@ -122,6 +123,9 @@ function start() {
     const t = b.dataset.t;
     if (office().chat && office().chat.isOpen()) office().chat.close(); // the chat is a sheet like the others: one at a time
     if (t !== 'floors' && office().floors && office().floors.hide && document.querySelector('#floors.on')) office().floors.hide(); // the building covers the room: any other tab leaves it first
+    const jobs = office().jobs; // a jobs floor (board.js): its Board tab is the board of jobs; `cards` asks for the list of cards all the same
+    if (jobs && jobs.isOpen() && (t !== 'board' || e.detail === 'cards')) jobs.close();
+    if (t === 'board' && jobs && jobs.on() && e.detail !== 'cards') { open(null); for (const k of Object.keys(isUp)) if (isUp[k]()) shut[k](); jobs.toggle(); return sync(); }
     if (t === 'office') { open(null); for (const k of Object.keys(isUp)) if (isUp[k]()) shut[k](); click('#btn-home'); }
     else if (t === 'you' && !has.inbox()) { // no For you panel in this office: its list of requests comes up as the sheet
       const box = $('#requests'), on = !isUp.reqs();

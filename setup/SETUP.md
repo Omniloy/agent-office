@@ -38,7 +38,7 @@ Run these and keep the answers:
 - If `~/.omniloy-office/install.json` exists, this is an **update**: go to "Updating an existing install".
 - If team folders exist but `install.json` does not, stop and ask: someone set this up by hand, and the installer
   will keep their team folders but replace apps, tools and panels.
-- Check ports 4317, 5317 (its guest listener) and 4340 are free or already ours: `lsof -nP -iTCP:4317 -sTCP:LISTEN` (same for the
+- Check ports 4317 and 4340 are free or already ours: `lsof -nP -iTCP:4317 -sTCP:LISTEN` (same for the
   others). If another program holds one, stop and ask.
 
 ## Step 2. Ask the decisions
@@ -53,7 +53,7 @@ Ask these in one go (use your question tool if you have one). Skip what step 1 a
 | 4 | Do they use Jira for the dev work? | If yes: site URL, their Atlassian email, and for each project a name, the Jira project key and the GitHub repos (`org/repo`). If no: cards live locally and Jira steps are skipped. |
 | 6 | Do they want the office on their phone? | Needs Tailscale (free for personal use; a company network needs an invite from its admin). |
 | 7 | Do they want to talk to the office by voice? | Local transcription. On Apple Silicon with 16 GB it downloads about 2 GB. |
-| 8 | Is there another computer (a server, a second Mac) whose terminals they want inside Herdr? | Needs ssh access to it already working. If that computer has its own agent office, the two can also show up to each other as buildings (step 11). An office installed on such a connected machine gets only the Dev floor: `"machine": "connected"` in its config (`SETUP-linux.md`, "A connected machine"). |
+| 8 | Is there another computer (a server, a second Mac) whose terminals they want inside Herdr? | Needs ssh access to it already working. An office installed on such a connected machine gets only the Dev floor: `"machine": "connected"` in its config (`SETUP-linux.md`, "A connected machine"). |
 | 9 | Do they want the optional **Miscelaneous floor** (port 4322): a verification-first dev team on a local board, the reference floor for mstack (our version of Lauren Tan's pstack, which every floor runs)? | Only with Claude Code. If yes: `"floors": ["misc"]` in the config, then the section "Miscelaneous floor (optional)" after step 11. Its people names (ines, gonzalo, lorena, alvaro) cannot be the owner id. |
 
 ### Claude Code, Codex or both
@@ -111,7 +111,7 @@ What the installer did (so you can tell the user): apps in `~/.omniloy-office`, 
 folders, the floor registry `~/.omniloy-team/floors.json` (the one list of floors every app and tool reads; on a
 computer that already runs floors the repo does not know, it is not written and a `NOTE:` says how to write it), role
 instructions in `~/.claude/agents`, skills, Herdr panels and layout. With `--only-services` (the user's yes):
-`com.omniloy.artifacts`, `com.omniloy.peer-link` and `com.omniloy.watchdog` (started now). Only if the user also wants
+`com.omniloy.artifacts` and `com.omniloy.watchdog` (started now). Only if the user also wants
 it, `--only-services --login-resume` writes `com.omniloy.office-up`: it runs `office-up` at the next login, where it
 starts the floors and the watchdog and brings back the people who were running when the Mac went down, each in their
 own previous conversation (paid sessions), so they pick up where they were.
@@ -221,49 +221,20 @@ line ok, tell the user to open More > Voice in the office and switch the Speak b
    `hc machine login <name>` in their terminal. Herdr installs its core on that machine.
 3. In Herdr, a new space can now be created on that machine (New space, pick the machine). Its terminals keep
    running there when the Mac sleeps.
-4. The office teams themselves run on the Mac where this repo is installed. Agents started in a space on the
-   other machine are ordinary Herdr agents: they appear in Herdr, not at a desk in the office.
-
-### Two offices as two buildings
-
-If the other computer runs its own agent office (this repo installed there too), the two show up to each other as
-**buildings**: zoom out past the building view to the city, tap the other building, and visit its floors as a guest.
-A guest sees the room but no screens, chats or cards, and can write only to that floor's lead: the message becomes
-a request there and the answer comes back. Agents of the two buildings can talk the same way once both owners agree.
-
-1. Both computers have the office installed and their floors running, and step 11 above is done on the computer
-   that links (machine added in Herdr, `ssh <name>` works without a prompt). Nothing else is opened: every floor
-   has a guest listener on its port + 1000 on 127.0.0.1 only, and the link is ssh tunnels between those.
-2. Give each building a name, on each computer: `team-peer me --name "Ana's office" --owner Ana`.
-3. The link itself is `com.omniloy.peer-link`, installed by `install.py` (it runs
-   `~/.omniloy-office/team-office/peer-link.mjs`, log `~/.omniloy-team/logs/peer-link.log`). It looks at Herdr's
-   connected machines every 30 seconds and links to each one that has an office. Only the computer whose Herdr
-   lists the other machine needs it; the link works in both directions.
-4. Verify: `team-peer ls` on both sides names the other building and its floors, and the log says `linked to
-   <machine>`. In the office, the city view shows the other building.
-5. Connecting agents is the two owners' decision (**ASK**), never yours: one side presses Connect in the
-   Connections screen (under More on the phone, in the top bar on a computer) or runs `team-peer request <building>`;
-   the other side gets a request in the office and accepts (`team-peer accept <building>`). After that:
-   - `team-peer pause <building>` / `resume` stops and restarts the exchange without disconnecting;
-   - `team-peer disconnect <building>` ends it;
-   - `team-peer floor <building> <your floor port> on|off share|noshare` decides, per floor of yours, whether its
-     agents may talk with that building and whether its open requests are shown to (and answerable by) a visitor
-     from it. The same switches are in the Connections screen.
-6. Phone: with step 9 done, each foreign floor's door (ports from 7100 up, printed in the log) is also served
-   through Tailscale with the same `remote.json` check as the offices.
-
-The installer and its services are for macOS. On a Linux computer the same files work, but you place them and keep
-them running yourself: the floors (`PORT=4317 node server.mjs` in the app folder) under a service, and, only if
-that computer is the one whose Herdr lists the other machine, `node peer-link.mjs` too, for example as a systemd
-user unit with `ExecStart=<node> %h/.omniloy-office/team-office/peer-link.mjs`, `Restart=always` and
-`~/.local/bin` on its `PATH`. The floors are the ones in the floor registry, `~/.omniloy-team/floors.json`
-(`office-floors ls`; the installer writes it, `office-floors --help` documents it). More floors are built with
-`office-new-floor` (`office-new-floor --help`): a spec in, a preview first, then `--apply`.
+4. Agents started by hand in a space on the other machine are ordinary Herdr agents: they appear in Herdr, not at
+   a desk in the office.
+5. A floor of the office can run on that machine and still be a room like any other (`docs/machines.md`). Ask the
+   user whether they want that. If yes: `office-machine prepare <name>` puts this computer's tools and office app
+   there and lists what is missing (`hc`, `node` 22.5 or later, `python3`; it installs none of them, so help the
+   user install what it lists on that machine and run `office-machine status <name>` until it says prepared, same
+   version, nothing missing). Nothing else is installed there: no `install.py`, no background service. Rooms are
+   then created with the new-floor wizard, which asks on which machine.
 
 ## New floors: the wizard
 
 The user adds floors with the **new-floor wizard**, which asks the questions in `setup/new-floor-questions.json`
-(purpose, name, vibe, kind, people, layout, mstack, cards, colour, props), shows `office-new-floor`'s preview and builds only
+(purpose, name, vibe, kind, people, layout, mstack, cards, colour, props, and on which machine: this computer or
+one Herdr is connected to), shows `office-new-floor`'s preview and builds only
 after the user confirms it. It is in three places: **+ New floor** in the building view (on the phone too: the floor
 list's top button), Zeus's chat (teams/admin/HANDBOOK.md, "New floor wizard"), and the terminal:
 
@@ -376,5 +347,4 @@ People who are running keep their old instructions until their next session.
 | Owner id clashes with a persona | Pick another id in the config and rerun the installer before anything is started. |
 | The user's name was installed wrong | Fix `owner` in the config, delete nothing, rerun the installer: tools, apps and role files are rewritten. The three `PROTOCOL.md` and `team.json` files are kept, so edit the name in those by hand. |
 | An Intel Mac or 8 GB of memory | Everything works except the preferred voice engine; the voice guide picks a lighter one. |
-| `team-peer ls` says "No other buildings found" | The other machine must be `connected` in `hc machine ls` and have `~/.omniloy-team/building.json` (written when its floors start). Read `~/.omniloy-team/logs/peer-link.log`; `ssh <name>` must work without a prompt. |
 | A security tool blocks a command | Do not work around it. Tell the user what was blocked. |

@@ -194,15 +194,20 @@ export async function draftsRoute(req, res, p) {
         if (!text || text.length > 2000) { json(res, 400, { error: 'the question is empty or too long' }); return true; }
         args = ['ask', id, text];
       } else if (p.endsWith('/send')) {
-        args = ['send', id, '--by-owner']; // __OWNER__'s click in the popup; the Gmail draft goes out as it reads there
+        args = ['send', id, '--by-owner']; // __OWNER__'s click in the popup; the Gmail draft goes out as it reads there, a Slack draft is handed to an agent to post
       } else {
         if (!['sent', 'discarded'].includes(body.status)) { json(res, 400, { error: 'status must be sent or discarded' }); return true; }
         args = [body.status === 'sent' ? 'sent' : 'discard', id, '--by-owner'];
       }
       const r = await run(TEAM_DRAFT, args, { timeout: 90000 });
       cache.delete('fl' + id);
-      let made = null; if (r.ok && p.endsWith('/send')) try { const o = JSON.parse(r.stdout); made = { eventLink: String(o.eventLink || ''), meetLink: String(o.meetLink || '') }; } catch { /* a Gmail send prints no links */ }
-      json(res, r.ok ? 200 : 502, r.ok ? { ok: true, ...(made ? { made } : {}) } : { error: clip(oneLine(r.stderr || r.stdout), 240) }); return true;
+      let made = null, handed = null;
+      if (r.ok && p.endsWith('/send')) try {
+        const o = JSON.parse(r.stdout);
+        if (o.handed) handed = { by: String(o.handed), at: String(o.at || '') }; // a Slack draft: not out yet, an agent was asked to post it
+        else made = { eventLink: String(o.eventLink || ''), meetLink: String(o.meetLink || '') };
+      } catch { /* a Gmail send prints no links */ }
+      json(res, r.ok ? 200 : 502, r.ok ? { ok: true, ...(made ? { made } : {}), ...(handed ? { handed } : {}) } : { error: clip(oneLine(r.stderr || r.stdout), 240) }); return true;
     }
     json(res, 404, { error: 'not found' }); return true;
   } catch (e) { json(res, 500, { error: e.message }); return true; }

@@ -59,7 +59,6 @@ same && ok "hub.mjs lists Lab with the same fields (look derived the same way)" 
 
 # tools that list every floor's people see Lab's
 for t in team-ask team-card team-person team-temp team-watch team-artifact team-draft office-floor office-restart office-up office-floors; do ln -sf "$ROOT/bin/$t" "$B/$t"; done
-printf '#!/bin/sh\nexit 0\n' > "$B/team-peer"; chmod +x "$B/team-peer"
 printf '#!/bin/sh\n[ "$1" = ls ] && { echo "{\\"terminals\\": []}"; exit 0; }\nexit 0\n' > "$B/hc"; chmod +x "$B/hc"
 python3 "$B/team-person" ls 2>&1 | grep -q "Zed" && ok "team-person ls lists Lab's people" || no "team-person: $(python3 "$B/team-person" ls 2>&1 | tail -3)"
 python3 "$B/team-ask" note --from zed "registry test" >/dev/null 2>&1 && ok "team-ask knows Lab's people" || no "team-ask: $(python3 "$B/team-ask" note --from zed x 2>&1 | tail -1)"

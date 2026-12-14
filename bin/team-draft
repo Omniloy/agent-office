@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """team-draft: the one list of outgoing messages the team has drafted for __OWNER__ (~/.omniloy-biz/drafts.json).
-Anyone on any floor adds them; __OWNER__ reads, edits and sends them from For you in every office. Nothing here sends anything.
+Anyone on any floor adds them; __OWNER__ reads, edits and sends them from For you in every office. No agent sends on its own:
+email and calendar go out through Google on __OWNER__'s Send, and a Slack draft is then handed to one agent to post.
 
 Agents (register EVERY message you propose in __OWNER__'s name, right after you create it):
   team-draft add --from <you> --channel gmail|whatsapp|slack --to "Name <address or chat>" (--body-file FILE | --body "text")
@@ -20,18 +21,26 @@ Agents (register EVERY message you propose in __OWNER__'s name, right after you 
   team-draft body <id> --body-file FILE         you rewrote the text yourself
   team-draft synced <id> [--draft-id <new id>]  the external draft (Gmail/WhatsApp box) now matches the text here
   team-draft note <id> --from <you> "text"      answer __OWNER__'s question about a draft, or tell him something about it
-  team-draft sent <id> | team-draft discard <id>
+  team-draft sent <id> [--from <you>] | team-draft discard <id>
+  team-draft unsend <id> --from <you> "why"     you were handed a Slack draft to send (see `send`) and could not:
+                                                __OWNER__ sees why in the panel and can press Send again
 
 __OWNER__ (the Drafts panel calls these; agents never do):
   team-draft edit <id> --body-file FILE [--subject ".."]    his version; a Gmail draft is updated directly through the Gmail API
   team-draft send <id> --by-owner                         sends the Gmail draft as it reads here, marks it sent, tells the author
                                                             (calendar: creates the event and invites the guests, or answers the invitation)
+                                                            (slack: there is no Slack sign-in on this computer, so the sending is handed to
+                                                            one agent that can take a message right now: the author, else the lead of the
+                                                            author's floor, else the business lead. It gets the exact text in
+                                                            ~/.omniloy-biz/drafts-out/<id>.txt, posts it with its Slack tool and confirms
+                                                            with `sent`. The draft stays open, "being sent by <name>", until then. Nobody
+                                                            free: refused, nothing changes, nothing is queued for later)
   team-draft edit <id> --event-file FILE                    his version of a calendar draft (JSON: title, start, end, guests, optional, location, meet, description, response)
   team-draft event <id>                                     for the panel: what else is in his calendar at that time, and the invitation as it is now
   team-draft sync                                           marks drafts he already sent (or deleted) in Gmail
   team-draft ask <id> "question"                            goes to the author's terminal; the answer comes back with `note`
 """
-import sys, os, json, fcntl, subprocess, datetime, urllib.parse, re
+import sys, os, json, fcntl, subprocess, datetime, urllib.parse, re, time
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import teamlib as L
 D = os.path.expanduser("~/.omniloy-biz"); F = D + "/drafts.json"; HC = os.path.expanduser("~/.local/bin/hc")
@@ -133,9 +142,52 @@ def push(x):
     return ok, out
 def nudge(who, msg):
     if who in people(): L.deliver(who, msg, "team-draft")
+# A Slack draft is sent by an agent, on __OWNER__'s press of Send (there is no Slack sign-in here to send it with).
+OUT = D + "/drafts-out"   # the exact text to post, one file per draft being sent
+HOLD = 600                # seconds a hand-over keeps the draft: within them a second Send is refused, after them it can be handed again
+def out_file(x): return f'{OUT}/{x["id"]}.txt'
+def sending(x):
+    """The hand-over that holds this draft now ({by, at}), or None: none was made, or it is older than HOLD."""
+    s = x.get("sending")
+    try: return s if (datetime.datetime.now() - datetime.datetime.fromisoformat(s["at"])).total_seconds() < HOLD and s.get("by") else None
+    except Exception: return None
+def clear_sending(x):
+    x.pop("sending", None)
+    try: os.unlink(out_file(x))
+    except OSError: pass
+def hand_over(x):
+    """Ask one agent to post this Slack draft now. Returns the name, or exits with the reason and nothing changed."""
+    P = L.people(); before = (x.get("sending") or {}).get("by")
+    names = [before, x["from"], (P.get(x["from"]) or {}).get("lead"), team().get("lead")]   # whoever had it first: it knows whether it already went out
+    names = list(dict.fromkeys(n for n in names if n and n in P))
+    if not names: sys.exit(f'nobody on the floors can send draft #{x["id"]}: its author {x["from"]} is not on a floor and the business floor has no lead. Nothing was sent; copy the text and send it in Slack yourself.')
+    f = out_file(x); os.makedirs(OUT, mode=0o700, exist_ok=True); had = open(f, encoding="utf-8").read() if os.path.exists(f) else None
+    with open(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh: fh.write(x["body"].rstrip("\n") + "\n")
+    os.chmod(f, 0o600)
+    where = x["to"] + (f' (the chat "{x["chat"]}")' if x.get("chat") and x["chat"] != x["to"] else "") + (f', in the thread {x["thread"]}' if x.get("thread") else "")
+    again = (f' It was handed to {before} at {str((x.get("sending") or {}).get("at"))[11:16]} and never confirmed: look at that chat first, and if the message is already there do not send it again, only confirm it.'
+             if before else "")
+    tried = []; t0 = time.monotonic()   # the panel waits 90 s for this tool: every try together stays under that
+    for n in names:
+        left = 80 - (time.monotonic() - t0)
+        if left < 5: break
+        msg = (f'__OWNER__ pressed Send on Slack draft #{x["id"]} in the Drafts panel: that press is __OWNER__ asking you to send it. Post the text of {L.short(f)} to {where} in Slack now, with your Slack tool, '
+               f'exactly as the file reads: nothing added, nothing changed, not scheduled.{again} Then run `team-draft sent {x["id"]} --from {n}`. If it cannot be posted (the chat is not found, the tool refuses), '
+               f'do not try another way: run `team-draft unsend {x["id"]} --from {n} "why"` so that __OWNER__ sees it.')
+        t1 = time.monotonic(); wait = min(40, left); ok, why = L.send_now(n, msg, timeout=wait)
+        if ok: return n
+        tried.append(f"{n} is {why}")
+        if time.monotonic() - t1 >= wait:   # no answer at all: the message may still have reached them, so nobody else is asked (two people would post it twice)
+            tried[-1] = f"{n} did not answer in {int(wait)} s and may still have got the request: look at the chat in Slack before you press Send again"; break
+    if had is None: os.unlink(f)
+    else: open(f, "w", encoding="utf-8").write(had)
+    sys.exit(f'nobody can send draft #{x["id"]} in Slack right now: {"; ".join(tried)}. Nothing was sent or queued; try again later.')   # the panel shows 240 characters
 def line(x):
     flag = "" if x.get("synced", True) else "  [edited by __OWNER__, external draft not updated yet]"
     q = sum(1 for t in x.get("talk", []) if t["who"] == "__OWNER_ID__" and not t.get("answered"))
+    s = sending(x) if x["status"] == "open" else None
+    if s: flag += f'  [being sent in Slack by {s["by"]} since {s["at"][11:16]}]'
+    elif x["status"] == "open" and x.get("sendError"): flag += "  [could not be sent in Slack: see show]"
     return f'#{x["id"]:<3} {x["status"]:9} {x["channel"]:8} {x["from"]:7} to {x["to"][:34]:34} {(x.get("subject") or x["body"].splitlines()[0])[:50]}{flag}{"  [" + str(q) + " question(s) waiting]" if q else ""}'
 
 a = sys.argv[1:]
@@ -181,9 +233,9 @@ elif cmd == "ls":
     rows = [x for x in d["drafts"] if ("all" in o or x["status"] == "open") and (not isinstance(o.get("from"), str) or x["from"] == o["from"])]
     print("\n".join(line(x) for x in rows) or "no drafts")
 elif cmd == "show":
-    x = get(d, rest[0]); print(json.dumps({**x, "link": link(x)}, indent=1, ensure_ascii=False))
+    x = get(d, rest[0]); print(json.dumps({**x, "link": link(x), "sending": sending(x), **({"sendingBefore": x["sending"]} if x.get("sending") and not sending(x) else {})}, indent=1, ensure_ascii=False))
 elif cmd == "json":   # for the office
-    rows = [{**x, "link": link(x)} for x in d["drafts"] if x["status"] == "open" or "all" in o]
+    rows = [{**x, "link": link(x), "sending": sending(x) if x["status"] == "open" else None} for x in d["drafts"] if x["status"] == "open" or "all" in o]
     try: sig = json.load(open(D + "/signature.json", encoding="utf-8"))
     except Exception: sig = None
     print(json.dumps({"drafts": rows, "signature": sig}, ensure_ascii=False))
@@ -208,9 +260,23 @@ elif cmd == "note":
         if t["who"] == "__OWNER_ID__": t["answered"] = True
     x["talk"].append({"who": who, "text": rest[1], "ts": now()}); x["updated"] = now(); save(d); print("ok")
 elif cmd in ("sent", "discard"):
-    x = get(d, rest[0]); x["status"] = "sent" if cmd == "sent" else "discarded"; x["updated"] = now(); save(d)
+    x = get(d, rest[0]); s = sending(x) if x["status"] == "open" else None
+    if cmd == "discard" and s: sys.exit(f'draft #{x["id"]} is being sent in Slack by {s["by"]} since {s["at"][11:16]}: it may already be there. Wait for {s["by"]} to confirm, or mark it as sent.')
+    poster = ""
+    if cmd == "sent" and x["status"] == "open" and x["channel"] == "slack" and (x.get("sending") or isinstance(o.get("from"), str)):   # the agent it was handed to posted it (or the owner says it is out)
+        poster = "" if "by-owner" in o else str(o["from"] if isinstance(o.get("from"), str) else x["sending"].get("by") or "")
+        x["sentAt"] = now(); x["sentFrom"] = f"slack, by {poster}" if poster else "slack"
+    clear_sending(x); x.pop("sendError", None)
+    x["status"] = "sent" if cmd == "sent" else "discarded"; x["updated"] = now(); save(d)
+    if poster and poster != x["from"]: nudge(x["from"], f'FYI: __OWNER__ pressed Send on your Slack draft #{x["id"]} (to {x["to"]}) and {poster} posted it, as it read in the Drafts panel. Record the contact where it belongs and do not send or draft it again.')
     if "by-owner" in o: nudge(x["from"], f'__OWNER__ marked draft #{x["id"]} (to {x["to"]}) as {x["status"]}. ' + ("Record the contact where it belongs." if cmd == "sent" else "Do not propose it again unless something changes."))
     print("ok")
+elif cmd == "unsend":   # the agent that was handed a Slack draft could not post it
+    x = get(d, rest[0]); who = o.get("from") if isinstance(o.get("from"), str) else sys.exit("--from is required")
+    why = " ".join(rest[1:]).strip() or sys.exit('say why: team-draft unsend <id> --from <you> "why"')
+    if x["status"] != "open": sys.exit(f'draft #{x["id"]} is already {x["status"]}')
+    if not x.get("sending"): sys.exit(f'draft #{x["id"]} was not handed to anyone to send')
+    clear_sending(x); x["sendError"] = {"by": who, "at": now(), "text": why[:400]}; x["updated"] = now(); save(d); print("ok")
 elif cmd == "edit" and get(d, rest[0])["channel"] == "calendar":
     x = get(d, rest[0]); e = json.load(open(os.path.expanduser(o["event-file"]), encoding="utf-8"))
     if x["status"] != "open": sys.exit(f'draft #{x["id"]} is already {x["status"]}')
@@ -220,10 +286,12 @@ elif cmd == "edit" and get(d, rest[0])["channel"] == "calendar":
     if x.get("kind") != "rsvp" and "description" in e: x["body"] = str(e["description"]).strip()
     tidy(x); x["edited"] = True; x["updated"] = now(); save(d); print("ok")
 elif cmd == "edit":
-    x = get(d, rest[0]); x["body"] = body_of(o)
+    x = get(d, rest[0]); s = sending(x) if x["status"] == "open" else None
+    if s: sys.exit(f'draft #{x["id"]} is being sent in Slack by {s["by"]} since {s["at"][11:16]}: its text can no longer change')
+    x["body"] = body_of(o); x.pop("sendError", None)
     if isinstance(o.get("subject"), str): x["subject"] = o["subject"]
     x["body"] = normal(x["body"]) if x["channel"] == "gmail" else x["body"]
-    x["edited"] = True; x["synced"] = x["channel"] == "whatsapp" and bool(x.get("phone")); x["updated"] = now()
+    x["edited"] = True; x["synced"] = (x["channel"] == "whatsapp" and bool(x.get("phone"))) or (x["channel"] == "slack" and not x.get("draftId")); x["updated"] = now()
     if x["channel"] == "gmail" and x.get("draftId"):
         ok, out = push(x); x["synced"] = ok
         if not ok: x["syncError"] = str(out)
@@ -251,7 +319,13 @@ elif cmd == "send":
                     + f'. Read it with `team-draft show {x["id"]}` if a reply needs the link' + (" (meetLink is the video call)" if x["meetLink"] else "") + ". Do not create it again.")
         x["status"] = "sent"; x["sentAt"] = now(); x["sentFrom"] = "app"; x["updated"] = now(); save(d); nudge(x["from"], said)
         print(json.dumps({"sent": True, "eventLink": x.get("eventLink", ""), "meetLink": x.get("meetLink", "")})); sys.exit()
-    if x["channel"] != "gmail" or not x.get("draftId"): sys.exit("only Gmail drafts linked to a real Gmail draft can be sent from here; open the app for this one")
+    if x["channel"] == "slack":
+        s = sending(x)
+        if s: sys.exit(f'draft #{x["id"]} is already being sent in Slack by {s["by"]} since {s["at"][11:16]}. It leaves this list when {s["by"]} confirms; if it is already in Slack, mark it as sent.')
+        by = hand_over(x)   # exits when nobody can take it now
+        x["sending"] = {"by": by, "at": now()}; x.pop("sendError", None); x["updated"] = now(); save(d)
+        print(json.dumps({"sent": False, "handed": by, "at": x["sending"]["at"]})); sys.exit()
+    if x["channel"] != "gmail" or not x.get("draftId"): sys.exit("only Gmail drafts linked to a real Gmail draft, Slack drafts and calendar drafts can be sent from here; open the app for this one")
     if not x.get("synced", True):
         ok, out = push(x)
         if not ok: sys.exit(f"could not update the Gmail draft before sending: {out}")

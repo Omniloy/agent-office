@@ -1970,7 +1970,7 @@ export default {
     const base = new THREE.Color((a && a.color) || '#14a39a'), hsl = {};
     base.getHSL(hsl);
     const scrub = new THREE.Color().setHSL(hsl.h, Math.min(0.55, hsl.s * 0.75), 0.5);
-    if (!role) { // a visitor from another building: own clothes, a VISITA badge and blue shoe covers
+    if (!role) { // a visitor from another floor: own clothes, a VISITA badge and blue shoe covers
       const vt = k.my.visT || (k.my.visT = tex(k, 64, 96, (c) => { c.fillStyle = '#ffffff'; c.fillRect(0, 0, 64, 96); c.fillStyle = '#f59e0b'; c.fillRect(0, 0, 64, 30); txt(c, 'VISITA', 32, 16, '800 15px system-ui', '#ffffff', 'center'); c.fillStyle = '#cfd6dc'; c.fillRect(10, 40, 44, 8); c.fillRect(10, 56, 34, 8); }).tex);
       const bdg = plane(0.09, 0.135, new THREE.MeshStandardMaterial({ map: vt, roughness: 0.5 })); bdg.position.set(0.13, 0.48, 0.225); ch.upper.add(bdg);
       const cover = mc(k, 0x7fb2e5, { roughness: 0.9 });

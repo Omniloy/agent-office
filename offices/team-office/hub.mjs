@@ -14,7 +14,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createPeers } from './peers.mjs';
+import { createVisits } from './visits.mjs';
 import { menuInstance, parseMenu } from './menu.mjs';
 import { menuOrStop } from './stop.mjs';
 import { draftsRoute } from './drafts-api.mjs';
@@ -29,6 +29,9 @@ export const fromOwner = (typed) => (/^[/$][A-Za-z]/.test(typed) || typed.starts
 
 const APP = path.dirname(fileURLToPath(import.meta.url)); // this office app's folder
 const HOME = os.homedir(), SHARED = path.join(HOME, '.omniloy-team'), PUSH = path.join(SHARED, 'push');
+// The office's tools are the installed ones (~/.local/bin). OFFICE_TOOLS names a folder to look in first: an office run from
+// a working copy of the repo (a trial of a change, a test) then uses that copy's tools, and the installed one for the rest.
+const tool = (n) => { const d = process.env.OFFICE_TOOLS; return d && existsSync(path.join(d, n)) ? path.join(d, n) : path.join(HOME, '.local', 'bin', n); };
 const DRAFTS = path.join(HOME, '.omniloy-biz', 'drafts.json'); // team-draft's list (bin/team-draft)
 // The floors of this computer: the floor registry ~/.omniloy-team/floors.json (`office-floors`, which also documents
 // the format: [{ "name", "port", "dir", "app", "kind", "color", "look", "optional", ... }]). Without it, the built-in
@@ -69,10 +72,10 @@ export function floorList() {
     // the rest of the look goes through as it is (dark: the night room floors.js draws; props, ...), colours as numbers
     const rest = Object.fromEntries(Object.entries(o.look).filter(([k, v]) => !['floor', 'wall', 'line'].includes(k) && ['string', 'number', 'boolean'].includes(typeof v)));
     if ('dark' in rest) { if (rest.dark) rest.dark = true; else delete rest.dark; }
-    return { ...rest, name: o.name, port: String(o.port), kind: o.kind, floor: num(o.look.floor), wall: num(o.look.wall), line: num(o.look.line), desks: Math.max(1, Math.min(8, n)) };
+    return { ...rest, name: o.name, port: String(o.port), kind: o.kind, floor: num(o.look.floor), wall: num(o.look.wall), line: num(o.look.line), desks: Math.max(1, Math.min(8, n)), ...(o.machine ? { machine: String(o.machine) } : {}) }; // machine: the room runs on another one (docs/machines.md)
   });
 }
-// Fill in the page's floor placeholders (server.mjs of both apps, and the guest page in peers.mjs).
+// Fill in the page's floor placeholders (server.mjs of both apps).
 export const withFloors = (html) => html.replace('%%OFFICE_FLOORS%%', JSON.stringify(OFFICES.map((o) => String(o.port)))).replace('%%OFFICE_FLOOR_LIST%%', JSON.stringify(floorList()));
 const readFileSafe = (f) => { try { return Date.now() - JSON.parse(readFileSync(f, 'utf8')).ts < 30_000; } catch { return false; } }; // another floor is alive: it wrote its report lately
 const readJson = async (f, dflt) => { try { return JSON.parse(await fs.readFile(f, 'utf8')); } catch { return dflt; } };
@@ -98,7 +101,7 @@ async function withLock(file, fn) {
 }
 
 // ---------------------------------------------------------------- who works where
-const shortName = (n) => { const m = /^(\S+) (\d+) \(temp\)/.exec(String(n)); return m ? `${m[1]} ${m[2]}` : String(n).split(' ')[0]; }; // a temp keeps its number: "Nora 3"
+const shortName = (n, p) => { if (p && p.worker) return String(n); const m = /^(\S+) (\d+) \(temp\)/.exec(String(n)); return m ? `${m[1]} ${m[2]}` : String(n).split(' ')[0]; }; // a temp keeps its number: "Nora 3"; a worker of a jobs floor (p.worker) is called by its job's label, whole
 let people = { at: 0, by: {} };
 // What a floor's own scripts send (a check that runs on a timer, a sync): a floor says how to tell them in
 // <floor>/senders.json, a list of { "starts": "the words such a message opens with", "name": "the name the chat shows" }.
@@ -109,7 +112,7 @@ async function whoIsWho() {
   const by = {};
   for (const o of OFFICES) {
     const team = await readJson(path.join(HOME, o.dir, 'team.json'), null), temps = await readJson(path.join(HOME, o.dir, 'temps.json'), []);
-    for (const p of [...((team && team.personas) || []), ...(Array.isArray(temps) ? temps : [])]) if (p && p.herdrName && !by[p.herdrName]) by[p.herdrName] = { port: o.port, name: shortName(p.name || p.herdrName), color: p.color || '#888' };
+    for (const p of [...((team && team.personas) || []), ...(Array.isArray(temps) ? temps : [])]) if (p && p.herdrName && !by[p.herdrName]) by[p.herdrName] = { port: o.port, name: shortName(p.name || p.herdrName, p), color: p.color || '#888' };
   }
   const own = [];
   for (const o of OFFICES) for (const x of await readJson(path.join(HOME, o.dir, 'senders.json'), [])) if (x && typeof x.starts === 'string' && x.starts.trim() && typeof x.name === 'string' && x.name.trim()) own.push({ starts: x.starts, name: x.name.trim().slice(0, 40) });
@@ -121,7 +124,7 @@ async function whoIsWho() {
 // The answer to a spoken message. Claude Code keeps a log of each session: find the message there and return the
 // text written after it. Anything else (Codex) falls back to what is on the terminal screen.
 const replyAt = new Map(); // `${name}:${message}` -> { file, pos } once the message has been found in a log
-const hcOut = (args) => new Promise((resolve) => execFile(path.join(HOME, '.local', 'bin', 'hc'), args, { timeout: 15_000, maxBuffer: 8e6 }, (err, out) => resolve(err ? '' : String(out))));
+const hcOut = (args) => new Promise((resolve) => execFile(tool('hc'), args, { timeout: 15_000, maxBuffer: 8e6 }, (err, out) => resolve(err ? '' : String(out))));
 async function readFrom(file, pos) {
   const fh = await fs.open(file, 'r');
   try { const { size } = await fh.stat(), buf = Buffer.alloc(Math.max(0, size - pos)); await fh.read(buf, 0, buf.length, pos); return buf; } finally { await fh.close(); }
@@ -228,7 +231,7 @@ const TOOLS = [
 ];
 const MATES = [ // [how it opens (the name is the first group), what it came through]
   [/^[A-Z][A-Z0-9]*-\d+ is yours now, from ([^\s:]+):/, 'card hand-over'],
-  [/^(\S+?)(?: \(from another building\))? left you request #\d+/, 'request'],
+  [/^(\S+?) left you request #\d+/, 'request'],
   [/^(?:FYI, )?(\S+) answered request #\d+/, 'request answered'],
 ];
 function senderOf(text, who) {
@@ -535,17 +538,17 @@ export const OWNER_ENV = Object.fromEntries(Object.entries(process.env).filter((
 // Antigravity holds a message that arrives mid-turn until the turn ends (it can be many minutes); the owner's message
 // is meant to be read now, so the office presses agy's own "send now" key (alt+m) after typing it. Teammates' hc sends
 // are not touched: they wait for the turn, as before.
-const agyNow = (name) => execFile(path.join(HOME, '.local', 'bin', 'hc'), ['get', '--json', name], { timeout: 10_000, env: OWNER_ENV }, (err, out) => {
+const agyNow = (name) => execFile(tool('hc'), ['get', '--json', name], { timeout: 10_000, env: OWNER_ENV }, (err, out) => {
   let t = null; try { t = JSON.parse(String(out).trim().split('\n').pop()); } catch { /* not running */ }
   if (err || !t || cliOf(t) !== 'agy' || !(t.status && t.status.state === 'working')) return;
-  setTimeout(() => execFile(path.join(HOME, '.local', 'bin', 'hc'), ['keys', name, 'alt+m'], { timeout: 10_000, env: OWNER_ENV }, () => {}), 1500);
+  setTimeout(() => execFile(tool('hc'), ['keys', name, 'alt+m'], { timeout: 10_000, env: OWNER_ENV }, () => {}), 1500);
 });
-export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: () => the building's theme setting (team office)
+export function createHub({ port, stuck, agents, teamDir, report }) { // report: a room on another machine (remote.mjs) says what waits there, in place of this computer's terminals
   // Antigravity keeps every message that arrives mid-turn (a teammate's hc send, a watchdog note) until the turn ends,
   // which can be many minutes. Every 10 s this floor's own Antigravity terminals (cwd = the team folder, so two floors
   // never press for the same one) are read, and when a message is waiting agy's own "send now" key (alt+m) is pressed.
   {
-    const HCB = path.join(HOME, '.local', 'bin', 'hc'), dir = path.resolve(teamDir || process.env.TEAM_DIR || '');
+    const HCB = tool('hc'), dir = path.resolve(teamDir || process.env.TEAM_DIR || '');
     const hcOut = (args) => new Promise((resolve) => execFile(HCB, args, { timeout: 10_000, maxBuffer: 4e6, env: OWNER_ENV }, (err, out) => resolve(err ? '' : String(out))));
     setInterval(async () => {
       let ls = null; try { ls = JSON.parse(await hcOut(['ls', '--json'])); } catch { return; }
@@ -561,6 +564,7 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
   // ---------------------------------------------------------------- attention
   const since = new Map(); // herdrName -> when they got stuck (so the same wait keeps one id)
   async function writeLocal() {
+    if (report) return writeJson(path.join(PUSH, `local-${port}.json`), { ts: Date.now(), ...report() }); // items, people, working, machine, and unreachable with the reason
     let list = []; try { list = (stuck ? stuck() : []) || []; } catch { list = []; }
     let all = []; try { all = (agents ? agents() : []) || []; } catch { all = []; }
     for (const k of [...since.keys()]) if (!list.some((a) => a.herdrName === k)) since.delete(k);
@@ -571,10 +575,10 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
       // a terminal menu: its readable title ("¿Ejecutar `git push …`?") goes to the phone; the rest lets the Dev floor list and answer it
       // push: what makes a phone notification new. The menu id also changes with Herdr's status time while the same
       // question stays on screen; the question, its context and options in this terminal and turn do not.
-      if (a.menu) return [{ id: `menu:${a.herdrName}:${a.menu.id}`, push: `menu:${a.herdrName}:${hash([a.menu.terminalId, a.turn || '', a.menu.question, ...(a.menu.sig ? [a.menu.sig] : [...(a.menu.context || []), ...(a.menu.options || [])])].join('\n'))}`, port, kind: 'request', who: shortName(a.name || a.herdrName), name: a.name || a.herdrName, role: a.role || '', from: a.herdrName, color: a.color || '#f87171', title: clip(a.menu.title || a.menu.question, 140), created: new Date(a.statusSince || t).toISOString(),
+      if (a.menu) return [{ id: `menu:${a.herdrName}:${a.menu.id}`, push: `menu:${a.herdrName}:${hash([a.menu.terminalId, a.turn || '', a.menu.question, ...(a.menu.sig ? [a.menu.sig] : [...(a.menu.context || []), ...(a.menu.options || [])])].join('\n'))}`, port, kind: 'request', who: shortName(a.name || a.herdrName, a), name: a.name || a.herdrName, role: a.role || '', from: a.herdrName, color: a.color || '#f87171', title: clip(a.menu.title || a.menu.question, 140), created: new Date(a.statusSince || t).toISOString(),
         menu: { id: a.menu.id, terminalId: a.menu.terminalId, question: a.menu.question, title: a.menu.title || a.menu.question, context: a.menu.context || [], options: a.menu.options, said: a.menu.said || '', ...(a.menu.stop ? { stop: true, sig: a.menu.sig, actions: a.menu.actions } : {}) } }];
       if (Date.now() - t <= 15_000) return []; // a short stop is not a wait
-      return [{ id: `b${port}-${a.herdrName}-${t}`, port, kind: 'stuck', who: shortName(a.name || a.herdrName), from: a.herdrName, color: a.color || '#f87171', title: clip(a.nowDoing || a.statusMsg || 'Needs your answer in the terminal', 140), created: new Date(t).toISOString() }];
+      return [{ id: `b${port}-${a.herdrName}-${t}`, port, kind: 'stuck', who: shortName(a.name || a.herdrName, a), from: a.herdrName, color: a.color || '#f87171', title: clip(a.nowDoing || a.statusMsg || 'Needs your answer in the terminal', 140), created: new Date(t).toISOString() }];
     });
     await writeJson(path.join(PUSH, `local-${port}.json`), { ts: Date.now(), items, people: all.length, working: all.filter((a) => a.status === 'working').length }); // the head count is what the building view shows
   }
@@ -583,7 +587,7 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
     const reqs = await readJson(path.join(SHARED, 'requests.json'), { items: [] });
     for (const x of reqs.items || []) {
       if (x.status !== 'open' || (x.to || '__OWNER_ID__') !== '__OWNER_ID__') continue;
-      const p = who[x.from] || { port: OFFICES[0].port, name: x.from, color: '#888' }; // someone on no floor (another building): the ground floor
+      const p = who[x.from] || { port: OFFICES[0].port, name: x.from, color: '#888' }; // someone on no floor: the ground floor
       items.push({ id: `r${x.id}`, port: p.port, kind: x.kind === 'request' ? 'request' : 'note', who: p.name, from: x.from, color: p.color, title: clip(x.title || x.body, 140), created: x.created });
     }
     // drafts in the owner's name waiting for a check (team-draft, one list for the whole building): anyone on any
@@ -598,15 +602,8 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
       const d = await readJson(path.join(PUSH, `local-${o.port}.json`), null);
       if (d && Date.now() - d.ts < 30_000) items.push(...(d.items || []));
     }
-    // the buildings on machines of yours (team-peer own): their For you, as peer-link.mjs reads it (each item opens
-    // through that building's door here)
-    for (const f of await fs.readdir(PUSH).catch(() => [])) {
-      if (!/^peer-[\w-]+\.json$/.test(f)) continue;
-      const d = await readJson(path.join(PUSH, f), null);
-      if (d && Date.now() - d.ts < 60_000) items.push(...(d.items || []).map((x) => ({ ...x, building: d.building || '' })));
-    }
     items.sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')));
-    return items.map((x) => ({ ...x, office: x.building ? x.office : officeOf(x.port).name }));
+    return items.map((x) => ({ ...x, office: officeOf(x.port).name }));
   }
 
   // ---------------------------------------------------------------- web push (RFC 8291 + VAPID)
@@ -712,13 +709,14 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
   const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
   // over the limit: a 400 once the body has arrived (the caller's catch answers e.status); past 1 MB the connection is cut
   const readBody = (req, max = 16_000) => new Promise((resolve, reject) => { let s = '', n = 0, big = false; req.on('data', (c) => { n += c.length; if (big) { if (n > 1e6) req.destroy(); return; } s += c; if (s.length > max) { big = true; s = ''; } }); req.on('end', () => { if (big) return reject(Object.assign(new Error('the body is too large'), { status: 400 })); try { resolve(JSON.parse(s || '{}')); } catch { reject(Object.assign(new Error('the body is not JSON'), { status: 400 })); } }); req.on('error', reject); });
-  const peers = createPeers({ port, agents, OFFICES, APP, chatLog, theme, withFloors }); // other buildings: guest listener and connections
+  const visits = createVisits({ port, agents, OFFICES }); // people teleporting between floors (visits.mjs)
 
   // ---------------------------------------------------------------- the new-floor wizard (public/js/newfloor.js)
   // `office-new-floor` does the work; these routes carry the spec to it and back. The questions are the repo's
   // setup/new-floor-questions.json, the same ones Zeus and the installer ask.
-  //   GET  questions   the questions, this computer's runtimes and Jira site
-  //   POST suggest     {purpose, vibe, kind, llm}: the rule-based suggestion at once, or with llm a job (Claude Code)
+  //   GET  questions   the questions, this computer's runtimes and Jira site, and the machines Herdr knows (a room may
+  //                    run on one: the spec's "machine", which the builder takes care of; docs/machines.md)
+  //   POST suggest     {purpose, vibe, kind, mode, shape, standing, llm}: the rule-based suggestion at once, or with llm a job (Claude Code)
   //   POST plan        {spec}: the builder's preview (text and JSON); when it would build, a confirm token for that
   //                    exact spec (its hash), good for 30 minutes and once
   //   POST create      {spec, confirm}: refused unless confirm came from plan for this very spec; then a job running
@@ -727,12 +725,12 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
   //                    or with llm a job (Claude Code designs them; the library when that does not work). The chosen
   //                    props go into the spec, so the preview's confirm token covers them too
   //   GET  job?id=     a job's state, its output so far, and when it is a suggestion or props, the answer
-  // Same auth as every route here: the office token, checked by the caller (the owner's own pages; never the guest
-  // listener). Jobs live on disk (~/.omniloy-team/new-floor/jobs/<id>/: spec.json, out, rc) and run detached: the
+  // Same auth as every route here: the office token, checked by the caller (the owner's own pages). Jobs live
+  // on disk (~/.omniloy-team/new-floor/jobs/<id>/: spec.json, out, rc) and run detached: the
   // build restarts every floor, this one too, and the page keeps asking for the job on whichever floor answers.
   const NEW_FLOOR = new Set(['questions', 'suggest', 'props', 'plan', 'create', 'job']);
   const NF = path.join(SHARED, 'new-floor', 'jobs'), nfSecret = crypto.randomBytes(32), nfUsed = new Set();
-  const builder = () => path.join(HOME, '.local', 'bin', 'office-new-floor');
+  const builder = () => tool('office-new-floor');
   const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]` // the same spec always gives the same text, whatever the key order
     : v && typeof v === 'object' ? `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}` : JSON.stringify(v ?? null));
   const specOf = (s) => (s && typeof s === 'object' && !Array.isArray(s) ? JSON.parse(canon(Object.fromEntries(Object.entries(s).filter(([k]) => !k.startsWith('_'))))) : null); // "_about", "_source": notes, not the spec
@@ -788,7 +786,9 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
     if (cmd === 'suggest') {
       const purpose = String(b.purpose || '').replace(/\s+/g, ' ').trim(), vibe = String(b.vibe || '').replace(/\s+/g, ' ').trim().slice(0, 600);
       if (purpose.length < 3 || purpose.length > 600) { json(res, 400, { error: 'Say what the floor is for (3 to 600 characters).' }); return true; }
-      const args = [b.llm ? '--suggest-llm' : '--suggest', purpose, ...(vibe ? ['--vibe', vibe] : []), ...(['engineering', 'business', 'research', 'custom'].includes(b.kind) ? ['--kind', b.kind] : [])];
+      const args = [b.llm ? '--suggest-llm' : '--suggest', purpose, ...(vibe ? ['--vibe', vibe] : []), ...(['engineering', 'business', 'research', 'custom'].includes(b.kind) ? ['--kind', b.kind] : []),
+        ...(['jobs', 'classic'].includes(b.mode) ? ['--mode', b.mode] : []), ...(['person', 'computer'].includes(b.shape) ? ['--shape', b.shape] : []),
+        ...(Number.isInteger(b.standing) && b.standing >= 1 && b.standing <= 99 ? ['--standing', String(b.standing)] : [])]; // a jobs floor has one lead, or as many agents that stay as asked for (the builder says no past its cap); a computer lead has a computer's name
       if (b.llm) { json(res, 200, { job: await startJob('suggest', args) }); return true; }
       const r = await runBuilder(args, null, 20_000), d = parsed(r.out);
       json(res, d ? 200 : 502, d ? { spec: d } : { error: `no suggestion: ${clip(r.err, 160)}` });
@@ -854,9 +854,13 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
   }
   async function route(req, res, p) {
     if (p === '/api/look/props') return lookProps(req, res);
+    if (p === '/api/mirror') { // this room's team.json and temps.json as they are: what the building's computer copies when the room runs on another machine (remote.mjs)
+      json(res, 200, { team: TEAM ? await readJson(path.join(TEAM, 'team.json'), null) : null, temps: TEAM ? await readJson(path.join(TEAM, 'temps.json'), []) : [] });
+      return true;
+    }
     if (p === '/api/room/cost') { json(res, 200, await roomCost()); return true; }
     if (p.startsWith('/api/drafts')) return draftsRoute(req, res, p); // every floor opens and edits drafts (drafts-api.mjs)
-    if (p === '/api/buildings' || p === '/api/visits' || p.startsWith('/api/peers/')) return peers.route(req, res, p);
+    if (p === '/api/visits') return visits.route(req, res, p);
     if (p === '/api/attention') {
       const items = await attention();
       const offices = [], off = await readJson(path.join(SHARED, 'floors-off.json'), {});
@@ -864,7 +868,8 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
         const d = await readJson(path.join(PUSH, `local-${o.port}.json`), null), fresh = d && Date.now() - d.ts < 30_000 && d.people != null;
         let people = fresh ? d.people : null;
         if (people == null) { const t = await readJson(path.join(HOME, o.dir, 'team.json'), null), tm = await readJson(path.join(HOME, o.dir, 'temps.json'), []); people = t ? (t.personas || []).length + (Array.isArray(tm) ? tm.length : 0) : 0; }
-        offices.push({ name: o.name, port: o.port, count: items.filter((x) => x.port === o.port).length, people, working: fresh ? d.working : null, off: !!off[o.port], since: off[o.port] ? off[o.port].at : null });
+        offices.push({ name: o.name, port: o.port, count: items.filter((x) => x.port === o.port).length, people, working: fresh ? d.working : null, off: !!off[o.port], since: off[o.port] ? off[o.port].at : null,
+          ...(o.machine ? { machine: String(o.machine), unreachable: d && Date.now() - d.ts < 30_000 ? d.unreachable || '' : '' } : {}) }); // a room on another machine: which, and why it cannot be reached when it cannot
       }
       json(res, 200, { here: port, items, offices });
       return true;
@@ -877,7 +882,7 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
       const logs = path.join(SHARED, 'logs'); mkdirSync(logs, { recursive: true });
       const fd = openSync(path.join(logs, 'office-floor.log'), 'a');
       // detached: turning off the floor that serves this page stops this server, and the command must outlive it
-      const ch = spawn(path.join(HOME, '.local', 'bin', 'office-floor'), [b.on ? 'on' : 'off', String(fl.port)], { detached: true, stdio: ['ignore', fd, fd], env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !['PORT', 'TEAM_DIR', 'OFFICE_TOKEN'].includes(k))) }); // not this floor's settings
+      const ch = spawn(tool('office-floor'), [b.on ? 'on' : 'off', String(fl.port)], { detached: true, stdio: ['ignore', fd, fd], env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !['PORT', 'TEAM_DIR', 'OFFICE_TOKEN'].includes(k))) }); // not this floor's settings
       ch.unref();
       json(res, 200, { ok: true, port: fl.port, on: b.on });
       return true;
@@ -888,7 +893,7 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
       if (!['json', 'save', 'add', 'start', 'protocol', 'ask-remove'].includes(cmd) || (cmd !== 'json' && req.method !== 'POST')) { json(res, 404, { error: 'not found' }); return true; }
       const body = cmd === 'json' ? '' : JSON.stringify(await readBody(req, 400_000));
       const out = await new Promise((resolve) => {
-        const c = execFile(path.join(HOME, '.local', 'bin', 'team-person'), [cmd], { timeout: 120_000, maxBuffer: 8e6 }, (err, stdout) => resolve(stdout || JSON.stringify({ error: err ? String(err.message).slice(0, 200) : 'no answer' })));
+        const c = execFile(tool('team-person'), [cmd], { timeout: 120_000, maxBuffer: 8e6 }, (err, stdout) => resolve(stdout || JSON.stringify({ error: err ? String(err.message).slice(0, 200) : 'no answer' })));
         c.stdin.end(body);
       });
       let d; try { d = JSON.parse(out); } catch { d = { error: 'bad answer from team-person' }; }
@@ -935,7 +940,7 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
       else {
         const b = await readBody(req).catch(() => ({}));
         if (!ok(b.owner) || !ok(b.slug)) { json(res, 400, { error: 'which one?' }); return true; }
-        const done = await new Promise((resolve) => execFile(path.join(HOME, '.local', 'bin', 'team-artifact'), ['rm', `${b.owner}/${b.slug}`], { timeout: 20_000 }, (err) => resolve(!err)));
+        const done = await new Promise((resolve) => execFile(tool('team-artifact'), ['rm', `${b.owner}/${b.slug}`], { timeout: 20_000 }, (err) => resolve(!err)));
         json(res, done ? 200 : 404, done ? { ok: true } : { error: 'not found' });
       }
       return true;
@@ -959,15 +964,15 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
       }
       if (!me) { json(res, 404, { error: name ? 'nobody with that name in this building' : 'there is no superadmin' }); return true; }
       const nm0 = String(me.name || me.herdrName); // a temp keeps its number: "Nora 3 (temp)" (or another floor's "Nora 3") -> "Nora 3"
-      const person = { herdrName: me.herdrName, name: /^\S+ \d+(?: \(temp\)|$)/.test(nm0) ? nm0.replace(/ \(temp\).*$/, '') : nm0.split(' ')[0], role: me.role || '', color: me.color || '#fbbf24', admin };
-      const hcTry = (args) => new Promise((resolve) => execFile(path.join(HOME, '.local', 'bin', 'hc'), args, { timeout: 60_000, env: OWNER_ENV }, (err, _o, stderr) => resolve({ ok: !err, err: String(stderr || (err && err.message) || '').trim() })));
+      const person = { herdrName: me.herdrName, name: me.worker ? nm0 : /^\S+ \d+(?: \(temp\)|$)/.test(nm0) ? nm0.replace(/ \(temp\).*$/, '') : nm0.split(' ')[0], role: me.role || '', color: me.color || '#fbbf24', admin };
+      const hcTry = (args) => new Promise((resolve) => execFile(tool('hc'), args, { timeout: 60_000, env: OWNER_ENV }, (err, _o, stderr) => resolve({ ok: !err, err: String(stderr || (err && err.message) || '').trim() })));
       const hcDo = async (args) => (await hcTry(args)).ok;
       if (p === '/api/chat') {
         json(res, 200, { ...(await chatLog(me.herdrName, Number(q.get('pos')) || 0, q.get('file') || '', String(q.get('worker') || '').replace(/[^A-Za-z0-9]/g, ''))), person });
       } else if (p === '/api/chat/earlier') { // a part of the chat the page does not have yet: what came before, or what follows one of the owner's own messages
         json(res, 200, await chatEarlier(me.herdrName, q.get('file') || '', { at: q.get('at'), before: q.get('before'), after: q.get('after') }).catch(() => ({ gone: true })));
       } else if (p === '/api/chat/harness') { // their runtime, model and reasoning level: what team-start has for them (GET), or a change (POST: saved, and they start again on it)
-        const ts = (args, ms) => new Promise((resolve) => execFile(path.join(HOME, '.local', 'bin', 'team-start'), [me.herdrName, ...args], { timeout: ms, maxBuffer: 2e6 }, (err, out, e) => resolve({ ok: !err, out: String(out || '').trim(), err: String(e || (err && err.message) || '').trim() })));
+        const ts = (args, ms) => new Promise((resolve) => execFile(tool('team-start'), [me.herdrName, ...args], { timeout: ms, maxBuffer: 2e6, env: admin || !TEAM ? process.env : { ...process.env, TEAM_DIR: TEAM } }, (err, out, e) => resolve({ ok: !err, out: String(out || '').trim(), err: String(e || (err && err.message) || '').trim() })));
         if (req.method !== 'POST') { const r = await ts(['--info'], 20_000); let info = null; try { info = JSON.parse(r.out); } catch { /* not json */ } json(res, info ? 200 : 502, info || { error: clip(r.err, 300) || 'team-start did not answer' }); return true; }
         const ok = (v) => typeof v === 'string' && /^[A-Za-z0-9._:/@+-]{0,100}$/.test(v);
         if (!ok(body.runtime) || !body.runtime || (body.model !== undefined && !ok(body.model)) || (body.effort !== undefined && !ok(body.effort))) { json(res, 400, { error: 'runtime, model or level not valid' }); return true; }
@@ -981,6 +986,11 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
         const dir = admin ? path.join(HOME, '.omniloy-admin') : TEAM, tf = dir && path.join(dir, 'team.json');
         const pr = tf && ((await readJson(tf, {})).personas || []).find((x) => x && x.herdrName === me.herdrName);
         const tp = !admin && dir && !pr ? [].concat(await readJson(path.join(dir, 'temps.json'), [])).find((x) => x && x.herdrName === me.herdrName) : null;
+        if (tp && tp.worker) { // a worker of a jobs floor (docs/jobs.md): it copies nobody, its name is its job's label and it is drawn as the floor's shape says
+          if (req.method !== 'POST') json(res, 200, { worker: true, name: tp.name || '', kind: tp.kind === 'check' ? 'check' : 'work' });
+          else json(res, 400, { error: `${person.name} is a worker for one job: its name is the job's label, and it has no look of its own.` });
+          return true;
+        }
         if (tp) { // a temp: it looks like the person it copies (`of`) and keeps its hired name, so nothing is saved here
           const op = ((await readJson(tf, {})).personas || []).find((x) => x && x.herdrName === tp.of), ofName = op ? shortName(op.name || op.herdrName) : '';
           if (req.method !== 'POST') json(res, 200, { temp: true, name: tp.name || '', of: op ? tp.of : '', ofName });
@@ -1004,7 +1014,7 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
         let d; try { d = JSON.parse(out); } catch { d = { error: 'could not save it' }; }
         json(res, d.ok ? 200 : 502, d);
       } else if (p === '/api/chat/skills' || p === '/api/chat/skills/open') { // the skills their harness loads (team-skills): GET the list (or ?summary=<skill>), POST {skill, active} to switch one, POST .../open {skill} to show its folder on this computer
-        const sk = (args, ms = 30_000) => new Promise((resolve) => execFile(path.join(HOME, '.local', 'bin', 'team-skills'), [me.herdrName, ...args], { timeout: ms, maxBuffer: 8e6 }, (err, out, e) => resolve({ ok: !err, out: String(out || ''), err: String(e || (err && err.message) || '').trim() })));
+        const sk = (args, ms = 30_000) => new Promise((resolve) => execFile(tool('team-skills'), [me.herdrName, ...args], { timeout: ms, maxBuffer: 8e6 }, (err, out, e) => resolve({ ok: !err, out: String(out || ''), err: String(e || (err && err.message) || '').trim() })));
         const SKILL = /^[A-Za-z0-9._:-]{1,100}$/;
         const listOf = async () => { const r = await sk(['--json']); let d = null; try { d = JSON.parse(r.out); } catch { /* not json */ } return d && Array.isArray(d.skills) ? d : { error: clip(r.err || r.out, 300) || 'team-skills did not answer' }; };
         if (req.method !== 'POST') {
@@ -1046,7 +1056,7 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
             const t = await termOf(me.herdrName);
             const stopped = !!(t.status && ['blocked', 'error'].includes(t.status.state));
             if (t.state === 'live' && t.status && t.status.state === 'blocked') { // on a menu: kept in the outbox and typed in once it is answered, like a request answer
-              const q = await new Promise((resolve) => execFile(path.join(HOME, '.local', 'bin', 'team-deliver'), [me.herdrName, text, '--source', 'chat'], { timeout: 30_000 }, (err, out) => resolve(err ? '' : String(out).trim())));
+              const q = await new Promise((resolve) => execFile(tool('team-deliver'), [me.herdrName, text, '--source', 'chat'], { timeout: 30_000 }, (err, out) => resolve(err ? '' : String(out).trim())));
               if (/^(queued|delivered)/.test(q)) { json(res, 200, { ok: true, queued: q.startsWith('queued'), note: q.startsWith('queued') ? `${person.name} is answering a question in the terminal: the message is kept and typed in as soon as it is answered` : '' }); return true; }
             }
             const why = t.state !== 'live' ? `${person.name} is not running in Herdr`
@@ -1100,7 +1110,7 @@ export function createHub({ port, stuck, agents, theme, teamDir }) { // theme: (
         if (!lead) { json(res, 409, { error: 'nobody on this floor to ask' }); return true; }
         const doc = path.join(APP, 'voice', 'SETUP.md');
         const msg = `__OWNER__ wants to talk to the office by voice from his phone, and this computer has no working transcription service${cfg ? ' (it is configured but not answering)' : ' yet'}. Please set it up following ${doc}: it says which engine fits this machine (macOS, Linux or Windows; strong or weak), how to install it, keep it running and test it. The server script is in the same folder. Ask __OWNER__ with team-ask only for what only he can do (accepting a model's conditions, logging in for a token). Tell him when the Speak button works.`;
-        const ok = await new Promise((resolve) => execFile(path.join(HOME, '.local', 'bin', 'hc'), ['send', '--json', lead.herdrName, '--', msg], { timeout: 60_000 }, (err) => resolve(!err)));
+        const ok = await new Promise((resolve) => execFile(tool('hc'), ['send', '--json', lead.herdrName, '--', msg], { timeout: 60_000 }, (err) => resolve(!err)));
         json(res, ok ? 200 : 502, ok ? { ok: true, lead } : { error: `the message did not reach ${lead.name}` });
         return true;
       }

@@ -33,7 +33,6 @@ step "team-start: anyone on any runtime their team lists, saved where they live,
 step "team-skills: what each CLI loads for one person, one skill off or on for them only, team-start passes each CLI's own switch" python3 -W ignore bin/tests/team-skills.test.py
 step "the office reads every CLI's conversation (Codex, opencode, pi, Hermes), finds the one that is theirs and tells working from idle where Herdr cannot" node --no-warnings --test offices/team-office/convo.test.mjs
 step "For you lists the drafts in the owner's name from every floor, each opening on its author's floor" node --no-warnings --test offices/team-office/drafts-foryou.test.mjs
-step "a building on a machine of the owner's: the own switch, and its For you in this one's" node --no-warnings --test offices/team-office/own-building.test.mjs
 step "stopped with nothing to answer (a quota, a rate limit, an API error): a stop card with carry on and the floor's other runtimes with their use, one id while the countdown runs, carry on types a message, a runtime runs team-start --restart" node --no-warnings --test offices/team-office/stop.test.mjs
 step "Overview tokens and cost: every CLI's counts (Claude Code, Codex, pi, Antigravity, opencode, Hermes), list prices, not recorded stays not recorded" node --no-warnings --test offices/team-office/tokens.test.mjs
 step "Herdr Limits tab: Antigravity after Codex from agy usage (ADC: the billed GCP project), opencode/pi/Hermes billed per token (OpenRouter spend and credits, one read per 10 min), no Claude reader for them, 429 keeps the last numbers, no \"This week:\" line" node --no-warnings --test bin/tests/agent-limits-mod.test.mjs
@@ -44,6 +43,20 @@ step "watchdog stuck-work check: verified and left open, free hands, circular an
 step "a person's chat: whose each message is (the owner, a teammate, a program, no name), and the earlier parts the page asks for" python3 -W ignore bin/tests/office-chat.test.py
 step "team-card pass: the hand-over is typed in now, or waits in the new holder's outbox (on a menu, not running) and is typed in later; pass says which; dropped once the card has moved on" python3 bin/tests/team-card-pass.test.py
 step "team-memory check: over the limit gets one reminder naming the limit and the target (the floor's own where set), one saved copy, the state saved, no crash" python3 bin/tests/team-memory.test.py
+step "team-jobs: the board's schema, SQL as one change, values, the guard on its own tables" python3 -W ignore bin/tests/team-jobs.test.py
+step "team-worker: one fresh worker per job, its first message, the claim, the launch" python3 -W ignore bin/tests/team-worker.test.py
+step "team-starter: a job's whole life, checks, limits, ceilings, dry, the lead's daily restart" python3 -W ignore bin/tests/team-starter.test.py
+step "jobs mode in the older tools: no watchdog messages, workers are not temps" python3 -W ignore bin/tests/team-jobs-mode.test.py
+step "a jobs floor in the office: the board's API and owner-only writes, workers under their job's label, people or computers" python3 -W ignore bin/tests/office-jobs.test.py
+step "Slack drafts: Send hands the exact text to one agent, refused when nobody is free, sent and unsend, a second Send refused" python3 -W ignore bin/tests/team-draft-slack.test.py
+step "the drafts API: a Slack send answers who it was handed to" bash -c "cd offices/team-office && node --no-warnings drafts-api.test.mjs"
+step "the wall of a jobs floor: the tracked board by status (Jira board columns, local board, jobs), nobody's column, one Jira read for many polls, the reason when it fails, classic unchanged" python3 -W ignore bin/tests/office-wall.test.py
+step "the wall of a jobs floor, its cache: columns six hours, cards two minutes, the last good board with its time when a read fails" node --no-warnings --test offices/team-office/wall-api.test.mjs
+step "new floor in jobs mode: mode and shape questions, one named lead, rules and lead files from teams/jobs, the board, classic unchanged" python3 -W ignore bin/tests/new-floor-jobs.test.py
+step "team-jobs-import: held cards become jobs; --dry touches nothing; a second run inserts nothing; a classic floor is refused" python3 -W ignore bin/tests/team-jobs-import.test.py
+step "a room on another machine, the tools: the registry's machine and the address of its people; office-machine prepare, status, ls; restart, off/on, office-up, team-start, launcher and starter run there (hc exec --on); the installer removes the old link" python3 -W ignore bin/tests/office-machine.test.py
+step "a room on another machine, the office: the page is this building's, state, events and writes are the room's, For you and the wizard answered here, the tools' copy, a dropped tunnel said and opened again; a business room the same" python3 -W ignore bin/tests/office-remote.test.py
+step "new room on another machine: the machine question, the plan here and there, prepare then build there and register here, a machine lacking hc refused, a port taken there, --start opens it end to end" python3 -W ignore bin/tests/office-new-floor-machine.test.py
 if [ "${MSTACK_LIVE_CODEX:-}" = 1 ]; then
   step "T13 Codex seat in a non-git folder" bash -c 'd=$(mktemp -d); codex exec -s read-only --skip-git-repo-check -C "$d" "Reply with the single word OK." < /dev/null > "$d/out" 2>/dev/null && grep -q OK "$d/out"'
 fi

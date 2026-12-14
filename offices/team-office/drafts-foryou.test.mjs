@@ -20,7 +20,7 @@ w('.omniloy-biz/drafts.json', { drafts: [
 const { createHub } = await import('./hub.mjs');
 
 test('open drafts from any floor are in For you, on their author\'s floor; sent ones are not', async () => {
-  const hub = createHub({ port: 4317, stuck: () => [], agents: async () => [], theme: () => ({}), teamDir: path.join(H, '.omniloy-team') });
+  const hub = createHub({ port: 4317, stuck: () => [], agents: async () => [], teamDir: path.join(H, '.omniloy-team') });
   const items = (await hub.attention()).filter((x) => x.kind === 'draft');
   assert.deepEqual(items.map((x) => [x.id, x.port, x.title]), [['d8', 4318, 'Call with a partner'], ['d7', 4317, 'Release notes for the client']]);
   assert.equal(items.find((x) => x.id === 'd8').color, '#654321', "the author's colour");

@@ -81,7 +81,7 @@ body.embed #xoffice { display: none !important; }
         const b = PHONE ? $('#tabbar [data-t=you]') : $('#btn-reqs');
         if (b) b.click();
       } else if (h.startsWith('draft=')) { // a draft in the owner's name: straight to it (drafts.js, on every floor)
-        const id = Number(h.slice(6)); let n = 0;
+        const id = parseInt(h.slice(6), 10); let n = 0; // "12", or "12@<machine>" for a draft of a room on another machine (remote.mjs)
         const go = () => (window.__openDraft ? window.__openDraft(id) : n++ < 40 && setTimeout(go, 250));
         go();
       } else if (h.startsWith('p=')) {
@@ -96,7 +96,7 @@ body.embed #xoffice { display: none !important; }
   if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && typeof e.data.hash === 'string') arrive(e.data.hash); });
 
   // ---------------------------------------------------------------- phone notifications
-  if (PHONE && !window.__GUEST__) pushRow(); // a visitor's phone subscribes in its own building
+  if (PHONE) pushRow();
   async function pushRow(n = 0) {
     const menu = $('#sheet-more .pmenu');
     if (!menu) { if (n < 40) setTimeout(() => pushRow(n + 1), 300); return; }

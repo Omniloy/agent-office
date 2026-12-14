@@ -132,6 +132,18 @@ class Start(unittest.TestCase):
         a = self.terms()["daniel"]["argv"]; sid = a[a.index("--session-id") + 1]
         self.assertEqual(json.load(open(f"{self.D}/sessions.json"))["daniel"]["id"], sid, "remembered for the next start")
 
+    def test_a_floor_that_is_not_in_the_registry_is_found_through_its_own_folder(self):
+        # a floor being tried by hand: its office page and its starter say which floor they act for (TEAM_DIR)
+        d = f"{self.H}/.omniloy-tryout"; os.makedirs(d); t = json.load(open(f"{self.D}/team.json"))
+        t["personas"] = [{"slug": "harper-lead", "herdrName": "harper", "name": "Harper Lane", "role": "Lead", "runtime": "claude"}]
+        json.dump(t, open(f"{d}/team.json", "w"))
+        self.assertIn("not on any floor", self.run_("harper", "--info", ok=False).stderr)
+        self.env["TEAM_DIR"] = d
+        i = json.loads(self.run_("harper", "--info").stdout); self.assertEqual((i["who"], i["name"]), ("harper", "Harper Lane"))
+        self.assertEqual(json.loads(self.run_("daniel", "--info").stdout)["who"], "daniel", "people of the registered floors are found as before")
+        self.assertIn("not on any floor", self.run_("nobody", "--info", ok=False).stderr)
+        self.run_("harper", "--runtime", "codex", "--save-only")
+        self.assertEqual(json.load(open(f"{d}/team.json"))["personas"][0]["runtime"], "codex", "saved in that floor's own file")
     def test_unknown_names_and_runtimes(self):
         self.assertIn("not on any floor", self.run_("nobody", ok=False).stderr)
         self.assertIn("its runtimes are: claude, codex", self.run_("daniel", "--runtime", "gpt", ok=False).stderr)

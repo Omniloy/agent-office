@@ -2,9 +2,8 @@
 // popup. Agents mark commands in their messages (`$ command`, `machine$ command`, or a ```run block) and each one
 // shows as a button: pressing it opens the terminal with the command ready, and Run types it there. Nothing runs
 // by itself. Afterwards what it printed can go back to whoever asked. Self-contained; server side is term.mjs.
-// Not loaded for visitors from other buildings.
 const TOKEN = window.__TOKEN__;
-if (!window.__GUEST__ && TOKEN && TOKEN !== 'guest' && !new URLSearchParams(location.search).has('embed')) {
+if (TOKEN && !new URLSearchParams(location.search).has('embed')) {
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const api = async (path, body) => {
     const r = await fetch(path, { method: body ? 'POST' : 'GET', headers: { 'x-office-token': TOKEN, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });

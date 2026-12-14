@@ -29,7 +29,9 @@ answers to the questions they ask you.
   parts that fit its work. Credit below.
 - **Zeus**, your own assistant above the building: he does anything you ask from the chat, like Claude Code at your
   own terminal, and he is the one who changes the office system itself: new floors, new people, how things look and work.
-- **New floors in one step**: the new-floor wizard asks what the floor is for, its vibe, its kind, the people (a
+- **New floors in one step**: the new-floor wizard asks what the floor is for, its vibe, its kind, how it works (a
+  jobs floor, the suggested way: one lead that stays, a board of jobs and a fresh worker for each job, see
+  `docs/jobs.md`; or a classic team of roles), whether its agents are drawn as people or as computers, the people (a
   suggestion from Claude Code when it is available, rule-based otherwise, yours to edit), the room layout, whether it
   runs mstack (with Lauren Tan's credit and sources), whether its cards live in your Jira or on a local board, and the
   props for its 3D room, made from the purpose and the vibe (designed by Claude Code, or from a small built-in
@@ -44,8 +46,6 @@ answers to the questions they ask you.
 - **Herdr panels**: Requests, Drafts, PRs, Board, Trace and usage limits, in a ready layout.
 - **Phone access** over Tailscale, with notifications, installable on the home screen. Nothing is exposed to the internet.
 - **Voice** (optional): a local transcriber on your Mac; no audio leaves the machine.
-- **Other buildings** (optional): an office on another computer shows up as another building in a city view. You
-  visit its floors as a guest, and the two teams' agents can exchange requests once both owners connect them.
 
 ## Install
 
@@ -74,32 +74,13 @@ Two sections are the exception and are brought up to date in each protocol (your
 `.bak`): "Commands for the owner's terminal", so agents in an existing office also hand over commands as Run
 buttons, and "Names outside the office". The update also turns on the check on team names (below).
 
-## Connecting two computers as buildings
-
-Each computer with this repo installed is a building. If one of them is a machine in the other's Herdr (so `ssh`
-between them already works), they find each other by themselves: zoom out past the building view and the other
-building stands on the same street.
-
-- **Visit**: tap a building, pick a floor. You see the room as a guest (no screens, chats or cards) and can write
-  only to that floor's lead. Your message becomes a request there; the answer comes back to your office.
-- **Connect agents**: open Connections (under More on the phone, in the top bar on a computer) and press Connect;
-  the other owner accepts. From then on an agent can leave a request with the lead of a floor over there with
-  `team-peer send`. You can pause, resume or disconnect at any time, switch each of your floors on or off for that
-  building, and choose whether a floor shares its open requests with it.
-- **From the terminal**: `team-peer ls`, `team-peer request|accept|decline|disconnect <building>`,
-  `team-peer pause|resume <building>`, `team-peer floor <building> <port> on|off share|noshare`,
-  `team-peer me --name "Building name" --owner Name`.
-
-Everything travels inside ssh tunnels between 127.0.0.1 ports; no new port is opened to the network. Details in
-[`setup/SETUP.md`](setup/SETUP.md), step 11.
-
 ## What is where
 
 | In the repo | Installed to | What |
 |---|---|---|
 | `offices/team-office` | `~/.omniloy-office/team-office` | The office web app every floor runs (Node, no build step). `offices/biz-office` is the Business floor's app |
 | `services/artifacts` | `~/.omniloy-office/artifacts` | Local pages server (port 4340) |
-| `bin/` | `~/.local/bin/` | `team-ask`, `team-card`, `team-person`, `team-peer`, `omniloy-team`, `office-restart`, `office-up` (recover after a reboot), `office-floor` (turn a floor off and on), `office-new-floor` (build a new floor from a spec, with a preview first; `--questions` and `--suggest-llm` serve the new-floor wizard), `office-floors` (the floor registry, `~/.omniloy-team/floors.json`: the one list of floors every app and tool reads), `team-memory` and friends |
+| `bin/` | `~/.local/bin/` | `team-ask`, `team-card`, `team-person`, `omniloy-team`, `office-restart`, `office-up` (recover after a reboot), `office-floor` (turn a floor off and on), `office-machine` (prepare another machine for rooms), `office-new-floor` (build a new floor from a spec, with a preview first; `--questions` and `--suggest-llm` serve the new-floor wizard), `office-floors` (the floor registry, `~/.omniloy-team/floors.json`: the one list of floors every app and tool reads), `team-jobs-import` (the cards a classic floor's agents hold, as jobs on the board of a floor that moved to jobs mode; `--dry` first), `team-memory` and friends |
 | `teams/dev`, `teams/biz`, `teams/admin` | `~/.omniloy-team`, `~/.omniloy-biz`, `~/.omniloy-admin` | Team definition, protocol, memory |
 | `mstack/` | each floor's `.claude/skills/` and `.claude/agents/` | mstack: the 44 `mx-` skills and two helpers, project skills of every team folder |
 | `teams/misc` (optional) | `~/.omniloy-misc` | The Miscelaneous floor, the reference pattern: team, protocol, routines |
@@ -134,8 +115,8 @@ Every floor has a **Terminal** button: a real shell on the computer that runs th
 machine Herdr knows), inside the page, so it also works from the phone. Agents mark the commands the owner has to run
 (`` `$ command` ``, `` `machine$ command` `` or a ```` ```run ```` block) and each shows as a Run button: pressing it opens
 the terminal with the command ready, and it runs when the owner presses Run. What it printed can be sent back to the agent
-in one press, and agents can read it with `team-term last`. The routes sit behind the office token and are never served to
-visitors from other buildings. Needs `python3` on the computer that runs the office.
+in one press, and agents can read it with `team-term last`. The routes sit behind the office token. Needs `python3` on the computer
+that runs the office.
 
 It does not depend on the agent remembering: a command in a plain code span or a ```` ```bash ```` block becomes a Run
 button too, an address written without `https://` becomes a link, and `team-ask` refuses a request to the owner that
@@ -153,6 +134,26 @@ building view of a running floor. The last running floor cannot be turned off.
 The state is kept in `~/.omniloy-team/floors-off.json`; `office-up` (the login job) and `office-restart all` leave
 those floors off and start their stand-ins again after a reboot. `office-floor status` lists every floor.
 
+## A room on another machine
+
+A floor can run on another machine of yours (a server, a box with a GPU) and still be a room like any other: it is in
+the same list, opens at its port on this computer, and you talk to its people, restart it and turn it off from here.
+Its people, its files and its board live on that machine.
+
+The machine must be in Herdr first (`hc machine add gpu-box`, then `hc machine ls`). Then:
+
+- `office-machine prepare gpu-box` puts this computer's tools and office app there and says what is missing
+  (`hc`, `node` 22.5 or later, `python3`: it installs none of them). `office-machine status` says whether a machine
+  can be reached, is prepared, and has the same version as this computer; `office-machine ls` lists Herdr's machines.
+- Creating a floor asks "Which machine?" (this computer, or a connected one). From a terminal:
+  `office-new-floor spec.json --machine gpu-box`. The machine is prepared when needed and the room is built there.
+- `office-restart <port>`, `office-floor off|on <port>`, `office-up`, `team-start <who>` and the floor's
+  `omniloy-<id>` launcher work as always: they run the same command on the room's machine.
+
+The floor list shows the machine's name on such a room, and says so when it cannot be reached (the machine is off,
+the connection dropped): the rest of the building goes on, and the room comes back by itself. How it works and what
+it does not do yet: `docs/machines.md`.
+
 ## Calendar drafts
 
 The business team never creates an event with guests or answers an invitation on its own, because Google would
@@ -165,8 +166,6 @@ calls with the sign-in the Google Workspace connector already holds (it needs th
 
 - The servers listen on 127.0.0.1 only. The phone comes in through Tailscale, and only the Tailscale logins you
   list in `~/.omniloy-team/remote.json` are let in.
-- Another building reaches a floor only through an ssh tunnel to its guest listener (127.0.0.1). A visitor sees the
-  room and can write to the floor's lead, nothing else; agents of two buildings talk only after both owners connect them.
 - Agents never merge, deploy, change production, or send messages in your name. The business floor makes drafts.
 - Nothing that leaves the office names the team. What agents write outside (commits, pull requests, Jira, email,
   Slack, shared documents, documents in your product repositories) reads as your own work. `team-names` holds the

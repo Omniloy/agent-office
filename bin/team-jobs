@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""team-jobs: a thin door to a floor's board of jobs (<floor>/jobs.db, SQLite). Not a tool per verb: the rest is SQL.
+
+  team-jobs init [--floor DIR]                      create the board if it is not there (safe to repeat)
+  team-jobs path [--floor DIR]                      print the path of jobs.db
+  team-jobs sql  [--floor DIR] [--json] "SQL" [VALUE...]
+                                                    run SQL on the board and print the rows
+  team-jobs ls   [--floor DIR]                      the board at a glance: waiting for __OWNER__, running, ready,
+                                                    finished today
+  team-jobs now                                     the current time in the board's format
+
+The floor is the one given with --floor, else TEAM_DIR, else the floor folder this runs in (the nearest folder up from
+here, or from the agent's own process, named .omniloy-* with a team.json). There is no default floor: a write on the
+wrong board is worse than an error.
+
+sql, in more words:
+  - several statements separated by ; run as one change: all of them happen or none does
+  - now() gives the current time as the board writes it (YYYY-MM-DDTHH:MM:SS, local time); in plain sqlite3 use
+    $(team-jobs now)
+  - :1, :2 ... stand for the VALUEs after the SQL, taken as text, so a note needs no quoting:
+        team-jobs sql "INSERT INTO notes(job, at, by, text) VALUES (12, now(), 'j12-dev', :1)" "it's done: see the PR"
+  - "-" as the SQL reads it from standard input
+  - prints a header line and the rows, values separated by " | "; a change prints how many rows changed and the id of a
+    new row. --json prints one JSON value: the rows of the last statement that returned any (a list of objects), or
+    {"changed": N, "last_id": ID}
+  - it waits up to 30 seconds for another writer, so workers can write at the same time
+  - the board's own tables (jobs, notes, questions, finished, problems, days, rules, runs, meta) are never dropped or
+    altered through this door; add a table of your own instead
+The same file opens with sqlite3 "$(team-jobs path)". The tables, the states of a job and who moves them are in
+docs/jobs.md of the agent-office repo. To see a table's columns here:
+  team-jobs sql "SELECT sql FROM sqlite_master WHERE name = 'jobs'"
+
+Exit codes: 0 ok, 1 bad input, no board, or SQL that failed (then nothing was changed)."""
+import datetime, json, os, re, sqlite3, subprocess, sys, time
+sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import teamlib as L
+HOME = L.HOME
+VERSION = 1    # meta.schema: the version of the tables below
+BUSY = 30      # seconds a writer waits for another one
+
+# The board, as docs/jobs.md fixes it. Agents may add their own tables; these are never dropped or altered.
+SCHEMA = """
+CREATE TABLE jobs (
+  id INTEGER PRIMARY KEY,
+  label TEXT NOT NULL,                 -- three words or less: what the job, and its worker, is called
+  goal TEXT NOT NULL,                  -- what is wanted
+  why TEXT NOT NULL DEFAULT '',        -- the reason, so the worker can judge trade-offs
+  done_when TEXT NOT NULL DEFAULT '',  -- claims that can be checked, one per line
+  kind TEXT NOT NULL DEFAULT 'work',   -- work | check
+  parent INTEGER REFERENCES jobs(id),  -- the job this was split from; for a check, the job it judges
+  state TEXT NOT NULL DEFAULT 'ready', -- draft | ready | running | waiting | checking | approval | done | failed | cancelled
+  repo TEXT NOT NULL DEFAULT '',       -- OWNER/NAME, or '' when the job touches no repo
+  card TEXT NOT NULL DEFAULT '',       -- the Jira or local-board key, when there is one
+  pr TEXT NOT NULL DEFAULT '',         -- the pull request URL once there is one
+  risky INTEGER NOT NULL DEFAULT 0,    -- 1: the worker asks __OWNER__ with its plan before changing anything
+  pace TEXT NOT NULL DEFAULT 'thorough', -- quick | thorough
+  runtime TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT '',
+  time_limit_s INTEGER, spend_limit_usd REAL,      -- NULL: the floor's default
+  spent_usd REAL NOT NULL DEFAULT 0, spent_s INTEGER NOT NULL DEFAULT 0,  -- kept by the starter, over all runs
+  worker TEXT NOT NULL DEFAULT '',     -- the terminal name of the worker on it now
+  attempts INTEGER NOT NULL DEFAULT 0, -- times a worker was started on it
+  rounds INTEGER NOT NULL DEFAULT 0,   -- times the check failed it
+  result TEXT NOT NULL DEFAULT '',     -- one or two lines when it ends
+  created_at TEXT NOT NULL, created_by TEXT NOT NULL DEFAULT '', started_at TEXT, ended_at TEXT
+);
+CREATE TABLE notes     (id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES jobs(id), at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '', text TEXT NOT NULL);
+CREATE TABLE questions (id INTEGER PRIMARY KEY, job INTEGER REFERENCES jobs(id), at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '',
+                        kind TEXT NOT NULL DEFAULT 'question',  -- question | plan | approval | limit
+                        text TEXT NOT NULL, options TEXT NOT NULL DEFAULT '',   -- choices separated by |
+                        answer TEXT, answered_at TEXT, answered_by TEXT);
+CREATE TABLE finished  (id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES jobs(id), at TEXT NOT NULL,
+                        verdict TEXT NOT NULL,                  -- pass | fail
+                        summary TEXT NOT NULL DEFAULT '', pr TEXT NOT NULL DEFAULT '', commit_sha TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '');
+CREATE TABLE problems  (id INTEGER PRIMARY KEY, job INTEGER REFERENCES jobs(id), at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, seen_at TEXT);
+CREATE TABLE days      (day TEXT PRIMARY KEY, summary TEXT NOT NULL, at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '');
+CREATE TABLE rules     (key TEXT PRIMARY KEY, value TEXT NOT NULL, at TEXT NOT NULL, said TEXT NOT NULL DEFAULT '');
+CREATE TABLE runs      (id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES jobs(id), worker TEXT NOT NULL, session TEXT NOT NULL DEFAULT '',
+                        runtime TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', started_at TEXT NOT NULL, ended_at TEXT,
+                        ended_why TEXT NOT NULL DEFAULT '', spent_usd REAL NOT NULL DEFAULT 0);
+CREATE TABLE meta      (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+TABLES = ("jobs", "notes", "questions", "finished", "problems", "days", "rules", "runs", "meta")
+OPEN = ("draft", "ready", "running", "waiting", "checking", "approval")   # a job that has not ended
+ENDED = ("done", "failed", "cancelled")
+# What a jobs floor gets when its team.json `jobs` block leaves something out (the values docs/jobs.md shows).
+SETTINGS = {"ceiling": 12, "leadRestartAt": "05:00",   # no "dailyBudgetUsd": a floor has a day's cap only when its team.json sets one
+            "defaults": {"time_limit_s": 7200, "spend_limit_usd": 15, "runtime": "claude", "model": "", "effort": ""},
+            "check": {"time_limit_s": 3600, "spend_limit_usd": 8, "runtime": "claude", "model": "", "effort": ""}}
+
+class Problem(Exception):
+    """Something the caller must hear in plain words; the command line prints it and exits 1."""
+
+# ---------------------------------------------------------------- time
+def ts(s):
+    """A board time as seconds since the epoch; 0 when it is not a time."""
+    try: return datetime.datetime.fromisoformat(str(s).strip().replace(" ", "T")).timestamp()
+    except Exception: return 0
+def fmt(t): return datetime.datetime.fromtimestamp(t).isoformat(timespec="seconds")
+def clock():
+    """Seconds since the epoch. TEAM_JOBS_NOW (a board time) stands in for the clock: the tests' fake clock."""
+    return ts(os.environ["TEAM_JOBS_NOW"]) if os.environ.get("TEAM_JOBS_NOW") else time.time()
+def now(): return fmt(clock())
+def span(s):
+    s = int(max(0, s or 0)); h, m = s // 3600, s % 3600 // 60
+    return f"{h} h {m} min" if h and m else f"{h} h" if h else f"{m} min" if m else f"{s} s"
+def usd(x): return f"${float(x or 0):.2f}"
+
+# ---------------------------------------------------------------- the floor
+def floor_dir(given=None):
+    """The floor's folder: --floor, else TEAM_DIR, else the floor folder this runs in (as team-lanes finds it)."""
+    if given:
+        d = os.path.abspath(os.path.expanduser(given))
+        if not os.path.isdir(d): raise Problem(f"--floor {given}: no such folder")
+        return d
+    if os.environ.get("TEAM_DIR"):
+        d = os.path.abspath(os.path.expanduser(os.environ["TEAM_DIR"]))
+        if not os.path.isdir(d): raise Problem(f"TEAM_DIR={os.environ['TEAM_DIR']}: no such folder")
+        return d
+    def up(d):
+        while d and d != "/":
+            if os.path.basename(d).startswith(".omniloy-") and os.path.exists(f"{d}/team.json"): return d
+            d = os.path.dirname(d)
+    found, pid = up(os.getcwd()), os.getppid()
+    for _ in range(12):
+        if found or pid <= 1: break
+        try:
+            o = subprocess.run([("/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else "lsof"), "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=3).stdout
+            found = up(next((l[1:] for l in o.splitlines() if l.startswith("n")), ""))
+            pid = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=3).stdout.strip() or 0)
+        except Exception: break
+    if not found: raise Problem("no floor here: run it from a floor's folder, set TEAM_DIR, or give --floor DIR")
+    return found
+def floor_key(d):
+    """The floor's short name in a worker's terminal name (j<id>-<key>): its id in the floor registry (office-floors),
+    which is its folder's suffix (.omniloy-<id>), in the letters Herdr allows in a name."""
+    real = os.path.realpath(d)
+    key = next((f.get("id") for f in L.floors() if os.path.realpath(f["path"]) == real and f.get("id")), None)
+    if not key: b = os.path.basename(real); key = b.split("-", 1)[-1] if "-" in b else b.lstrip(".")
+    return re.sub(r"[^a-z0-9_-]", "-", str(key).lower())[:20] or "floor"
+def team(d):
+    """The floor's team.json ({} when it cannot be read)."""
+    t = L.read_quiet(f"{d}/team.json", {})
+    return t if isinstance(t, dict) else {}
+def settings(t):
+    """The floor's `jobs` settings with every value filled in."""
+    j = t.get("jobs") if isinstance(t.get("jobs"), dict) else {}
+    return {**SETTINGS, **j, "defaults": {**SETTINGS["defaults"], **(j.get("defaults") or {})}, "check": {**SETTINGS["check"], **(j.get("check") or {})}}
+def limits(job, cfg):
+    """(seconds, dollars) this job may use over all its runs: its own columns, else the floor's for its kind.
+    0 or less means that side has no limit."""
+    base = cfg["check" if job["kind"] == "check" else "defaults"]
+    t = job["time_limit_s"] if job["time_limit_s"] is not None else base.get("time_limit_s")
+    m = job["spend_limit_usd"] if job["spend_limit_usd"] is not None else base.get("spend_limit_usd")
+    return float(t or 0), float(m or 0)
+
+# ---------------------------------------------------------------- the board
+def path(d): return f"{d}/jobs.db"
+def connect(d, create=False):
+    """The board, opened for reading and writing: rows by column name, a writer waits BUSY seconds for another one."""
+    p = path(d)
+    if not create and not os.path.exists(p): raise Problem(f"no board at {L.short(p)}: create it with team-jobs init --floor {L.short(d)}")
+    db = sqlite3.connect(p, timeout=BUSY, isolation_level=None)   # no hidden transactions: each one is opened by name
+    db.row_factory = sqlite3.Row
+    db.execute(f"PRAGMA busy_timeout={BUSY * 1000}"); db.execute("PRAGMA foreign_keys=ON")
+    db.create_function("now", 0, now)
+    return db
+def statements(sql):
+    """The statements of a script, split where SQLite itself says one ends (a ; inside a text is not an end)."""
+    out, buf = [], ""
+    for ch in sql:
+        buf += ch
+        if ch == ";" and sqlite3.complete_statement(buf):
+            if buf.strip(" \t\r\n;"): out.append(buf.strip())
+            buf = ""
+    if buf.strip(" \t\r\n;"): out.append(buf.strip())
+    return out
+def init(d):
+    """Create the tables that are missing and write the schema version. Returns (the board, whether it is new)."""
+    new = not os.path.exists(path(d))
+    db = connect(d, create=True)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        for s in statements(SCHEMA.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ")): db.execute(s)
+        db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema', ?)", (str(VERSION),))
+        db.execute("COMMIT")
+    except Exception:
+        db.execute("ROLLBACK"); raise
+    have = db.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()[0]
+    if str(have).isdigit() and int(have) > VERSION:
+        raise Problem(f"{L.short(path(d))} was made by a newer team-jobs (schema {have}, this one knows {VERSION}): update the tools")
+    return db, new
+
+READ = re.compile(r"\s*(select|with|values|explain)\b", re.I)
+OWN_TXN = re.compile(r"\s*(begin|commit|end|rollback|savepoint|release|pragma|vacuum|attach|detach)\b", re.I)
+def guard(db):
+    """Through this door the board's own tables are never dropped or altered (docs/jobs.md)."""
+    def allow(action, a1, a2, _db, _src):
+        if action == sqlite3.SQLITE_DROP_TABLE and a1 in TABLES: return sqlite3.SQLITE_DENY
+        if action == sqlite3.SQLITE_ALTER_TABLE and a2 in TABLES: return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+    db.set_authorizer(allow)
+def run_sql(db, sql, values=()):
+    """Run a script as one change. Returns (result sets [(columns, rows)], rows changed, id of the last new row)."""
+    stmts = statements(sql)
+    if not stmts: raise Problem("no SQL given")
+    params = {str(i + 1): v for i, v in enumerate(values)}
+    wrap = not all(READ.match(s) for s in stmts) and not any(OWN_TXN.match(s) for s in stmts)
+    sets, changed, last = [], 0, None
+    try:
+        if wrap: db.execute("BEGIN IMMEDIATE")
+        for s in stmts:
+            cur = db.execute(s, params)
+            if cur.description: sets.append(([c[0] for c in cur.description], cur.fetchall()))
+            else:
+                changed += max(cur.rowcount, 0)
+                if re.match(r"\s*(insert|replace)\b", s, re.I) and cur.rowcount > 0: last = cur.lastrowid
+        if wrap: db.execute("COMMIT")
+    except sqlite3.Error as e:
+        try: db.execute("ROLLBACK")
+        except sqlite3.Error: pass
+        why = str(e)
+        if "not authorized" in why: why = "the board's own tables are never dropped or altered (add a table of your own instead)"
+        elif "binding" in why.lower(): why += " (the values after the SQL are :1, :2 ... in it)"
+        raise Problem(f"SQL failed, nothing was changed: {why}")
+    return sets, changed, last
+
+# ---------------------------------------------------------------- the commands
+def cut(s, n): s = " ".join(str(s or "").split()); return s if len(s) <= n else s[:n - 1] + "…"
+def glance(d, db):
+    """The board at a glance, as text."""
+    t = team(d); cfg = settings(t); today = now()[:10]; out = []
+    jobs = {r["id"]: r for r in db.execute("SELECT * FROM jobs")}
+    def name(i): return f'#{i} {jobs[i]["label"]}' if i in jobs else "(no job)"
+    def section(title, lines):
+        if lines: out.append(f"{title} ({len(lines)})"); out.extend("  " + l for l in lines)
+    qs = db.execute("SELECT * FROM questions WHERE answer IS NULL ORDER BY at, id").fetchall()
+    section("Waiting for __OWNER__", [f'{name(q["job"])}: {q["kind"]} q{q["id"]} since {str(q["at"])[5:16].replace("T", " ")}: {cut(q["text"], 90)}'
+                                      + (f' [{q["options"]}]' if q["options"] else "") for q in qs])
+    asked = {q["job"] for q in qs}
+    def used(j):
+        lt, lm = limits(j, cfg)
+        return f'{span(j["spent_s"])}' + (f" of {span(lt)}" if lt > 0 else "") + f', {usd(j["spent_usd"])}' + (f" of {usd(lm)}" if lm > 0 else "")
+    by = lambda st: sorted((j for j in jobs.values() if j["state"] == st), key=lambda j: (str(j["created_at"]), j["id"]))
+    section("Running", [f'{name(j["id"])}' + (f' (check of #{j["parent"]})' if j["kind"] == "check" else "") + f': {j["worker"] or "no worker"}, {used(j)}' for j in by("running")])
+    section("Being checked", [f'{name(j["id"])}' + (f': {j["pr"]}' if j["pr"] else "") for j in by("checking")])
+    section("Ready", [f'{name(j["id"])}' + (f' (check of #{j["parent"]})' if j["kind"] == "check" else "") + f': {cut(j["goal"], 80)}' for j in by("ready")])
+    section("Waiting for its parts", [f'{name(j["id"])}: ' + ", ".join(f'#{c["id"]} {c["state"]}' for c in jobs.values() if c["parent"] == j["id"] and c["state"] not in ENDED)
+                                      for j in by("waiting") if j["id"] not in asked])
+    section("Finished today", [f'{name(j["id"])}: {j["state"]}' + (f': {cut(j["result"], 90)}' if j["result"] else "")
+                               for j in sorted(jobs.values(), key=lambda j: str(j["ended_at"])) if j["state"] in ENDED and str(j["ended_at"] or "")[:10] == today])
+    drafts = len(by("draft")); probs = db.execute("SELECT COUNT(*) FROM problems WHERE seen_at IS NULL").fetchone()[0]
+    spent = db.execute("SELECT COALESCE(SUM(spent_usd), 0) FROM runs WHERE substr(started_at, 1, 10) = ?", (today,)).fetchone()[0]
+    tail = [f"{drafts} draft(s)" if drafts else "", f"{probs} problem(s) nobody has looked at (SELECT * FROM problems WHERE seen_at IS NULL)" if probs else "",
+            f'workers have spent {usd(spent)} today' + (f' of {usd(cfg["dailyBudgetUsd"])}' if cfg.get("dailyBudgetUsd") else "")]
+    head = f'{t.get("name") or os.path.basename(d)}: the board at {now()[11:16]} ({L.short(path(d))})'
+    return "\n".join([head] + (out or ["  nothing on it"]) + ["  " + "; ".join(x for x in tail if x)])
+
+def main(a):
+    if not a or a[0] in ("-h", "--help", "help"): print(__doc__); return 0
+    cmd, rest = a[0], a[1:]
+    if cmd not in ("init", "path", "sql", "ls", "now"): raise Problem(f"team-jobs {cmd}: not a command (init, path, sql, ls, now; --help says more)")
+    given, as_json, pos = None, False, []
+    i = 0
+    while i < len(rest):
+        if rest[i] == "--floor" and not pos:
+            if i + 1 >= len(rest): raise Problem("--floor needs a folder")
+            given = rest[i + 1]; i += 2
+        elif rest[i] == "--json" and not pos: as_json = True; i += 1
+        else: pos.append(rest[i]); i += 1
+    if cmd == "now": print(now()); return 0
+    if cmd != "sql" and pos: raise Problem(f"team-jobs {cmd} takes no {pos[0]!r} (--help)")
+    d = floor_dir(given)
+    if cmd == "path": print(path(d)); return 0
+    if cmd == "init":
+        _, new = init(d)
+        print(f'{L.short(path(d))}: {"created" if new else "already there"} (schema {VERSION})'); return 0
+    db = connect(d)
+    if cmd == "ls": print(glance(d, db)); return 0
+    if not pos: raise Problem('usage: team-jobs sql [--floor DIR] [--json] "SQL" [VALUE...]')
+    sql = sys.stdin.read() if pos[0] == "-" else pos[0]
+    guard(db)
+    sets, changed, last = run_sql(db, sql, pos[1:])
+    if as_json:
+        if sets: cols, rows = sets[-1]; print(json.dumps([dict(zip(cols, r)) for r in rows], ensure_ascii=False))
+        else: print(json.dumps({"changed": changed, "last_id": last}))
+        return 0
+    for cols, rows in sets:
+        print(" | ".join(cols))
+        for r in rows: print(" | ".join("" if v is None else str(v) for v in r))
+        if not rows: print("(no rows)")
+    if not sets or changed: print(f"ok: {changed} row(s) changed" + (f", new row id {last}" if last is not None else ""))
+    return 0
+
+if __name__ == "__main__":
+    try: sys.exit(main(sys.argv[1:]))
+    except Problem as e: print(f"team-jobs: {e}", file=sys.stderr); sys.exit(1)

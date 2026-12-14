@@ -10,9 +10,7 @@ TOOL, REG = f"{ROOT}/bin/office-new-floor", f"{ROOT}/bin/office-floors"
 MISC_WORDS = ("Inés", "Gonzalo", "Lorena", "Álvaro", ".omniloy-misc", "MSC-", "__OWNER", "__TEAM_", "__LANGUAGE__")
 
 def free_port():
-    while True:
-        s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
-        if p + 1000 <= 65535: return p
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
 def eng(**kw):
     s = {"name": "Research Lab", "id": "lab", "purpose": "Run speech model experiments and report measured results",
          "vibe": "a quiet lab with whiteboards", "kind": "engineering", "mstack": True, "cards": {"localBoard": {"prefix": "LAB"}},
@@ -157,7 +155,7 @@ class Refuse(Base):
     def test_port_in_registry_and_in_use(self):
         self.refused(eng(port=4317), "port: 4317 is already a floor in the registry")
         s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(); p = s.getsockname()[1]
-        try: self.refused(eng(port=p), f"port: {p} (or its guest listener {p + 1000}) is in use")
+        try: self.refused(eng(port=p), f"port: {p} is in use")
         finally: s.close()
     def test_board_prefix_taken(self):
         self.refused(eng(cards={"localBoard": {"prefix": "DEV"}}), "prefix: DEV is already the board of ~/.omniloy-team")

@@ -62,8 +62,8 @@ exists with mode 0600. Then verify the connection as in `SETUP.md` step 7, point
 On Linux the installer writes systemd user units instead of launchd agents. They are a separate step, only with the
 owner's yes: `install.py --only-services`, never in a normal run.
 
-- `omniloy-artifacts` (the pages server on 4340), `omniloy-peer-link` (only useful with another computer, step 11) and
-  `omniloy-watchdog` (the watchdog, `team-watch run`). All three restart by themselves.
+- `omniloy-artifacts` (the pages server on 4340) and `omniloy-watchdog` (the watchdog, `team-watch run`). Both
+  restart by themselves.
 - `omniloy-office-up` only with `--login-resume`, and only with the owner's yes: at login it restarts the people who
   were running (paid sessions). The installer never starts it.
 - There is no mail-round unit on Linux yet: the Business floor's email rounds are a macOS LaunchAgent (run `team-mail-round` by hand or from cron).
@@ -93,14 +93,15 @@ The office microphone does not transcribe on Linux yet. Skip this step, tell the
 chat box with an outside tool (for example Superwhisper). Do not install a voice engine on Linux without the user's
 decision.
 
-## Step 11. Another computer and the building link (Linux)
+## Step 11. Another computer (Linux)
 
-Same as `SETUP.md` step 11. The link is the systemd unit `omniloy-peer-link`, not `com.omniloy.peer-link`; the log is
-the same file, `~/.omniloy-team/logs/peer-link.log`.
+Same as `SETUP.md` step 11. A machine that only holds rooms of the owner's building (`docs/machines.md`) needs
+nothing from this file: the owner's computer prepares it with `office-machine prepare <name>`.
 
-### A connected machine (a server the owner's computer links to)
+### A connected machine (a server in the owner's Herdr)
 
-A Linux server that the owner's computer reaches as another building (Herdr machine, ssh) only ever gets the **Dev
+This is for a server that runs an office of its own, not for a machine that holds rooms of the owner's building.
+A Linux server that is a machine in the owner's Herdr (reached over ssh) only ever gets the **Dev
 floor** (`~/.omniloy-team`): no Business or Admin floor, no optional floors, no mail round. Put
 `"machine": "connected"` in its `office.config.json` and leave out `"floors"`, `"mailRound"`, `"gmailAccount"` and
 `"signature"` (the installer refuses `"floors"` and `"mailRound"` there). Then, on that machine:
@@ -108,11 +109,8 @@ floor** (`~/.omniloy-team`): no Business or Admin floor, no optional floors, no 
 - `install.py` installs the apps (team-office and artifacts, not biz-office), the tools, the skills and the Dev floor
   only; the floor registry gets only Dev. `--check` reads the choice from `~/.omniloy-office/install.json` and does
   not ask for the other floors.
-- A `~/.omniloy-team` that already exists keeps its team as it is (team.json, protocol, memory, requests, peers,
-  building.json): role files (`~/.claude/agents`) and memory files are written only for the people its team.json
+- A `~/.omniloy-team` that already exists keeps its team as it is (team.json, protocol, memory, requests): role files (`~/.claude/agents`) and memory files are written only for the people its team.json
   lists, so a server that runs its own team (for example an infra team) does not get the repo's Dev people.
-- The Dev floor's guest listener (port + 1000, 127.0.0.1 only) is what the owner's computer reaches through its link;
-  keep `building.json` (the building id) as it is so the link and its keys keep working.
 - If the office already runs there under a system unit (not the installer's user units), point that unit at
   `~/.omniloy-office/team-office` with the same `TEAM_DIR` and `PORT`, and set `OFFICE_TOKEN` in an environment file
   (mode 600) so a restart keeps the open pages working.

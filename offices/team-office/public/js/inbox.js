@@ -114,7 +114,7 @@ const hasPrs = () => { const s = office().state && office().state(); return !!(s
 
 // Someone on this floor stopped on a question the page cannot read (a long list, a plan to approve, an app it does not
 // know): no buttons for it, but it is waiting for you all the same, so it is listed with the way to their screen.
-const stuck = () => (window.__GUEST__ ? [] : office().agents ? office().agents() : []).filter((a) => a.status === 'blocked' // a visitor has no Live screen: no such cards && a.statusSince && Date.now() - a.statusSince > 15000
+const stuck = () => (office().agents ? office().agents() : []).filter((a) => a.status === 'blocked' && a.statusSince && Date.now() - a.statusSince > 15000
   && !items.some((x) => x.menu && x.from === a.herdrName));
 const stuckSig = () => stuck().map((a) => a.herdrName).join(',');
 const show = (on, which) => { if (which) tab = which; pop.classList.toggle('show', on); btn.classList.toggle('on', on); render(true); if (on && tab === 'prs') refreshPrs(); };
@@ -167,7 +167,7 @@ function render(force) {
         <div class="t">${esc(x.subject || x.to || 'Draft')}</div>
         <div class="m">To ${esc(x.to || x.chat || x.phone || '—')}${x.why ? ` · ${esc(x.why)}` : ''}</div>
         <div class="b">${esc(x.body || '')}</div>
-        <div class="acts">${readOnly ? '' : `<button type="button" class="pri" data-full="${esc(x.id)}">${x.channel === 'gmail' && x.draftId ? 'Review, edit or send' : 'Review or edit'}</button>`}${x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">Open in ${esc(app)}</a>` : ''}</div>
+        <div class="acts">${readOnly ? '' : `<button type="button" class="pri" data-full="${esc(x.id)}">${(x.channel === 'gmail' && x.draftId) || x.channel === 'slack' ? 'Review, edit or send' : 'Review or edit'}</button>`}${x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">Open in ${esc(app)}</a>` : ''}</div>
       </div>`;
     }).join('') + (readOnly ? '<div class="grp">To edit a draft or ask its author about it, open the Business office.</div>' : '')
       : `<div class="empty">No drafts are waiting for you.<br>When the business team writes a message in your name, it shows up here to check before it goes out.${readOnly ? '' : '<div class="acts" style="justify-content:center"><button type="button" data-full>See sent and older drafts</button></div>'}</div>`;

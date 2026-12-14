@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""office-machine: get another machine ready to hold rooms of this building, and say how it is (docs/machines.md).
+
+  office-machine ls [--json]                  the machines Herdr knows (hc machine ls), each with what `status` says
+  office-machine status [<machine>] [--json]  reachable, prepared, the same version as this computer, what is missing
+                                              there. Without a machine: the machines that hold a room of this building
+  office-machine prepare <machine> [--all]    put this computer's tools and office app there and say what is missing
+
+A machine is one Herdr is connected to (`hc machine add`, `hc machine ls`). Everything is done through Herdr
+(`hc exec --on <machine>`): no ssh of its own, no password, nothing asked.
+
+prepare sends, into that machine's home folder:
+  ~/.local/bin/                    the same tools this computer runs (not the other floors' omniloy-<id> launchers)
+  ~/.omniloy-office/team-office/   the office apps, without node_modules: the page's files are served by this
+  ~/.omniloy-office/biz-office/    computer, so the machine needs no npm packages
+  ~/.omniloy-office/repo/          what office-new-floor needs to build a room there (bin, setup, teams, mstack)
+  ~/.omniloy-office/machine.json   what was sent: the version and each file's sha256
+  ~/.omniloy-office/install.json and ~/.local/bin/.agent-office-repo, only when the machine has no install.json of
+                                   its own (the builder reads the owner's name and the language there)
+Only files that differ from what machine.json says was sent before go again (--all: every file), and a file sent
+before that this computer no longer has is deleted there. A link ~/.local/bin/hc is made when hc is installed there
+somewhere else. Nothing is installed: `hc`, `node` 22.5 or later and `python3` 3.9 or later are looked for and what is
+missing is said, for the owner to install on that machine.
+
+The version is a sha256 over the path and content of every file prepare would send, so "the same version" means the
+machine has exactly this computer's tools and app (as machine.json there records them: a file edited by hand on the
+machine is not noticed; prepare --all puts it right).
+
+Exit code: 0 the machine is reachable, prepared with this version and nothing is missing; 1 it is not reachable or
+not known to Herdr, or the files could not be sent; 3 something is missing there or it is not prepared with this version."""
+import hashlib, io, json, os, sys, tarfile, time
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__)); sys.path.insert(0, HERE)
+import teamlib as L
+HOME = os.path.expanduser("~")
+OFFICE = ".omniloy-office"                       # under the home folder, here and there
+RECORD = f"{OFFICE}/machine.json"
+SKIP = {"node_modules", "__pycache__", ".git", ".DS_Store", "tests", "mstack-vendor", "fixtures"}
+NODE_MIN, PY_MIN = (22, 5), (3, 9)
+PART = 3_000_000                                  # bytes of files per `hc exec -i` (it takes 8 MB at most)
+
+def repo():
+    """The agent-office repo on this computer, as office-new-floor finds it; '' when there is none."""
+    is_repo = lambda d: bool(d) and os.path.exists(f"{d}/setup/new-floor-questions.json")
+    c = [os.environ.get("AGENT_OFFICE_REPO") or "", os.path.dirname(HERE)]
+    try: c.append(open(f"{HERE}/.agent-office-repo").read().strip())
+    except OSError: pass
+    c.append((L.read_quiet(f"{HOME}/{OFFICE}/install.json", {}) or {}).get("repo") or "")
+    return next((os.path.abspath(os.path.expanduser(d)) for d in c if is_repo(d)), "")
+
+def walk(src):
+    """Every file under src as (path from src, path), without what never travels."""
+    for d, dirs, files in os.walk(src):
+        dirs[:] = sorted(x for x in dirs if x not in SKIP)
+        for n in sorted(files):
+            if n in SKIP or n.startswith(".token") or n.endswith((".test.mjs", ".log", ".pyc")): continue
+            p = os.path.join(d, n)
+            if os.path.isfile(p): yield os.path.relpath(p, src), p
+def cargo():
+    """{path there, from its home folder: the file here} of everything a room's machine gets."""
+    R = repo()
+    if not R: sys.exit("office-machine: the agent-office repo was not found on this computer (run setup/install.py from it once, or set AGENT_OFFICE_REPO)")
+    installed = os.path.realpath(f"{R}/bin") != HERE   # run from ~/.local/bin: the installed copies go, with the owner's name filled in
+    out = {}
+    for n in sorted(os.listdir(f"{R}/bin")):
+        if not os.path.isfile(f"{R}/bin/{n}") or n in SKIP or (n.startswith("omniloy-") and n != "omniloy-team"): continue
+        if os.path.isfile(f"{HERE}/{n}"): out[f".local/bin/{n}"] = f"{HERE}/{n}"
+    for app in ("team-office", "biz-office"):
+        src = next((d for d in ([f"{HOME}/{OFFICE}/{app}"] if installed else []) + [f"{R}/offices/{app}"] if os.path.exists(f"{d}/server.mjs")), None)
+        for rel, p in walk(src) if src else (): out[f"{OFFICE}/{app}/{rel}"] = p
+    for part in ("bin", "setup", "teams", "mstack"):
+        for rel, p in walk(f"{R}/{part}"): out[f"{OFFICE}/repo/{part}/{rel}"] = p
+    for doc in ("mstack.md", "jobs.md", "machines.md"):
+        if os.path.isfile(f"{R}/docs/{doc}"): out[f"{OFFICE}/repo/docs/{doc}"] = f"{R}/docs/{doc}"
+    return out
+def sums(files):
+    out = {}
+    for rel, p in files.items():
+        with open(p, "rb") as f: out[rel] = hashlib.sha256(f.read()).hexdigest()
+    return out
+def version(shas):
+    h = hashlib.sha256()
+    for rel in sorted(shas): h.update(f"{rel}\0{shas[rel]}\n".encode())
+    return h.hexdigest()[:16]
+
+# ---------------------------------------------------------------- looking at a machine
+PROBE = r'''echo "home=$HOME"
+for t in node python3 tar; do echo "$t=$(command -v $t 2>/dev/null)"; done
+h="$HOME/.local/bin/hc"; [ -x "$h" ] || h="$(command -v hc 2>/dev/null)"; echo "hc=$h"
+echo "nodev=$(node --version 2>/dev/null)"
+echo "pyv=$(python3 -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null)"
+[ -f "$HOME/.omniloy-office/install.json" ] && echo "install=yes"
+echo "---"
+cat "$HOME/.omniloy-office/machine.json" 2>/dev/null
+exit 0'''
+def nums(v): return tuple(int(x) for x in __import__("re").findall(r"\d+", v or "")[:3])
+def look(machine, known=None):
+    """What a machine is like: {machine, state, reachable, why, home, missing: [...], record: its machine.json or {}}."""
+    m = (known if known is not None else L.machines()).get(machine)
+    out = {"machine": machine, "state": (m or {}).get("state") or "", "reachable": False, "why": "", "home": "", "missing": [], "record": {}, "tar": False, "install": False}
+    if not L.MACHINE.fullmatch(machine): out["why"] = f"{machine!r} is not a machine name (lowercase letters, digits, dot, dash and underscore)"; return out
+    if not m: out["why"] = f"Herdr does not know a machine called {machine} (hc machine ls; hc machine add)"; return out
+    if m.get("state") != "connected": out["why"] = f"Herdr says it is {str(m.get('state') or 'not connected').replace('_', ' ')}"; return out
+    rc, text, err = L.on_machine(machine, ["/bin/sh", "-c", PROBE], timeout=30, capture=True)
+    if rc or "---" not in text: out["why"] = (err.strip().splitlines() or [f"hc exec ended with {rc}"])[-1][:200]; return out
+    head, _, record = text.partition("\n---\n")
+    v = dict(l.split("=", 1) for l in head.splitlines() if "=" in l)
+    out.update(reachable=True, home=v.get("home", ""), tar=bool(v.get("tar")), install=v.get("install") == "yes")
+    try: out["record"] = json.loads(record) if record.strip() else {}
+    except ValueError: out["record"] = {}
+    if not v.get("hc"): out["missing"].append("hc (Herdr's own command): without it nobody can be started in a room there")
+    if not v.get("node"): out["missing"].append("node (22.5 or later): the room's office server runs on it")
+    elif nums(v.get("nodev")) < NODE_MIN: out["missing"].append(f"node 22.5 or later (it has {v.get('nodev')})")
+    if not v.get("python3"): out["missing"].append("python3 (3.9 or later): every tool runs on it")
+    elif nums(v.get("pyv")) < PY_MIN: out["missing"].append(f"python3 3.9 or later (it has {v.get('pyv')})")
+    return out
+def status(machine, known=None, mine=None):
+    """look() plus: prepared, same (version as this computer), version (theirs), here (ours), rooms (of this building there)."""
+    s = look(machine, known); rec = s.pop("record")
+    s["here"] = mine or version(sums(cargo())); s["version"] = rec.get("version") or ""
+    s["prepared"] = bool(s["version"]); s["same"] = s["prepared"] and s["version"] == s["here"]
+    s["rooms"] = [f["name"] for f in L.floors() if f.get("machine") == machine]
+    s["ok"] = s["reachable"] and s["same"] and not s["missing"]
+    return s
+def say(s):
+    m = s["machine"]
+    if not s["reachable"]: line = f"{m}: cannot be reached: {s['why']}"
+    elif not s["prepared"]: line = f"{m}: reachable, not prepared (office-machine prepare {m})"
+    elif not s["same"]: line = f"{m}: reachable, prepared with another version than this computer's ({s['version']}, here {s['here']}): office-machine prepare {m}"
+    else: line = f"{m}: reachable, prepared, the same version as this computer ({s['here']})"
+    print(line + (f"; rooms: {', '.join(s['rooms'])}" if s["rooms"] else ""))
+    for x in s["missing"]: print(f"  missing there: {x}")
+
+# ---------------------------------------------------------------- sending
+def pack(items):
+    """A tar.gz of [(path there, bytes, mode)]."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.GNU_FORMAT) as t:
+        for rel, data, mode in items:
+            i = tarfile.TarInfo(rel); i.size = len(data); i.mode = mode; i.mtime = int(time.time()); t.addfile(i, io.BytesIO(data))
+    return buf.getvalue()
+UNPACK = 'umask 077; mkdir -p "$HOME/.local/bin" "$HOME/.omniloy-office" "$HOME/.omniloy-team/logs" && tar -xzf - -C "$HOME"'
+REMOVE = 'cd "$HOME" && while IFS= read -r f; do case "$f" in .local/bin/*|.omniloy-office/*) rm -f -- "$f";; esac; done'
+LINK = '[ -e "$HOME/.local/bin/hc" ] || { h="$(command -v hc 2>/dev/null)" && [ -n "$h" ] && ln -s "$h" "$HOME/.local/bin/hc"; }; exit 0'
+def prepare(machine, everything=False, out=print):
+    """Send what differs and say what is missing. Returns the exit code of the command (see the top)."""
+    s = look(machine)
+    if not s["reachable"]: out(f"{machine}: cannot be reached: {s['why']}. Nothing was sent."); return 1
+    if not s["tar"]: out(f"{machine}: it has no tar, which unpacks what is sent. Nothing was sent."); return 1
+    files = cargo(); shas = sums(files); ver = version(shas)
+    before = {} if everything else (s["record"].get("files") or {})
+    send = [rel for rel in sorted(files) if before.get(rel) != shas[rel]]
+    stale = [rel for rel in sorted(s["record"].get("files") or {}) if rel not in files and ".." not in rel.split("/") and rel.startswith((".local/bin/", f"{OFFICE}/"))]
+    parts, cur, size = [], [], 0
+    for rel in send:
+        with open(files[rel], "rb") as f: data = f.read()
+        if cur and size + len(data) > PART: parts.append(cur); cur, size = [], 0
+        cur.append((rel, data, 0o755 if rel.startswith((".local/bin/", f"{OFFICE}/repo/bin/")) or os.access(files[rel], os.X_OK) else 0o644)); size += len(data)
+    if cur: parts.append(cur)
+    last = [(RECORD, (json.dumps({"version": ver, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "files": shas}, indent=0) + "\n").encode(), 0o600)]
+    if not s["install"]:   # no office of its own there: the builder still needs the owner's name and where the templates are
+        cfg = L.read_quiet(f"{HOME}/{OFFICE}/install.json", None)
+        if cfg:
+            cfg = {k: v for k, v in cfg.items() if k not in ("floors", "mailRound", "installed", "machine")}
+            last.append((f"{OFFICE}/install.json", (json.dumps({**cfg, "repo": f"{s['home']}/{OFFICE}/repo", "preparedBy": "office-machine"}, indent=2, ensure_ascii=False) + "\n").encode(), 0o600))
+        else: out(f"NOTE: this computer has no ~/{OFFICE}/install.json (the office is not installed here), so {machine} gets none: office-new-floor cannot build a room there until it has one")
+        last.append((".local/bin/.agent-office-repo", f"{s['home']}/{OFFICE}/repo\n".encode(), 0o644))
+    for n, part in enumerate(parts + [last]):
+        rc, _, err = L.on_machine(machine, ["/bin/sh", "-c", UNPACK], timeout=300, capture=True, data=pack(part))
+        if rc: out(f"{machine}: the files could not be sent (part {n + 1} of {len(parts) + 1}): {(err.strip().splitlines() or [f'exit {rc}'])[-1][:200]}. Run it again: what arrived is kept, the rest is sent."); return 1
+    if stale:
+        rc, _, err = L.on_machine(machine, ["/bin/sh", "-c", REMOVE], timeout=60, capture=True, data=("\n".join(stale) + "\n").encode())
+        if rc: out(f"NOTE: {len(stale)} file(s) this computer no longer has could not be deleted there: {err.strip()[:200]}")
+    L.on_machine(machine, ["/bin/sh", "-c", LINK], timeout=30, capture=True)
+    after = look(machine)
+    out(f"{machine}: prepared with this computer's version ({ver}): {len(send)} file(s) sent" + (f", {len(files) - len(send)} already there" if len(send) < len(files) else "")
+        + (f", {len(stale)} old one(s) deleted" if stale else "") + ".")
+    for x in after["missing"]: out(f"  missing there: {x}")
+    if after["missing"]: out(f"Nothing was installed: install what is missing on {machine}, then `office-machine status {machine}`.")
+    return 3 if after["missing"] or not after["reachable"] else 0
+
+def main(a):
+    if not a or a[0] in ("-h", "--help", "help"): print(__doc__); return 0 if a else 2
+    cmd, rest = a[0], [x for x in a[1:] if not x.startswith("--")]; as_json = "--json" in a
+    bad = [x for x in a[1:] if x.startswith("--") and x not in ("--json", "--all")]
+    if bad or cmd not in ("ls", "status", "prepare") or len(rest) > 1: print(f"office-machine: not understood: {' '.join(bad or a)} (--help)", file=sys.stderr); return 2
+    if cmd == "prepare":
+        if not rest: print("office-machine prepare <machine> (office-machine ls lists them)", file=sys.stderr); return 2
+        return prepare(rest[0], "--all" in a)
+    known = L.machines()
+    names = rest or (sorted(known) if cmd == "ls" else sorted({f["machine"] for f in L.floors() if f.get("machine")}))
+    if not names:
+        if as_json: print("[]")
+        else: print("Herdr knows no other machine (hc machine add <name> <ssh target>)" if cmd == "ls" else "No room of this building runs on another machine (office-machine ls lists the machines)")
+        return 0
+    mine = version(sums(cargo())); all_ = [status(n, known, mine) for n in names]
+    if as_json: print(json.dumps(all_, indent=1))
+    else:
+        for s in all_: say(s)
+    if cmd == "ls": return 0
+    return 0 if all(s["ok"] for s in all_) else 1 if any(not s["reachable"] for s in all_) else 3
+
+if __name__ == "__main__":
+    try: sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt: sys.exit(130)

@@ -11,7 +11,7 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const LABEL = { working: 'Working', idle: 'Idle', blocked: 'Needs you', offline: 'Offline', talking: 'Talking' };
 const COLOR = { working: 'var(--working)', queued: 'var(--queued)', idle: 'var(--idle)', blocked: 'var(--needs)', offline: 'var(--offline)', talking: 'var(--talking)' };
-const first = (a) => a.name.split(' ')[0];
+const first = (a) => (a.worker ? a.name : a.name.split(' ')[0]); // a worker of a jobs floor is called by its job's label, whole
 const initials = (a) => a.name.split(' ').map((w) => w[0]).slice(0, 2).join('');
 const plain = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const since = (ms) => {
@@ -96,6 +96,7 @@ const talking = new Map();
 const openFeed = new Set(); // feed messages the reader expanded
 // The look of the room, one for the whole building (GET/POST /api/theme). The page arrives with it (no flash);
 // when the setting or the day's theme changes, the state says so and the page reloads with the new one.
+let shapeSig = null;
 const THEME_ID = (() => { const v = window.__THEME__; if (isTheme(v)) return v; try { const x = sessionStorage.getItem('office.theme'); if (isTheme(x)) return x; } catch {} return DEFAULT_THEME; })();
 const theme = themeById(THEME_ID);
 // Role title in this theme; the shared files use it when it is there (chat.js, people.js). The Business floor
@@ -230,7 +231,7 @@ function rosterLine(a) {
 function renderRoster() {
   $('#roster').classList.toggle('many', state.agents.length > 7);
   $('#roster').innerHTML = state.agents.map((a, i) => `
-    <button class="card glass ${a.slug === selected ? 'sel' : ''}" data-slug="${esc(a.slug)}" style="--c:${esc(a.color)};--s:${COLOR[shown(a)]}">
+    <button class="card glass ${a.slug === selected ? 'sel' : ''}${a.lead ? ' lead' : ''}" data-slug="${esc(a.slug)}" style="--c:${esc(a.color)};--s:${COLOR[shown(a)]}">
       <div class="avatar">${esc(initials(a))}</div>
       <div class="who"><b>${esc(a.name)}</b><span>${esc(theme.title(a.role))}</span>${prBadge(a)}</div>
       <div class="line">${rosterLine(a)}</div><kbd>${i + 1}</kbd>
@@ -269,7 +270,7 @@ function overview(a) {
   const list = (items, empty) => (items && items.length ? `<ul class="plain">${items.map((i) => `<li>${md(i)}</li>`).join('')}</ul>` : `<div class="muted">${empty}</div>`);
   const tickets = a.tickets.length
     ? a.tickets.map((t) => `<a class="ticket" ${t.url ? `href="${esc(t.url)}" target="_blank" rel="noopener"` : `href="#" data-card="${esc(t.key)}"`}><b>${esc(t.key)}</b><i>${esc(t.status)}</i><span>${esc(t.summary)}</span></a>`).join('')
-    : `<div class="muted">${state.jira.error ? `Jira could not be read: ${esc(state.jira.error)}` : `No open cards carry <code>${esc(a.label)}</code>.`}</div>`;
+    : `<div class="muted">${a.worker ? 'A worker has its one job and no cards of its own: the job is on the Board.' : state.jira.error ? `Jira could not be read: ${esc(state.jira.error)}` : `No open cards carry <code>${esc(a.label)}</code>.`}</div>`;
   return `
     <div class="sec"><h3>Right now</h3><div class="now" style="--s:${COLOR[s]}">${now}${a.online ? `<small>${LABEL[s]} for ${since(a.statusSince)} · turn ${a.turn}</small>` : ''}</div></div>
     ${a.lastSaid ? `<div class="sec"><h3>Last update</h3><div class="prose">${md(a.lastSaid)}</div></div>` : ''}
@@ -282,9 +283,9 @@ function overview(a) {
       <div><span>Runs on</span><b>${esc(a.runtimeName)}</b></div>
       <div><span>Herdr tab</span><b>${esc(a.where || 'not open')}</b></div>
       <div><span>Shift started</span><b>${a.startedMs ? `${hhmm(a.startedMs)} (${since(a.startedMs)})` : 'not started'}</b></div>
-      <div><span>Jira label</span><b>${esc(a.label)}</b></div>
+      ${a.worker ? `<div><span>Job</span><b>${esc(a.job)} · ${a.kind === 'check' ? 'a check' : 'work'}</b></div>` : `<div><span>Jira label</span><b>${esc(a.label)}</b></div>`}
     </div></div>
-    ${a.description ? `<div class="sec"><h3>Role</h3><div class="muted">${esc(a.description)}</div></div>` : ''}`;
+    ${a.description ? `<div class="sec"><h3>${a.worker ? 'Job' : 'Role'}</h3><div class="muted">${esc(a.description)}</div></div>` : ''}`;
 }
 function activity(a) {
   if (!a.activity.length) return `<div class="muted">${a.online ? 'No activity recorded for this shift yet.' : 'Not running, so there is no activity to show.'}</div>`;
@@ -402,7 +403,44 @@ function boardSets(d) { // the filters of the board and what each card is doing;
     idle: ['Stopped', open.filter((c) => ['idle', 'caught'].includes(st[c.key]))], today: ['Done today', d.doneToday], week: ['Done this week', d.doneWeek] };
   return { sets, st };
 }
+// A jobs floor: the wall is the board the floor tracks, by status (server wall-api.mjs), with nobody's column. Which
+// project and which of its boards is this browser's choice, kept per floor. The server keeps the board (Jira is asked
+// at most every two minutes whatever the pages do), so asking again each minute costs one local request.
+let wallData = null, wallPick = {}, wallFloor = null, wallTimer = 0, wallBusy = false, wallErr = '';
+const jobsFloor = () => !!(state && state.team && state.team.mode === 'jobs');
+const wallKey = () => `office.wall.${(state && state.team && state.team.name) || ''}`;
+function wallModel() { // what world.setBoard draws from /api/wall
+  const d = wallData, b = (d && d.board) || {};
+  if (!d || !d.columns) return { chips: [], wall: { columns: [], empty: wallErr ? `The board could not be asked for: ${wallErr}` : 'Loading the board…' }, selected: cardOpen };
+  const chips = [];
+  if ((d.choices || []).length > 1) for (const c of d.choices) chips.push({ id: `p:${c.project}`, hit: `wall:p:${c.project}`, label: c.key || c.name, on: c.project === b.project });
+  if ((b.views || []).length > 1) b.views.forEach((v, i) => chips.push({ id: `v:${v.id}`, hit: `wall:v:${v.id}`, label: v.label, on: v.id === b.view, gap: !i && chips.length > 0 }));
+  const at = d.at ? dayTime(new Date(d.at).toISOString()) : '';
+  return { chips, selected: cardOpen, wall: { columns: d.columns, stale: !!d.stale, note: [b.title, at].filter(Boolean).join(' · '),
+    error: d.columns.length ? (d.stale ? `${d.error} Showing the board as it was at ${at}.` : '') : d.error || 'This board has no columns.' } };
+}
+async function loadWall() {
+  if (!jobsFloor() || document.hidden || wallBusy) return;
+  wallBusy = true;
+  try { const q = new URLSearchParams(Object.entries(wallPick).filter(([, v]) => v)).toString(); wallData = await api(`/api/wall${q ? `?${q}` : ''}`); wallErr = ''; } catch (err) { wallErr = err.message; } finally { wallBusy = false; }
+  paintBoard();
+}
+function wallFollows() { // called with each state: starts and stops the wall of a jobs floor, and forgets another floor's
+  const key = jobsFloor() ? wallKey() : null;
+  if (key === wallFloor) return;
+  wallFloor = key; wallData = null; wallPick = {}; clearInterval(wallTimer); wallTimer = 0;
+  if (!key) return paintBoard();
+  try { wallPick = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch { wallPick = {}; }
+  paintBoard(); loadWall(); wallTimer = setInterval(loadWall, 60000);
+}
+function wallChoose(what) { // a chip on the wall: p:<project> or v:<view of the project shown>
+  const [k, v] = what.split(/:(.*)/), now = (wallData && wallData.board) || {};
+  wallPick = k === 'p' ? { project: v } : { project: wallPick.project || now.project || '', view: v };
+  try { localStorage.setItem(wallKey(), JSON.stringify(wallPick)); } catch { /* private mode: the choice lasts this visit */ }
+  loadWall();
+}
 function paintBoard() {
+  if (jobsFloor()) return world.setBoard(wallModel());
   if (!cardsData) return world.setBoard(null);
   const d = cardsData, { sets, st } = boardSets(d);
   if (!sets[cardsFilter]) cardsFilter = 'open';
@@ -415,13 +453,16 @@ function showCards() {
   const on = atPlace === '@board';
   clearInterval(cardsTimer);
   if (!on) return closeCard();
+  if (jobsFloor()) return loadWall(); // the wall of a jobs floor has its own, slower refresh (wallFollows)
   loadCards(); cardsTimer = setInterval(loadCards, 30000);
 }
 function closeCard() { cardOpen = null; cardsEl.classList.remove('show'); document.body.classList.remove('card-open'); paintBoard(); }
 function boardClick(id) {
   if (atPlace !== '@board') select('@board');
   const [kind, v] = id.split(/:(.*)/);
-  if (kind === 'filter') { cardsFilter = v; paintBoard(); } else if (kind === 'card') openCard(v);
+  if (kind === 'filter') { cardsFilter = v; paintBoard(); } else if (kind === 'wall') wallChoose(v);
+  else if (kind === 'card' && v.startsWith('#')) { if (window.office.jobs) window.office.jobs.open(); } // a job on the wall: the floor's Board has it
+  else if (kind === 'card') openCard(v);
 }
 async function openCard(key) {
   cardOpen = key; paintBoard();
@@ -726,7 +767,7 @@ function away(isAway) {
 }
 document.addEventListener('visibilitychange', () => away(document.hidden));
 window.office.pause = (p) => { world.setPaused(!!p); away(!!p); };
-Object.assign(window.office, { menus: { body: menuBody, answer: answerMenuItem, hidden: menuHidden, isNew: menuIsNew, hide: (id, ms = 10000) => menuHide.set(id, Date.now() + ms), next: (id, quiet) => (quiet ? menuQuiet.add(id) : menuFresh.set(id, Date.now() + 20000)) }, answers: { acts: answerActs, click: answerClick, key: answerKey, failed: answerFailed, live: openLive, said: sayDelivered }, forYouKeys: () => asks.items.map((x) => (x.menu ? x.notifyId : `r${x.id}`)), rich, md, selected: () => selected, zap: runZap, api, openCard, closeCard, boardSets, personName, agoOf, toast, chime, select, applyAsks, state: () => state, agents: () => (state ? state.agents : []), refreshAsks: () => { asksSig = ''; pollAsks(); } }); // for inbox.js
+Object.assign(window.office, { menus: { body: menuBody, answer: answerMenuItem, hidden: menuHidden, isNew: menuIsNew, hide: (id, ms = 10000) => menuHide.set(id, Date.now() + ms), next: (id, quiet) => (quiet ? menuQuiet.add(id) : menuFresh.set(id, Date.now() + 20000)) }, answers: { acts: answerActs, click: answerClick, key: answerKey, failed: answerFailed, live: openLive, said: sayDelivered }, forYouKeys: () => asks.items.map((x) => (x.menu ? x.notifyId : `r${x.id}`)), rich, md, selected: () => selected, zap: runZap, api, openCard, closeCard, boardSets, wall: () => (jobsFloor() ? { data: wallData, choose: wallChoose, load: loadWall } : null), personName, agoOf, toast, chime, select, applyAsks, state: () => state, agents: () => (state ? state.agents : []), refreshAsks: () => { asksSig = ''; pollAsks(); } }); // for inbox.js
 window.office.recap = (sinceMs) => setTimeout(() => recap(sinceMs), 2500); // after a fresh page: let the first state and questions arrive
 
 // ------------------------------------------------------------------ state stream
@@ -738,9 +779,11 @@ function onState(s) {
     if (was && was !== t.status) world.pinCard(a.herdrName, `${t.key} → ${t.status}`);
   }
   if (s.theme && isTheme(s.theme.effective) && s.theme.effective !== THEME_ID) themeChanged(s.theme.effective);
+  { const sig = `${(s.team && s.team.shape) || ''}|${(s.agents || []).map((a) => `${a.herdrName}:${a.shape || ''}`).join(',')}`; if (shapeSig !== null && sig !== shapeSig) dispatchEvent(new Event('office:shape')); shapeSig = sig; } // people or computers changed (here or on another page): an open Setup follows
   world.setAgents(s.agents, { jira: s.jira, trace: pickTrace(s.trace) });
   world.setQueues(s.queues || []);
-  if (cardsData) paintBoard();
+  wallFollows();
+  if (cardsData && !jobsFloor()) paintBoard();
   { const w = s.watchdog || {}, b = $('#btn-watch'); if (b) {
     const down = w.on && !w.running, blind = w.on && w.running && w.error;
     b.textContent = `Watchdog: ${!w.on ? 'off' : down ? '⚠ not running' : blind ? '⚠ cannot see Herdr' : 'on'}`; b.dataset.on = w.on ? '1' : '';
@@ -792,9 +835,18 @@ function themeChanged(id) {
   };
   go();
 }
-// The picker: owner only (not visitors from another building, not the Herdr view). On a computer it is a button in
+// The picker: not in the Herdr view. On a computer it is a button in
 // the top bar with its menu; on a phone it is a "Theme" row in the More sheet that opens the choices under it.
-if (!window.__GUEST__ && !EMBED) {
+// Under the themes: people or computers, how this floor's agents are drawn (shape.mjs, /api/shape). The theme is the
+// whole building's; this one choice is the floor's. One agent's own choice is in their chat's Setup.
+if (!EMBED) {
+  const SHAPES = [['person', 'People'], ['computer', 'Computers']];
+  const shapeNow = () => (state && state.team && state.team.shape) || 'person';
+  async function chooseShape(v, done) {
+    if (v === shapeNow()) return done();
+    try { const r = await api('/api/shape', { shape: v }); if (state && state.team) state.team.shape = r.shape; dispatchEvent(new Event('office:shape')); done(); toast(`This floor’s agents are drawn as <b>${r.shape === 'computer' ? 'computers' : 'people'}</b>`); }
+    catch (err) { toast(esc(err.message), 'err'); }
+  }
   const items = [...THEMES.map((t) => ({ mode: 'fixed', theme: t.id, label: t.name })), { mode: 'daily', theme: '', label: 'Tema del día' }];
   const cur = () => (state && state.theme) || { mode: 'fixed', theme: THEME_ID, effective: THEME_ID };
   const nameOf = (id) => (THEMES.find((t) => t.id === id) || {}).name || '';
@@ -811,6 +863,7 @@ if (!window.__GUEST__ && !EMBED) {
   }
   const css = document.createElement('style');
   css.textContent = '#theme-menu { min-width: 210px; } #theme-menu button small { color: var(--dim); font-size: 11.5px; } #theme-menu button.on span { font-weight: 600; }'
+    + ' #theme-menu .cap, .pmenu > .theme-cap { margin: 6px 0 0; padding: 8px 12px 2px; border-top: 1px solid var(--line, rgba(255,255,255,.1)); font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--dim); }'
     + ' .pmenu > button.theme-opt { min-height: 46px; padding-left: 34px; font-size: 14.5px; } .pmenu > button.theme-opt.on span { font-weight: 600; color: var(--accent); }';
   document.head.append(css);
   if (!PHONE) {
@@ -818,24 +871,29 @@ if (!window.__GUEST__ && !EMBED) {
     btn.type = 'button'; btn.id = 'btn-theme'; btn.title = 'The look of every floor of this building'; btn.textContent = 'Theme';
     menu.className = 'menu glass'; menu.id = 'theme-menu';
     tools.insertBefore(btn, $('#btn-more')); tools.append(menu);
-    const paint = () => { const c = cur(); menu.innerHTML = items.map((x, i) => `<button type="button" data-i="${i}"${isOn(x, c) ? ' class="on"' : ''}><span>${esc(x.label)}</span><small>${esc(noteOf(x, c))}</small></button>`).join(''); };
+    const paint = () => { const c = cur(), sh = shapeNow(); menu.innerHTML = items.map((x, i) => `<button type="button" data-i="${i}"${isOn(x, c) ? ' class="on"' : ''}><span>${esc(x.label)}</span><small>${esc(noteOf(x, c))}</small></button>`).join('')
+      + `<div class="cap">Agents on this floor</div>${SHAPES.map(([v, l]) => `<button type="button" data-shape="${v}"${v === sh ? ' class="on"' : ''} title="${v === 'computer' ? 'A still computer on each desk; its screen shows the agent’s state' : 'People who sit, walk and meet'}"><span>${l}</span><small>${v === sh ? '✓' : ''}</small></button>`).join('')}`; };
     btn.onclick = (e) => { e.stopPropagation(); $('#more').classList.remove('open'); paint(); menu.style.left = `${btn.offsetLeft}px`; menu.style.right = 'auto'; menu.classList.toggle('open'); };
     addEventListener('click', (e) => { if (!e.target.closest('#theme-menu')) menu.classList.remove('open'); });
-    menu.addEventListener('click', (e) => { const b = e.target.closest('button[data-i]'); if (b) choose(items[Number(b.dataset.i)], () => { menu.classList.remove('open'); paint(); }); });
+    menu.addEventListener('click', (e) => { const b = e.target.closest('button[data-i]'), s = e.target.closest('button[data-shape]'); if (b) choose(items[Number(b.dataset.i)], () => { menu.classList.remove('open'); paint(); }); else if (s) chooseShape(s.dataset.shape, () => { menu.classList.remove('open'); paint(); }); });
   } else { // phone.js builds the More sheet after this file runs: wait for it, then put the rows before "Switch office"
     const wait = (n = 0) => {
       const sheet = $('#sheet-more .pmenu'); if (!sheet) { if (n < 40) setTimeout(() => wait(n + 1), 300); return; }
       const head = document.createElement('button'); head.type = 'button'; head.id = 'btn-theme';
       const opts = items.map((x) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'theme-opt'; b.style.display = 'none'; b.onclick = () => choose(x, paint); return b; });
+      const cap = document.createElement('div'); cap.className = 'theme-cap'; cap.textContent = 'Agents on this floor'; cap.style.display = 'none';
+      const shs = SHAPES.map(([v, l]) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'theme-opt'; b.style.display = 'none'; b.dataset.shape = v; b.dataset.label = l; b.onclick = () => chooseShape(v, paint); return b; });
       let open = false;
       function paint() {
-        const c = cur();
+        const c = cur(), sh = shapeNow();
+        cap.style.display = open ? '' : 'none';
+        shs.forEach((b) => { const on = b.dataset.shape === sh; b.classList.toggle('on', on); b.innerHTML = `<span>${b.dataset.label}</span><small>${on ? '✓' : ''}</small>`; b.style.display = open ? '' : 'none'; });
         head.innerHTML = `Theme<small>${esc(nameOf(c.effective || c.theme) || 'Oficina')}${c.mode === 'daily' ? ' · del día' : ''} ${open ? '⌄' : '›'}</small>`;
         opts.forEach((b, i) => { const x = items[i]; b.classList.toggle('on', isOn(x, c)); b.innerHTML = `<span>${esc(x.label)}</span><small>${esc(noteOf(x, c))}</small>`; b.style.display = open ? '' : 'none'; });
       }
-      head.onclick = () => { open = !open; paint(); if (open) requestAnimationFrame(() => opts[opts.length - 1].scrollIntoView({ block: 'end', behavior: 'smooth' })); }; // after the rows are laid out: the choices sit under the fold otherwise
+      head.onclick = () => { open = !open; paint(); if (open) requestAnimationFrame(() => shs[shs.length - 1].scrollIntoView({ block: 'end', behavior: 'smooth' })); }; // after the rows are laid out: the choices sit under the fold otherwise
       const sw = [...sheet.children].find((x) => /Switch office/.test(x.textContent));
-      for (const el of [head, ...opts]) sheet.insertBefore(el, sw || null);
+      for (const el of [head, ...opts, cap, ...shs]) sheet.insertBefore(el, sw || null);
       paint();
       $('#tabbar') && $('#tabbar').addEventListener('click', () => { if (open) { open = false; paint(); } }); // the menu comes back closed
     };
@@ -847,15 +905,14 @@ let stream = null;
 document.addEventListener('visibilitychange', () => { if (!document.hidden && stream && stream.readyState === EventSource.CLOSED) connect(); }); // a phone drops the stream when it sleeps
 function connect() {
   const es = stream = new EventSource(`/api/stream?token=${TOKEN}`);
-  es.addEventListener('state', (e) => { $('#live').classList.add('on'); if (/Lost the local server/.test($('#banner').textContent)) $('#banner').classList.remove('show'); onState(JSON.parse(e.data)); });
+  es.addEventListener('state', (e) => { $('#live').classList.add('on'); if (/Lost the local server|cannot be reached/.test($('#banner').textContent)) $('#banner').classList.remove('show'); onState(JSON.parse(e.data)); });
+  es.addEventListener('unreachable', (e) => { $('#live').classList.remove('on'); $('#banner').classList.add('show'); $('#banner').textContent = JSON.parse(e.data).error; }); // a room on another machine that cannot be reached (remote.mjs): the reason, until it is back
   es.onerror = () => {
     $('#live').classList.remove('on');
     if (es.readyState === EventSource.CLOSED) {
       const say = (t) => { $('#banner').classList.add('show'); $('#banner').textContent = t; };
       fetch('/api/state', { headers: { 'x-office-token': TOKEN } }).then((r) => {
-        if (r.status !== 401) return;
-        if (window.__GUEST__) say('This building does not know who you are: visit it from your own office (zoom out to the city and tap it), once the two buildings have met.');
-        else staleToken();
+        if (r.status === 401) staleToken();
       }).catch(() => {});
       say('Lost the local server. Start it again and reload this page.');
     }

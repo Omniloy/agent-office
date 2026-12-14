@@ -730,8 +730,10 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format }) {
     const tag = document.createElement('div');
     tag.className = 'tag';
     tag.innerHTML = '<div class="bubble"></div><div class="doing"></div><div class="chip"><i class="dot"></i><b></b><span></span></div>';
-    tag.querySelector('b').textContent = agent.name.split(' ')[0];
+    tag.querySelector('b').textContent = agent.worker ? agent.name : agent.name.split(' ')[0]; // a worker of a jobs floor is called by its job's label, whole
     tag.querySelector('span').textContent = agent.role;
+    if (agent.lead) tag.classList.add('lead'); // the lead stands out among the workers (a gold edge)
+    if (agent.worker) tag.classList.add('worker');
     tag.querySelector('.chip').addEventListener('click', () => onSelect(agent.slug));
     const label = new CSS2DObject(tag);
     label.center.set(0.5, 1);
@@ -895,7 +897,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format }) {
   }
   function startConversation(from, to, text) {
     const dur = Math.min(11, Math.max(5, 3 + text.length * 0.045));
-    const toName = to.agent.name.split(' ')[0];
+    const toName = to.agent.worker ? to.agent.name : to.agent.name.split(' ')[0];
     linkDesks(from, to, dur + 5);
     // Nobody waits for anybody: you walk to wherever they are and say it. Each talker takes a free place in the
     // group around them, so several messages arriving at once show as a crowd instead of one pile.
@@ -1347,8 +1349,8 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format }) {
   let boardHash = '', needsMap = {};
   const applyNeeds = (st) => { const n = needsMap[st.agent.herdrName] || {}; st.askReq = n.req || 0; st.askNote = n.note || 0; st.askDraft = n.draft || 0; };
   // ---------------------------------------------------------------- travel: teleporting to and from other rooms
-  // teleportOut: someone here goes to see a person on another floor or in another building, and a sign over
-  // their desk says where they are. visitor: someone from elsewhere beams in beside the person they came to see.
+  // teleportOut: someone here goes to see a person on another floor, and a sign over their desk says where they
+  // are. visitor: someone from another floor beams in beside the person they came to see.
   // (travel.js polls /api/visits and calls these.) This block is the same in both offices.
   const trips = [], visitors = new Map(), fxs = [], FX_DUR = 1.7, FX_GONE = 0.6, BEAM = 0x38d6ff;
   let kit = null; // textures and geometries shared by every effect: made on first use, kept for the life of the page
@@ -1603,7 +1605,7 @@ html.phone .holo { font-size: 11px; max-width: 170px; padding: 4px 9px 5px; }
   // their desk and character are built again by the code a reload runs (rebuilt below, from setAgents), so all of it
   // follows at once: hair style, glasses, skin, hair, shirt, and their colour on the desk (name plate, laptop light,
   // lamp shade, chair, wall screen edge). Their helpers and page count come back with the next poll.
-  const lookSig = (a) => `${a.name}|${a.color}|${JSON.stringify(a.look || null)}`;
+  const lookSig = (a) => `${a.name}|${a.color}|${JSON.stringify(a.look || null)}|${a.lead ? 'lead' : ''}`; // and whether they lead
   function restyle(st) { st.lookSig = lookSig(st.agent); }
   function rebuilt(st, a, i) {
     if (st.lookSig === undefined || st.lookSig === lookSig(a)) return st;
@@ -1656,6 +1658,20 @@ html.phone .holo { font-size: 11px; max-width: 170px; padding: 4px 9px 5px; }
       }
     },
     setAgents(agents, extra = {}) {
+      // people who left (a worker of a jobs floor whose job ended, a temp that was released): take their desk and character out of the room
+      const here = new Set(agents.map((a) => a.slug));
+      for (const [slug, st] of [...stations]) {
+        if (here.has(slug)) continue;
+        try {
+          const parts = [st.group, st.ch.root, st.wall, ...st.glyphs, ...st.zs, st.alert, st.ask, st.note, st.draft].filter(Boolean);
+          parts.forEach((o) => scene.remove(o)); st.tag.remove(); if (st.art) st.art.element.remove();
+          for (let i = pickables.length - 1; i >= 0; i--) if (pickables[i].userData.slug === slug) pickables.splice(i, 1);
+          if (typeof freeUnused === 'function') freeUnused(parts);
+        } catch (e) { console.warn('desk removal', e); }
+        stations.delete(slug);
+        if (selected === slug) selected = null;
+        if (hovered === slug) hovered = null;
+      }
       // Up to six desks share one row; bigger teams sit in rows of up to five, one behind the other.
       const n = Math.max(1, agents.length), rows = n <= 6 ? 1 : Math.ceil(n / 5), per = Math.ceil(n / rows);
       const gap = rows === 1 ? Math.min(5.2, 21 / n) : Math.min(4.4, 19 / per), cx = rows === 1 ? 0.6 : 0.2;

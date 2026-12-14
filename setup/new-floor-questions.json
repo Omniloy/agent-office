@@ -1,5 +1,5 @@
 {
-  "_about": "The new-floor wizard's questions, in the order they are asked. The one definition: the building view (offices/*/public/js/newfloor.js, through GET /api/floors/questions), Zeus (teams/admin/HANDBOOK.md, 'New floor wizard') and the installer (setup/install.py --new-floor) all read it. Every answer fills the spec field named in `field` (props: a recipe from office-new-floor --props or --props-llm); the spec goes to bin/office-new-floor, which previews it, and builds it only after the owner confirms. bin/tests/new-floor-questions.test.py checks this file against the builder and the handbook.",
+  "_about": "The new-floor wizard's questions, in the order they are asked. The one definition: the building view (offices/*/public/js/newfloor.js, through GET /api/floors/questions), Zeus (teams/admin/HANDBOOK.md, 'New floor wizard') and the installer (setup/install.py --new-floor) all read it. Every answer fills the spec field named in `field` (props: a recipe from office-new-floor --props or --props-llm); the spec goes to bin/office-new-floor, which previews it, and builds it only after the owner confirms. bin/tests/new-floor-wizard.test.py checks this file against the builder and the handbook, bin/tests/new-floor-jobs.test.py the two questions of a jobs floor (mode, shape), bin/tests/office-new-floor-machine.test.py the machine question (a room on another machine, docs/machines.md).",
   "version": 1,
   "questions": [
     {"id": "purpose", "field": "purpose", "type": "longtext", "required": true,
@@ -19,9 +19,23 @@
        {"value": "business", "label": "Business", "help": "clients, partners, email drafts (never sent by the team)"},
        {"value": "research", "label": "Research", "help": "experiments and measured results"},
        {"value": "custom", "label": "Custom", "help": "anything else"}]},
+    {"id": "mode", "field": "mode", "type": "choice", "required": true, "default": "jobs",
+     "ask": "How does the floor work?",
+     "help": "Jobs is the suggested way: one lead that stays, a board of jobs, and a fresh worker for each job that ends when the job does. Classic is a team of roles, every person an agent that stays. Who works there (the question after the next) follows from it.",
+     "options": [
+       {"value": "jobs", "label": "Jobs", "help": "one lead and a board of jobs; workers come and go with the work (docs/jobs.md)"},
+       {"value": "classic", "label": "Classic team", "help": "a team of roles (lead, development, verification...), each one a standing agent"}]},
+    {"id": "shape", "field": "shape", "type": "choice", "required": true, "default": "person",
+     "ask": "People or computers?",
+     "help": "How the floor's agents are drawn in the 3D room. It can be changed later in the office. A lead created as a computer gets a computer-like name (a made-up word and a number, like Vanta-3) in place of a person's name.",
+     "options": [
+       {"value": "person", "label": "People", "help": "figures that sit, walk and meet; the lead has an English name"},
+       {"value": "computer", "label": "Computers", "help": "static computers at the desks; the lead has a computer-like name"}]},
     {"id": "people", "field": "people", "type": "people", "required": true, "min": 1, "max": 8, "from": "suggest",
      "ask": "Who works there?",
-     "help": "A suggested team: change names and roles, add or remove people (1 to 8). Each one is a persistent agent session; the runtime is Claude Code or Codex. The first lead-like role leads the floor."},
+     "standing": {"label": "Agents that stay", "default": 1, "min": 1, "max": 6, "option": "--standing",
+                  "help": "A jobs floor only. One is the lead alone: enough for most floors. Raise it when a few roles must always be there (a business floor: a coordinator, a clients person, a partners person); you then get that many, the lead first, each with a role and a name you can change. Each one beyond the lead is a paid session that is always there; workers still come and go with the jobs."},
+     "help": "On a jobs floor: one, the lead, with a suggested name you can change (a computer-shaped lead has a single name such as Vanta-3); workers are not listed, they come and go with the jobs, and anyone you add here is a standing agent on purpose (\"Agents that stay\" on this step asks for more than the lead: 1 to 6). On a classic floor: a suggested team: change names and roles, add or remove people (1 to 8). Each one is a persistent agent session; the runtime is Claude Code or Codex. The first lead-like role leads the floor."},
     {"id": "layout", "field": "layout", "type": "choice", "required": true, "from": "suggest",
      "ask": "How are the desks arranged?",
      "help": "The room's size and desk arrangement, suggested from the team size. Stored with the floor for the 3D room.",
@@ -52,7 +66,11 @@
      "options": ["#2563eb", "#7c3aed", "#0d9488", "#16a34a", "#f59e0b", "#ea580c", "#e11d48", "#ec4899", "#06b6d4", "#84cc16"]},
     {"id": "props", "field": "props", "type": "props", "required": false,
      "ask": "These props for the room?",
-     "help": "Things for the floor's 3D room, made from its purpose and vibe: designed by Claude Code when it is available, from a small built-in library otherwise. Regenerate for another set, or build the floor without props. They are only shapes in the room's style, placed where the room has space (never on desks or paths), and they go into the preview you confirm."}
+     "help": "Things for the floor's 3D room, made from its purpose and vibe: designed by Claude Code when it is available, from a small built-in library otherwise. Regenerate for another set, or build the floor without props. They are only shapes in the room's style, placed where the room has space (never on desks or paths), and they go into the preview you confirm."},
+    {"id": "machine", "field": "machine", "type": "machine", "required": false, "default": "",
+     "ask": "Which machine does it run on?",
+     "help": "This computer, or a machine Herdr is connected to (hc machine ls). A room on another machine is a room like any other: you open it, talk to its people and start or stop it from here, while its people, its files and its board live on that machine. The machine gets this computer's tools first (office-machine prepare), and nothing is built when it cannot be reached or lacks hc, node or python3.",
+     "here": {"label": "This computer", "help": "where every room runs unless you say otherwise"}}
   ],
   "after": {
     "preview": "The builder's preview (office-new-floor SPEC --plan): everything it would create and change, and REFUSED lines when something clashes. Nothing is built from a preview.",

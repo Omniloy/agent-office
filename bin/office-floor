@@ -12,6 +12,9 @@ While off, a stand-in (~/.omniloy-office/team-office/floor-off.mjs, a few MB) an
 opens the floor to the building view of a running floor. `office-floor stand-ins` starts missing ones (office-up does).
 State: ~/.omniloy-team/floors-off.json. While a floor is off, office-up (the login job) and `office-restart all`
 leave it off. The building view does the same with the ⏻ on each floor's label (POST /api/floors/power).
+A room that runs on another machine (docs/machines.md): `off` and `on` run there first (`hc exec --on <machine>
+office-floor off|on <its port there>`: its people and its own server stop or come back on their machine, its output
+shown as it came), then this computer's server for the room's port stops (a stand-in answers) or starts again.
 Floors: the floor registry (office-floors ls), the same list the office apps show: ~/.omniloy-team/floors.json, else
 Dev 4317, Business 4318 and Miscelaneous 4322 where its team folder has team.json."""
 import json, os, re, sys, time, glob, signal, subprocess
@@ -24,6 +27,13 @@ def _registry():  # the one list of floors (office-floors, next to this tool)
 def floors():  # the same list as the office apps (hub.mjs OFFICES): the floor registry
     return {str(f["port"]): (f["name"], f["dir"]) for f in _registry().load()}
 FLOORS = floors()
+# port -> (machine, the room's port there) for the rooms that run on another machine
+AWAY = {str(f["port"]): (f["machine"], str(f.get("machinePort") or f["port"])) for f in _registry().load() if f.get("machine")}
+def there(port, *cmd):
+    """Run office-floor on the room's machine; its output is shown as it came. The exit code."""
+    sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import teamlib as L
+    sys.stdout.flush(); return L.on_machine(AWAY[port][0], ["office-floor", *cmd], timeout=300)
 NEVER = {'watchdog'}  # shared machinery that only happens to live in a floor's folder
 NOTE = ("__OWNER__ shut this floor down for a while to free the computer, and has just turned it on again; this conversation "
         "has been resumed. Background tasks, workflows, subagents and monitors you had running did not survive. Check what "
@@ -57,7 +67,7 @@ def chosen_now(port, n, parked, argv):
     except Exception as e:
         print(f"{n}: saved model not applied ({str(e)[:120]})"); return argv
 def listener(port):
-    out = sh("/usr/sbin/lsof", "-nP", f"-iTCP@127.0.0.1:{port}", "-sTCP:LISTEN", "-Fp").stdout.split("\n")[0]
+    out = sh(("/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else "lsof"), "-nP", f"-iTCP@127.0.0.1:{port}", "-sTCP:LISTEN", "-Fp").stdout.split("\n")[0]
     return int(out[1:]) if out.startswith("p") else None
 def real(port):  # a real office answers /health with ok: true (the stand-in of an off floor says ok: false)
     try:
@@ -87,8 +97,9 @@ def stop_listener(port):
         for _ in range(40):
             time.sleep(0.25)
             if not listener(port): break
-def terminals():
-    try: return [x for x in json.loads(sh(HC, "ls", "--json").stdout)["terminals"] if "/" not in x.get("address", "")]
+def terminals(machine=""):
+    """This computer's terminals, or those Herdr lists for another machine (their address is <machine>/t3)."""
+    try: return [x for x in json.loads(sh(HC, "ls", "--json").stdout)["terminals"] if (x.get("address", "").startswith(machine + "/") if machine else "/" not in x.get("address", ""))]
     except Exception: return None
 def people_names(team):
     names = set()
@@ -111,15 +122,24 @@ def status():
     off, T = load(), terminals() or []
     rows = []
     for port, (name, _) in FLOORS.items():
-        live, names = on_floor(port, T)
+        if port in AWAY:   # its people are that machine's terminals: counted by name (their folder is not a path of this computer)
+            names = people_names(team_of(port)); live = [x for x in (terminals(AWAY[port][0]) or []) if x.get("state") == "live" and x.get("name") in names]
+        else: live, names = on_floor(port, T)
         rows.append({"port": int(port), "name": name, "off": port in off, "server": real(port),
                      "people": sum(1 for x in live if x["name"] in names or "team.persona" in (x.get("labels") or {})), "since": (off.get(port) or {}).get("at")})
     return rows
 
 def turn_off(port):
     off = load()
-    if not any(real(p) for p in FLOORS if p != port):
+    if not FROM_BUILDING and not any(real(p) for p in FLOORS if p != port):
         sys.exit("This is the last floor still running: turn another floor on first (floors are turned on from a running one).")
+    if port in AWAY:   # a room on another machine: its people and its own server stop there, this computer's server for it stops here
+        machine, mport = AWAY[port]
+        rc = there(port, "off", mport, "--from-building")
+        if rc: sys.exit(f"{FLOORS[port][0]} ({port}): it could not be turned off on {machine} (exit {rc}); nothing was changed here")
+        off[port] = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "dir": FLOORS[port][1], "machine": machine, "parked": []}; save(off)
+        stop_listener(port); stand_in(port)
+        print(f"{FLOORS[port][0]} ({port}): off here and on {machine}."); return
     T = terminals()
     if T is None: sys.exit("Herdr does not answer (is the Herdr app open?): nothing was changed")
     live, names = on_floor(port, T)
@@ -144,6 +164,15 @@ def turn_off(port):
 
 def turn_on(port):
     off = load(); rec = off.get(port) or {"parked": []}
+    if port in AWAY:   # a room on another machine: its server and its people come back there, then this computer's server for it
+        machine, mport = AWAY[port]
+        rc = there(port, "on", mport)
+        if rc: sys.exit(f"{FLOORS[port][0]} ({port}): it could not be turned on on {machine} (exit {rc}); it stays marked off here")
+        if listener(port) and not real(port): stop_listener(port)
+        r = sh("/usr/bin/python3", f"{BIN}/office-restart", port, "--here"); print(r.stdout.strip() or r.stderr.strip())
+        if not real(port): stand_in(port); sys.exit(f"{FLOORS[port][0]} ({port}): the server did not start here; the floor stays marked off")
+        off.pop(port, None); save(off)
+        print(f"{FLOORS[port][0]} ({port}): on."); return
     if listener(port) and not real(port): stop_listener(port)  # the stand-in gives the port back
     r = sh("/usr/bin/python3", f"{BIN}/office-restart", port); print(r.stdout.strip() or r.stderr.strip())
     if not real(port): stand_in(port); sys.exit(f"{FLOORS[port][0]} ({port}): the server did not start; the floor stays marked off")
@@ -179,6 +208,7 @@ def turn_on(port):
 
 a = sys.argv[1:]
 cmd = a[0] if a else ""
+FROM_BUILDING = "--from-building" in a   # asked by the building this room belongs to, from another computer: it checked that a floor stays on
 if cmd == "status":
     rows = status()
     if "--json" in a: print(json.dumps(rows))

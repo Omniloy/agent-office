@@ -31,11 +31,7 @@ def rt(f):
 def free_port():
     while True:
         s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
-        if p in OFFICE_PORTS or p + 1000 > 65535 or (p + 1000) in OFFICE_PORTS: continue
-        t = socket.socket()
-        try: t.bind(("127.0.0.1", p + 1000)); return p
-        except OSError: continue
-        finally: t.close()
+        if p not in OFFICE_PORTS and p <= 64535: return p   # the builder takes 1024 to 64535; the system hands out up to 65535
 
 GOOD = {"name": "Whiteboard Lab", "protocolFocus": "Every experiment starts with a written hypothesis.\nDone means a report with numbers.",
         "people": [{"name": "Miriam Okafor", "role": "Research lead"}, {"name": "Theo Lindqvist", "role": "Research engineer"},
@@ -73,13 +69,13 @@ class Base(unittest.TestCase):
         return r.returncode, r.stdout, r.stderr
 
 class Questions(unittest.TestCase):
-    ORDER = ["purpose", "name", "vibe", "kind", "people", "layout", "mstack", "cards", "color", "props"]
+    ORDER = ["purpose", "name", "vibe", "kind", "mode", "shape", "people", "layout", "mstack", "cards", "color", "props", "machine"]
     def setUp(self): self.Q = rj(QFILE); self.B = module("nf_q", TOOL)
     def test_shape_and_order(self):
         qs = self.Q["questions"]; self.assertEqual([q["id"] for q in qs], self.ORDER)
         for q in qs:
             for k in ("id", "field", "type", "ask", "help"): self.assertTrue(isinstance(q.get(k), str) and q[k], (q["id"], k))
-            self.assertIn(q["type"], ("text", "longtext", "choice", "people", "bool", "cards", "color", "props"), q["id"])
+            self.assertIn(q["type"], ("text", "longtext", "choice", "people", "bool", "cards", "color", "props", "machine"), q["id"])
             self.assertEqual(q["field"], q["id"]); self.assertIsInstance(q.get("required"), bool, q["id"])
             if q["type"] in ("choice", "cards"):
                 for o in q["options"]: self.assertTrue(o.get("value") and o.get("label"), (q["id"], o))
@@ -113,13 +109,25 @@ class Questions(unittest.TestCase):
             self.assertEqual(rt(f"{APP}/{f}"), rt(f"{ROOT}/offices/biz-office/{f}"), f)
         for a in ("team-office", "biz-office"): self.assertIn('src="/js/newfloor.js"', rt(f"{ROOT}/offices/{a}/public/index.html"))
 
+    def test_agents_that_stay_is_one_field_every_place_reads(self):
+        st = {q["id"]: q for q in self.Q["questions"]}["people"]["standing"]   # on the people question: not a question of its own
+        self.assertEqual(len(self.Q["questions"]), 13); self.assertEqual((st["label"], st["default"], st["min"], st["max"]), ("Agents that stay", 1, 1, self.B.MAX_STANDING))
+        self.assertIn("Agents that stay", {q["id"]: q for q in self.Q["questions"]}["people"]["help"])
+        js = rt(f"{APP}/public/js/newfloor.js")   # the page: the field's own label and help, a control that asks the hub, the number never in the spec
+        for w in ("q.standing", "st.label", "st.help", 'name="standing"', "standing: n", "standing: standN()", "spec.mode === 'jobs'", "agents stay:"): self.assertIn(w, js, w)
+        self.assertNotIn(st["label"], js.split("document.head.append(css)")[1], "the page reads the label, it does not copy it"); self.assertNotIn("spec.standing", js)
+        inst = rt(INSTALL)   # the terminal wizard: the same field, and the builder's own suggestion for that many
+        for w in ('.get("standing")', "standing=standing()", "standing=n", "s<N> agents that stay"): self.assertIn(w, inst, w)
+        hub = rt(f"{APP}/hub.mjs"); self.assertIn("'--standing', String(b.standing)", hub)
+        hb = rt(f"{ROOT}/teams/admin/HANDBOOK.md"); sec = hb[hb.index("**New floor wizard.**"):]; self.assertIn("--standing N", sec[:sec.index("\n\n**", 10)])
+
 class Suggest(Base):
     def test_questions_carry_runtimes_jira_and_credit(self):
         rc, out, err = self.tool("--questions"); self.assertEqual(rc, 0, err); d = json.loads(out)
         self.assertEqual(d["runtimes"], ["claude", "codex"]); self.assertEqual(d["jiraSite"], "https://example.atlassian.net"); self.assertTrue(d["installed"])
-        self.assertIn("Lauren Tan", d["creditText"]); self.assertEqual(len(d["questions"]), 10)
-    def llm(self, purpose="Run speech model experiments and report measured results", *extra):
-        rc, out, err = self.tool("--suggest-llm", purpose, "--vibe", "a quiet lab", *extra); self.assertEqual(rc, 0, err); return json.loads(out)
+        self.assertIn("Lauren Tan", d["creditText"]); self.assertEqual(len(d["questions"]), 13); self.assertEqual(d["machines"], [])   # no Herdr here: the machine question has only this computer
+    def llm(self, purpose="Run speech model experiments and report measured results", *extra):   # the classic team (a jobs floor's one lead: new-floor-jobs.test.py)
+        rc, out, err = self.tool("--suggest-llm", purpose, "--vibe", "a quiet lab", "--mode", "classic", *extra); self.assertEqual(rc, 0, err); return json.loads(out)
     def test_a_good_answer_is_used_and_plans(self):
         for m in ("good", "fenced"):
             self.mode(m); s = self.llm()
@@ -142,7 +150,7 @@ class Suggest(Base):
         self.assertEqual((s["_source"], s["_why"]), ("rules", "Claude Code (claude) is not installed here"))
         rc, out, err = self.tool("--suggest-llm", "Plan things", env={"OFFICE_CLAUDE": f"{self.H}/nothing-here"}); self.assertIn("could not be started", json.loads(out)["_why"])
     def test_kind_and_layout_from_the_rules(self):
-        rc, out, err = self.tool("--suggest", "Follow up customers", "--kind", "research"); s = json.loads(out)
+        rc, out, err = self.tool("--suggest", "Follow up customers", "--kind", "research", "--mode", "classic"); s = json.loads(out)
         self.assertEqual((s["kind"], s["layout"], s["_source"]), ("research", "pods", "rules"))
 
 class LayoutFocus(Base):
@@ -197,9 +205,10 @@ class Hub(Base):
         self.fail("the job did not end")
     def spec(self):
         c, d = self.call("/api/floors/suggest", {"purpose": "Run model benchmarks and experiments"}); self.assertEqual(c, 200, d)
-        s = d["spec"]; self.assertEqual(s["_source"], "rules")
-        for i, (n, h) in enumerate((("Alma Reyes", "alma"), ("Nico Varela", "nico"), ("Vera Lindqvist", "vera"), ("Yuki Tanabe", "yuki"))):
-            s["people"][i].update(name=n, herdrName=h, slug=f"{h}-{s['id']}")
+        s = d["spec"]; self.assertEqual(s["_source"], "rules"); self.assertEqual((s["mode"], len(s["people"])), ("jobs", 1))   # the suggestion: a jobs floor, one lead
+        s["mode"] = "classic"   # here: a classic team of four, as the owner would type it
+        s["people"] = [{"name": n, "role": r, "herdrName": h, "slug": f"{h}-{s['id']}", "runtime": "claude"} for n, h, r in (
+            ("Alma Reyes", "alma", "Research lead"), ("Nico Varela", "nico", "Research engineer"), ("Vera Lindqvist", "vera", "Evaluation"), ("Yuki Tanabe", "yuki", "Infrastructure"))]
         s["lead"] = "alma"; s["port"] = free_port(); return s
     def test_questions_and_suggestions(self):
         c, q = self.call("/api/floors/questions"); self.assertEqual(c, 200, q); self.assertEqual(q["questions"][0]["id"], "purpose")
@@ -213,6 +222,29 @@ class Hub(Base):
         c, d = self.call("/api/floors/suggest", {"purpose": "Run model benchmarks", "llm": True}); j = self.job(d["job"])
         self.assertEqual(j["result"]["_source"], "llm"); self.assertEqual(j["result"]["people"][0]["name"], "Miriam Okafor")
         self.assertEqual(self.call("/api/floors/job?id=nope")[0], 400); self.assertEqual(self.call("/api/floors/job?id=abcdef-0000aaaa")[0], 404)
+    def test_agents_that_stay_go_through_the_hub(self):
+        ask = {"purpose": "Answer client email and prepare proposals with partners"}
+        c, q = self.call("/api/floors/questions"); st = {x["id"]: x for x in q["questions"]}["people"]["standing"]   # what the page draws the control from
+        self.assertEqual((st["label"], st["default"], st["min"], st["max"]), ("Agents that stay", 1, 1, 6)); self.assertIn("paid session", st["help"])
+        c, d = self.call("/api/floors/suggest", ask); one = d["spec"]; self.assertEqual((c, one["standing"], [p["role"] for p in one["people"]]), (200, 1, ["Lead"]))
+        c, d = self.call("/api/floors/suggest", {**ask, "standing": 3}); self.assertEqual(c, 200, d); s = d["spec"]
+        self.assertEqual((s["standing"], [p["role"] for p in s["people"]], s["lead"]), (3, ["Coordinator", "Clients", "Partners and proposals"], s["people"][0]["herdrName"]))
+        self.assertEqual((s["people"][0]["name"], len({p["name"] for p in s["people"]})), (one["people"][0]["name"], 3))
+        c, d = self.call("/api/floors/suggest", {**ask, "standing": 3, "shape": "computer"}); self.assertEqual([bool(re.search(r"-\d$", p["name"])) for p in d["spec"]["people"]], [True] * 3)
+        c, classic = self.call("/api/floors/suggest", {**ask, "mode": "classic"}); c, d = self.call("/api/floors/suggest", {**ask, "mode": "classic", "standing": 5})
+        self.assertEqual(d["spec"], classic["spec"], "a classic floor: the number means nothing")
+        c, d = self.call("/api/floors/suggest", {**ask, "standing": 7}); self.assertEqual(c, 502, d); self.assertIn("--standing is a whole number from 1 to 6", d["error"])   # refused, not cut down
+        for odd in ("3", 2.5, None, -1):   # not a whole number from the page: as if it was not sent
+            c, d = self.call("/api/floors/suggest", {**ask, "standing": odd}); self.assertEqual((c, len(d["spec"]["people"])), (200, 1), odd)
+        self.mode("fail")   # Claude Code's suggestion as a job, for three: here it fails and the rules answer, for three
+        c, d = self.call("/api/floors/suggest", {**ask, "standing": 3, "llm": True}); j = self.job(d["job"])
+        self.assertEqual((j["result"]["_source"], [p["role"] for p in j["result"]["people"]]), ("rules", ["Coordinator", "Clients", "Partners and proposals"]))
+        self.mode("good"); good = json.loads(self.env["FAKE_GOOD"])   # and when it answers: its names for the three, in the kind's roles' order
+        c, d = self.call("/api/floors/suggest", {**ask, "standing": 3, "llm": True}); j = self.job(d["job"])
+        self.assertEqual((j["result"]["_source"], [p["name"] for p in j["result"]["people"]]), ("llm", [p["name"] for p in good["people"][:3]]), j["result"].get("_why"))
+        s = {**{k: v for k, v in s.items() if not k.startswith("_")}, "port": free_port()}   # the three, as the page sends them: the preview names what they cost
+        c, d = self.call("/api/floors/plan", {"spec": s}); self.assertEqual(c, 200, d); self.assertTrue(d["ok"], d["preview"])
+        for w in ("with 2 more standing agent(s) listed on purpose", "each is a paid session that never ends", "Workers are not listed"): self.assertIn(w, d["preview"])
     def test_plan_and_create_need_the_matching_confirm_token(self):
         s = self.spec()
         c, p = self.call("/api/floors/plan", {"spec": s}); self.assertEqual(c, 200, p)
@@ -242,6 +274,7 @@ class Installer(Base):
         r = subprocess.run([sys.executable, INSTALL, "--new-floor"], input="\n".join(answers) + "\n", capture_output=True, text=True, env={**self.env, "OFFICE_CLAUDE": ""}, timeout=300)
         return r.returncode, r.stdout + r.stderr
     BASE = ["Run model benchmarks and experiments", "", "a calm lab", "",                 # purpose, name and kind as suggested, vibe
+            "2", "",                                                                       # mode (2: the classic team; jobs is suggested), shape as suggested (people)
             "e1", "Alma Reyes", "", "", "e2", "Nico Varela", "", "codex", "e3", "Vera Lindqvist", "", "", "e4", "Yuki Tanabe", "", "", "",   # the team
             "", "", "1", "LAB", "2", ""]                                                   # layout, mstack, cards (1: local board), prefix, colour (2), props
     def answers(self, *end): return self.BASE + list(end)
