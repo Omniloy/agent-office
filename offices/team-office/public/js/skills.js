@@ -1,7 +1,7 @@
 // Skills de la planta: every skill the agents have, and the few the owner marks as very relevant for this floor.
 // Saving writes <team dir>/skill-focus.json and the "Skills destacadas" section of the floor's PROTOCOL.md (server.mjs,
 // skills.mjs); "Avisar al equipo ahora" also queues a short note to each person (team-deliver). Team office only.
-if (!new URLSearchParams(location.search).has('embed') && !window.__GUEST__) start();
+if (!new URLSearchParams(location.search).has('embed')) start();
 
 function start() {
   const $ = (s, r = document) => r.querySelector(s);

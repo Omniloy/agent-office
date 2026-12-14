@@ -1,0 +1,634 @@
+#!/usr/bin/env python3
+"""team-starter: the plain program that runs a jobs floor's board (docs/jobs.md). No model inside: it reads the board
+(<floor>/jobs.db) and `hc ls`, starts a fresh worker for each ready job, moves the states a worker is not trusted to
+move, holds every job to its limits and starts the check. Workers and the lead only write rows.
+
+  team-starter run                      loop over every floor in jobs mode, a pass every 30 seconds. Only one runs at
+                                        a time on the machine: a second copy stands by and takes over when the first
+                                        one stops.
+  team-starter once [--dry] [--floor DIR]
+                                        one pass (over one floor with --floor); --dry prints what it would do and
+                                        changes nothing: no row, no file, no terminal, no message
+  team-starter status                   per floor: workers, their limits, today's spend, whether `run` is running
+  team-starter start [--here]           start `run` in the Herdr terminal "starter" unless one is already running
+                                        (office-up does this when a floor is in jobs mode). A jobs room that runs on
+                                        another machine (docs/machines.md) has its starter there: the same command is
+                                        run on that machine too (`hc exec --on <machine> team-starter start`), unless --here
+
+A floor is in jobs mode when its team.json has "mode": "jobs"; its settings are the `jobs` block there. One pass, per
+floor, in this order:
+  1. What each open worker has spent is read and written to its run and its job (spent_usd, spent_s: over all the
+     job's runs; time counts only while a worker's terminal is open: a terminal found gone is counted up to the last
+     pass that saw it, so a pause of the starter is never charged to a job).
+  2. Each worker's terminal is looked at:
+       - gone while its job is still `running`: the job is `ready` again; the third time in a row it is `waiting` with
+         a question for __OWNER__. A worker that could not be started counts the same.
+       - its job has moved on (the worker said checking, waiting, done or failed): the terminal is closed once it has
+         been idle for a minute, and after ten minutes whatever it is doing. A cancelled job's worker is stopped at once.
+       - at work: the limits below.
+  3. States, as the table in docs/jobs.md says:
+       - `running` with no worker at all: `ready`.
+       - `checking`: a check job is inserted (kind check, parent the job) unless one is open. When the check has ended
+         `done` and left a verdict in `finished`: pass -> `approval` and an approval question for __OWNER__, or `done`
+         at once when the board's rule `merge:<repo>` is `verified`; fail -> `ready`, rounds + 1, the findings as a
+         note (every third fail: `waiting` and a question). Three checks in a row that end with no verdict: a question.
+       - `approval`: the approval question answered `approve` -> `done`; anything else -> `ready` with the answer as a
+         note.
+       - `waiting`: every question answered and every child job ended -> `ready`. An answer `Cancel` to a question that
+         offers it cancels the job; any other answer to a limit question gives the job the same limits again.
+       - a `ready` job that still has an open question or an unfinished child goes back to `waiting` (a worker that
+         wrote `waiting` before its question is not started twice); a check whose job is no longer `checking` is
+         cancelled; an ended job gets its `ended_at`.
+  4. A worker is started (team-worker) for each `ready` job, oldest first, while fewer than `ceiling` worker terminals
+     are open and the workers started today have spent less than `dailyBudgetUsd` (said once a day in `problems` when
+     reached). A job already at its limit gets a limit question instead of a worker. A start that fails three times in
+     a row is a question for __OWNER__.
+  5. The floor's temps.json gets exactly one "worker": true entry per open worker (other entries are not touched), the
+     lead's daily restart is looked at, and queued messages for the floor's workers and lead are typed in.
+
+Limits. A job may use `time_limit_s` and `spend_limit_usd` over all its runs (its own columns, else the floor's
+`jobs.defaults`, or `jobs.check` for a check). The worker is told once at half, once at 80% and once at the limit how
+much the job has used, whichever of time and money is further along. Five minutes after the limit message its terminal
+is stopped, the job is `waiting` and a `limit` question with the options `Same again|Cancel` is open. Spend is what the
+session's transcript says at API list prices (team-usage's table): Claude runtimes only, wherever that account keeps
+its conversations. On any other runtime, and for a model with no listed price, only the time limit holds.
+Two things beyond the table, each once per worker: a worker idle for ten minutes while its job is still `running` is
+reminded to say on the board where the job stands, and one stuck that long on a question in its terminal (nobody
+answers there) is written in `problems`.
+
+"Idle" is what Herdr reports (`hc ls`): the terminal's status is not `working`, for as long as `status_ms` says; a
+terminal that never reported a status counts from when its job moved on.
+
+Terminals. A worker's terminal is j<id>-<floor key>; the floor key is the floor's id in the registry (its folder's
+suffix: .omniloy-<key>). The starter ends and removes only terminals with such a name, for a job of this floor, that
+`runs` says it started; anything else is left alone, whatever the board says. Text for a terminal goes through the
+outbox (teamlib), never a bare `hc send`. When Herdr cannot be asked (`hc ls` fails) the pass does nothing: not seeing
+a terminal is not the same as it being gone.
+
+The lead. At `leadRestartAt` (local time), when the lead is running and has been idle for a minute, it is asked to
+write the day's summary into `days` (the day that is ending: yesterday's date when the restart is before noon). Once
+the row is there and the lead is idle again, it is restarted with a new conversation that begins with that summary
+(team-start <lead> --restart --fresh --note ...). If no summary appears within 15 minutes it is restarted anyway, with
+the last summary on the board, and that is written in `problems`. A lead that is not running is never started here.
+
+Every run is a row in `runs` (worker, session, runtime, when, why it ended, what it spent). The starter's own
+bookkeeping is in `meta` under keys that begin with `starter:`. Lock: ~/.omniloy-team/starter.lock.
+Exit codes: 0 ok, 1 bad input or a floor that could not be passed."""
+import contextlib, datetime, fcntl, glob, json, os, re, subprocess, sys, time, traceback
+sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import teamlib as L
+J = L.tool("team-jobs"); W = L.tool("team-worker"); Problem = J.Problem
+HOME = L.HOME; HC = L.HC; HERE = os.path.dirname(os.path.realpath(__file__))
+LOCK = f"{L.SHARED}/starter.lock"; PASS = f"{L.SHARED}/starter.pass.lock"
+OWNER = "__OWNER__"
+EVERY = 30          # seconds between passes
+IDLE_CLOSE = 60     # a worker whose job has moved on is closed after this long idle
+LINGER = 600        # ... and after this long whatever it is doing; also when an idle or stuck worker is spoken about
+GRACE = 300         # from the limit message to the stop
+NEW = 30            # a worker this young may not be listed by Herdr yet: not called gone
+LEAD_WAIT = 900     # how long the lead has to write the day's summary before it is restarted without it
+STRIKES = 3         # the same thing going wrong this many times in a row is a question for the owner
+STEPS = (("half", 0.5, "half"), ("80", 0.8, "80%"), ("limit", 1.0, "all"))
+
+class Floor:
+    """One floor during one pass."""
+    def __init__(self, d, t, terms, dry, out):
+        self.d, self.t, self.terms, self.dry, self.out = d, t, terms, dry, out
+        self.cfg = J.settings(t); self.key = J.floor_key(d); self.name = t.get("name") or os.path.basename(d)
+        if not dry and not os.path.exists(J.path(d)): J.init(d)[0].close()   # a jobs floor with no board yet: an empty one
+        self.db = J.connect(d); self.now = J.clock(); self.at = J.fmt(self.now)
+        self.spent = {}   # run id -> dollars, as read in this pass
+    def say(self, text): self.out(f'{self.name}: {"dry: " if self.dry else ""}{text}')
+    def w(self, sql, *args):
+        """A change to the board; how many rows it changed. With --dry nothing is written and it counts as done."""
+        return 1 if self.dry else self.db.execute(sql, args).rowcount
+    @contextlib.contextmanager
+    def tx(self):
+        if self.dry: yield; return
+        self.db.execute("BEGIN IMMEDIATE")
+        try: yield
+        except BaseException: self.db.execute("ROLLBACK"); raise
+        else: self.db.execute("COMMIT")
+    def one(self, sql, *args): return self.db.execute(sql, args).fetchone()
+    def all(self, sql, *args): return self.db.execute(sql, args).fetchall()
+    def job(self, i): return self.one("SELECT * FROM jobs WHERE id = ?", i)
+    def mget(self, key, dflt=None):
+        r = self.one("SELECT value FROM meta WHERE key = ?", "starter:" + key)
+        try: return json.loads(r["value"]) if r else dflt
+        except Exception: return dflt
+    def mset(self, key, val): self.w("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", "starter:" + key, json.dumps(val))
+    def mdel(self, key): self.w("DELETE FROM meta WHERE key = ?", "starter:" + key)
+    def note(self, job, text, by="starter"): self.w("INSERT INTO notes(job, at, by, text) VALUES (?, ?, ?, ?)", job, self.at, by, text)
+    def ask(self, job, kind, text, options):
+        """A question for the owner; its id (None with --dry)."""
+        if self.dry: return None
+        return self.db.execute("INSERT INTO questions(job, at, by, kind, text, options) VALUES (?, ?, 'starter', ?, ?, ?)", (job, self.at, kind, text, options)).lastrowid
+    def problem(self, job, text): self.w("INSERT INTO problems(job, at, by, text) VALUES (?, ?, 'starter', ?)", job, self.at, text)
+    def send(self, to, text):
+        """Type `text` into a terminal through the outbox (delivered now, or kept until it can take it)."""
+        if self.dry: self.say(f"tell {to}: {text}"); return
+        try: res = L.deliver(to, text, "team-starter")
+        except Exception as e: res = f"failed: {type(e).__name__}"
+        self.say(f"told {to} ({res}): {text}")
+
+def cut(s, n): s = " ".join(str(s or "").split()); return s if len(s) <= n else s[:n - 1] + "…"
+def called(j): return f'job {j["id"]} "{j["label"]}"'
+
+# ---------------------------------------------------------------- what a session has spent
+_COST, _FILE = {}, {}   # transcript -> (its files' sizes and times, dollars); (floor, session) -> transcript
+def config_dirs(F, rt):
+    """Where this runtime's Claude account may keep its conversations: the runtime's own first, then every account's."""
+    e = rt.get("env") if isinstance(rt.get("env"), dict) else {}
+    out = [os.path.expanduser(str(e["CLAUDE_CONFIG_DIR"]))] if e.get("CLAUDE_CONFIG_DIR") else []
+    out.append(L.cfgdir(L.tool("team-start").program(rt["argv"][0]) or rt["argv"][0]))
+    out += [os.path.expanduser(a["configDir"]) for a in F.t.get("accounts") or [] if isinstance(a, dict) and a.get("kind") == "claude" and a.get("configDir")]
+    out += sorted(glob.glob(f"{HOME}/.claude*"))
+    return [d for i, d in enumerate(out) if d not in out[:i] and os.path.isdir(f"{d}/projects")]
+def transcript(F, run):
+    """The Claude Code transcript of a run, or None (another CLI, or nothing written yet)."""
+    rt = (F.t.get("runtimes") or {}).get(run["runtime"]); sid = run["session"]
+    if not isinstance(rt, dict) or rt.get("promptFromFile") or not re.fullmatch(r"[0-9a-fA-F-]{36}", sid or ""): return None
+    if os.path.exists(_FILE.get((F.d, sid), "")): return _FILE[(F.d, sid)]
+    dirs = config_dirs(F, rt)
+    for c in dirs:
+        for cwd in (F.d, os.path.realpath(F.d)):
+            f = f"{c}/projects/" + re.sub(r"[^A-Za-z0-9]", "-", cwd) + f"/{sid}.jsonl"
+            if os.path.exists(f): _FILE[(F.d, sid)] = f; return f
+    for c in dirs:   # started from another folder: the session id is its own
+        hit = glob.glob(f"{c}/projects/*/{sid}.jsonl")
+        if hit: _FILE[(F.d, sid)] = hit[0]; return hit[0]
+    return None
+def session_cost(path):
+    """Dollars a session has used, helpers included, at team-usage's list prices: each API answer once. Read again only
+    when a file changed."""
+    files = [path] + sorted(glob.glob(os.path.join(path[:-6], "subagents", "**", "*.jsonl"), recursive=True))
+    sig = []
+    for f in files:
+        try: st = os.stat(f); sig.append((f, st.st_mtime_ns, st.st_size))
+        except OSError: pass
+    if _COST.get(path, (None, 0))[0] == sig: return _COST[path][1]
+    U = L.tool("team-usage"); total = 0.0
+    for f, _, _ in sig:
+        seen = set()
+        for e in U.jl(f):
+            if not isinstance(e, dict) or e.get("type") != "assistant": continue
+            msg = e.get("message") or {}; mid = msg.get("id") or e.get("requestId")
+            if mid in seen or not msg.get("usage"): continue
+            seen.add(mid); total += U.api_cost(msg.get("model"), msg["usage"]) or 0
+    _COST[path] = (sig, total)
+    return total
+def totals(F, job_id):
+    """(seconds, dollars) a job has used over all its runs as of now, written to the job."""
+    s = usd = 0.0
+    for r in F.all("SELECT * FROM runs WHERE job = ?", job_id):
+        s += max(0, (J.ts(r["ended_at"]) if r["ended_at"] else F.now) - J.ts(r["started_at"])); usd += F.spent.get(r["id"], r["spent_usd"])
+    s, usd = int(s), round(usd, 4)
+    F.w("UPDATE jobs SET spent_s = ?, spent_usd = ? WHERE id = ? AND (spent_s != ? OR spent_usd != ?)", s, usd, job_id, s, usd)
+    return s, usd
+def used_text(F, j, s, usd):
+    lt, lm = J.limits(j, F.cfg)
+    return f"{J.span(s)}" + (f" of {J.span(lt)}" if lt > 0 else "") + f" and {J.usd(usd)}" + (f" of {J.usd(lm)}" if lm > 0 else "")
+def over(F, j, s, usd):
+    """How far along its limits a job is: 1.0 is the limit, on whichever of time and money is further."""
+    lt, lm = J.limits(j, F.cfg)
+    return max(s / lt if lt > 0 else 0, usd / lm if lm > 0 else 0)
+
+# ---------------------------------------------------------------- terminals
+def idle_for(F, term, since):
+    """Seconds the terminal has not been working, as Herdr says; counted from `since` when it never reported."""
+    if W.status(term) == "working": return 0
+    ms = (term or {}).get("status_ms")
+    return max(0, F.now - (ms / 1000 if ms else since))
+def stop(F, run):
+    """End a worker's terminal and remove it. Only one named for a job of this floor that `runs` says we started."""
+    name = run["worker"]
+    if W.job_of(name, F.key) != run["job"]:
+        F.say(f"leave the terminal {name} alone: its name is not this floor's for job {run['job']}"); return False
+    if F.dry: F.say(f"end the terminal {name}"); return True
+    W.sh(HC, "kill", name, timeout=60)
+    for _ in range(10):
+        now = W.terminals()
+        if now is not None and not W.live(now.get(name)): break
+        time.sleep(0.5)
+    else:
+        F.say(f"the terminal {name} did not end; trying again next pass"); return False
+    W.sh(HC, "rm", name, timeout=30); F.terms.pop(name, None)
+    F.say(f"ended the terminal {name}")
+    return True
+def close_run(F, run, why, at=None):
+    """The run is over: its record is closed, nothing more is typed into a terminal of that name. `at`: when it ended,
+    if that was before this pass (a terminal found gone ended when it was last seen, not when that was noticed)."""
+    F.w("UPDATE runs SET ended_at = ?, ended_why = ?, spent_usd = ? WHERE id = ? AND ended_at IS NULL", at or F.at, why, round(F.spent.get(run["id"], run["spent_usd"]), 4), run["id"])
+    F.w("UPDATE jobs SET worker = '' WHERE id = ? AND worker = ? AND state != 'running'", run["job"], run["worker"])
+    F.mdel(f"run:{run['id']}")
+    if not F.dry and W.job_of(run["worker"], F.key) == run["job"]: L.forget(run["worker"])   # only a worker's own queue, never a person's
+    totals(F, run["job"])
+def strikes(F, job_id, but=None):
+    """How many of the job's last runs in a row ended with no worker on it (gone, or never started)."""
+    n = 0
+    for r in F.all("SELECT id, ended_why FROM runs WHERE job = ? AND ended_at IS NOT NULL ORDER BY id DESC", job_id):
+        if r["id"] == but: continue
+        if r["ended_why"] not in ("vanished", "not started"): break
+        n += 1
+    return n
+def gone(F, run, j, at=None):
+    """The worker's terminal is gone and the job is still running."""
+    n = strikes(F, j["id"], run["id"]) + 1; ask = n % STRIKES == 0
+    with F.tx():
+        if F.w("UPDATE jobs SET state = ?, worker = '' WHERE id = ? AND state = 'running' AND worker = ?", "waiting" if ask else "ready", j["id"], run["worker"]) == 1 and ask:
+            F.ask(j["id"], "question", f'The worker on "{j["label"]}" has disappeared {n} times in a row: its terminal closed while the job was still running '
+                                       "(a crash, a closed terminal, a restart of the machine). Try once more, or cancel the job?", "Try again|Cancel")
+        close_run(F, run, "vanished", at)
+    F.say(f"{called(j)}: its worker {run['worker']} is gone; the job is " + (f"waiting, and {OWNER} is asked (time {n})" if ask else "ready again"))
+def held(F, run, j, term, m):
+    """A worker at work on its job: the limit messages, the stop after the limit, and the two reminders."""
+    s, usd = totals(F, j["id"]); name = run["worker"]
+    if "told" not in m:   # first look at this run: what earlier runs already passed is not said again
+        mine = max(0, F.now - J.ts(run["started_at"])), F.spent.get(run["id"], run["spent_usd"])
+        before = over(F, j, s - mine[0], usd - mine[1])
+        m["told"] = [k for k, at, _ in STEPS if before >= at and k != "limit"]; F.mset(f"run:{run['id']}", m)
+    if "limit" in m["told"]:
+        if F.now - J.ts(m.get("limit_at")) < GRACE or not stop(F, run): return
+        lt, lm = J.limits(j, F.cfg)
+        with F.tx():
+            if F.w("UPDATE jobs SET state = 'waiting', worker = '' WHERE id = ? AND state = 'running' AND worker = ?", j["id"], name) == 1:
+                F.ask(j["id"], "limit", f'"{j["label"]}" reached its limit: it has used {used_text(F, j, s, usd)}. Its worker was stopped; the notes say where '
+                                        "things stand. Give it the same again, or cancel it?", "Same again|Cancel")
+                jm = F.mget(f"job:{j['id']}", {}); jm.setdefault("unit", [lt, lm]); F.mset(f"job:{j['id']}", jm)
+            close_run(F, run, "limit")
+        F.say(f"{called(j)}: stopped at its limit ({used_text(F, j, s, usd)}); {OWNER} is asked")
+        return
+    frac = over(F, j, s, usd); step = next((k for k, at, _ in reversed(STEPS) if frac >= at), None)
+    if step and step not in m["told"]:
+        word = next(w for k, _, w in STEPS if k == step)
+        tail = {"half": "Nothing to do if you are on track. If the job will not fit, split it or ask now.",
+                "80": "Start wrapping up: write the notes the next worker would need.",
+                "limit": f"In five minutes this session is stopped and {OWNER} is asked whether to go on. Write a note now saying where things stand and what is left, "
+                         "and if the work is finished, say so on the board."}[step]
+        F.send(name, f'Job {j["id"]} has used {word} of its limits: {used_text(F, j, s, usd)}. {tail}')
+        m["told"] = [k for k, at, _ in STEPS if frac >= at]
+        if step == "limit": m["limit_at"] = F.at
+        F.mset(f"run:{run['id']}", m)
+        return
+    st = W.status(term); idle = idle_for(F, term, J.ts(run["started_at"]))
+    if idle < LINGER: return
+    if st == "blocked" and not m.get("stuck"):
+        F.problem(j["id"], f"The worker {name} has had a question on its screen for {J.span(idle)} and nobody answers there (a permission or a login prompt, most likely). "
+                           f"`hc read {name}` shows it. The job stays running until someone answers it or it reaches its limit.")
+        m["stuck"] = True; F.mset(f"run:{run['id']}", m); F.say(f"{called(j)}: its worker is stuck on a question in its terminal; written in problems")
+    elif st in ("idle", "done") and not m.get("reminded"):
+        F.send(name, f'You have stopped, and job {j["id"]} is still marked running on the board. If you are finished, say so there (checking, done, waiting or failed); '
+                     "if you are waiting for something of your own, carry on when it arrives.")
+        m["reminded"] = True; F.mset(f"run:{run['id']}", m)
+def workers(F):
+    for run in F.all("SELECT * FROM runs WHERE ended_at IS NULL ORDER BY id"):
+        j = F.job(run["job"]); name = run["worker"]; term = F.terms.get(name); m = F.mget(f"run:{run['id']}", {})
+        if W.job_of(name, F.key) != run["job"]:   # a run nobody here started under that name: the record is closed, the terminal is not ours to touch
+            with F.tx(): close_run(F, run, "not this floor's name")
+            F.say(f"the run {run['id']} names the terminal {name}, which is not this floor's for job {run['job']}: closed on the board, the terminal left alone"); continue
+        on_it = j["state"] == "running" and j["worker"] == name
+        if not W.live(term):
+            if term is None and F.now - J.ts(run["started_at"]) < NEW: continue
+            last = m.get("seen") or run["started_at"]   # time is the job's limit: the wait until this pass noticed is not work
+            if on_it: gone(F, run, j, last)
+            else:
+                with F.tx(): close_run(F, run, m.get("why") or j["state"], m.get("left") or last)
+                F.say(f"{called(j)}: its worker {name} has ended")
+            if term is not None and not F.dry: W.sh(HC, "rm", name, timeout=30); F.terms.pop(name, None)   # its finished terminal would keep the name
+            continue
+        m["seen"] = F.at; F.mset(f"run:{run['id']}", m)
+        if on_it: held(F, run, j, term, m); continue
+        if "why" not in m: m.update(why=j["state"], left=F.at); F.mset(f"run:{run['id']}", m)
+        left = J.ts(m["left"])
+        if j["state"] == "cancelled" or idle_for(F, term, left) >= IDLE_CLOSE or F.now - left >= LINGER:
+            if stop(F, run):
+                with F.tx(): close_run(F, run, m["why"], m["left"])   # its time ended when it left the job, not when its terminal was closed
+                F.say(f"{called(j)} is {j['state']}: its worker {name} was closed")
+
+# ---------------------------------------------------------------- states
+def end(F, j, state, result, frm):
+    """frm -> an ended state, if the job is still frm. True when it moved."""
+    return F.w("UPDATE jobs SET state = ?, ended_at = ?, worker = '', result = CASE WHEN result = '' THEN ? ELSE result END WHERE id = ? AND state = ?",
+               state, F.at, result, j["id"], frm) == 1
+def orphans(F):
+    for j in F.all("SELECT * FROM jobs WHERE state = 'running'"):
+        if F.one("SELECT 1 FROM runs WHERE job = ? AND worker = ? AND ended_at IS NULL", j["id"], j["worker"]): continue
+        if F.w("UPDATE jobs SET state = 'ready', worker = '' WHERE id = ? AND state = 'running' AND worker = ?", j["id"], j["worker"]) == 1:
+            F.say(f"{called(j)} was running with no worker on it; it is ready again")
+def new_check(F, j, m):
+    label = "check " + " ".join(str(j["label"]).split()[:2])
+    with F.tx():
+        cid = None
+        if not F.dry:
+            cid = F.db.execute("INSERT INTO jobs(label, goal, why, done_when, kind, parent, state, repo, card, pr, pace, created_at, created_by) "
+                               "VALUES (?, ?, ?, ?, 'check', ?, 'ready', ?, ?, ?, ?, ?, 'starter')",
+                               (label, f'Judge job {j["id"]} "{j["label"]}": does the change do what was asked? Run the real thing and write one verdict.',
+                                "Whoever wrote a change is the worst placed to see what is wrong with it.",
+                                f'One row in finished for job {j["id"]} says pass or fail, with what was run and what it showed.',
+                                j["id"], j["repo"], j["card"], j["pr"], j["pace"], F.at)).lastrowid
+        m.update(check=cid, fmax=F.one("SELECT COALESCE(MAX(id), 0) AS n FROM finished")["n"], checks=m.get("checks", 0) + 1)
+        F.mset(f"job:{j['id']}", m)
+    F.say(f"{called(j)} is to be checked: a check job was added" + (f" (job {cid})" if cid else ""))
+def verdict(F, j, f, m):
+    passed = str(f["verdict"]).strip().lower().startswith("pass"); summary = str(f["summary"]).strip()
+    rule = F.one("SELECT value FROM rules WHERE key = ?", f"merge:{j['repo']}") if j["repo"] else None
+    with F.tx():
+        if passed and rule is not None and rule["value"] == "verified":
+            if end(F, j, "done", cut(f"Check passed: {summary}", 300), "checking"):
+                F.note(j["id"], f"The check passed and the board's rule merge:{j['repo']} is `verified`: that counts as the approval. {summary}".strip())
+            what = f"passed its check; merge:{j['repo']} is verified, so it is done"
+        elif passed:
+            if F.w("UPDATE jobs SET state = 'approval', worker = '' WHERE id = ? AND state = 'checking'", j["id"]) == 1:
+                m["approval"] = F.ask(j["id"], "approval", f'"{j["label"]}" passed its check and is yours to approve.\n{summary}'.strip() + (f"\nPull request: {f['pr'] or j['pr']}" if (f["pr"] or j["pr"]) and (f["pr"] or j["pr"]) not in summary else ""), "approve")
+            what = f"passed its check; {OWNER} is asked to approve"
+        else:
+            n = j["rounds"] + 1; ask = n % STRIKES == 0
+            if F.w("UPDATE jobs SET state = ?, worker = '', rounds = rounds + 1 WHERE id = ? AND state = 'checking'", "waiting" if ask else "ready", j["id"]) == 1:
+                F.note(j["id"], f"The check failed this (round {n}). {summary}" + (f"\nEvidence: {str(f['evidence']).strip()}" if str(f["evidence"]).strip() else ""), by="check")
+                if ask: F.ask(j["id"], "question", f'The check has failed "{j["label"]}" {n} times. The latest finding: {cut(summary, 400)} Have a worker try again, or cancel the job?', "Try again|Cancel")
+            what = f"failed its check (round {n}); " + (f"{OWNER} is asked" if ask else "it is ready again with the findings as a note")
+        m.update(check=None, checks=0, fmax=f["id"]); F.mset(f"job:{j['id']}", m)
+    F.say(f"{called(j)} {what}")
+def checking(F):
+    for j in F.all("SELECT * FROM jobs WHERE state = 'checking' ORDER BY id"):
+        if j["kind"] == "check":   # a check has nothing to hand to a check
+            with F.tx(): end(F, j, "done", "", "checking")
+            continue
+        m = F.mget(f"job:{j['id']}", {}); c = F.job(m["check"]) if m.get("check") else None
+        if c is None:
+            c = F.one("SELECT * FROM jobs WHERE kind = 'check' AND parent = ? AND state NOT IN ('done', 'failed', 'cancelled') ORDER BY id DESC", j["id"])
+            if c is None: new_check(F, j, m); continue
+            m.update(check=c["id"], fmax=F.one("SELECT COALESCE(MAX(id), 0) AS n FROM finished")["n"], checks=m.get("checks", 0) + 1); F.mset(f"job:{j['id']}", m)
+        if c["state"] not in J.ENDED: continue
+        f = F.one("SELECT * FROM finished WHERE job = ? AND id > ? ORDER BY id DESC", j["id"], m.get("fmax", 0)) if c["state"] == "done" else None
+        if f is not None and str(f["verdict"]).strip().lower()[:4] in ("pass", "fail"): verdict(F, j, f, m)
+        elif m.get("checks", 1) >= STRIKES:
+            with F.tx():
+                if F.w("UPDATE jobs SET state = 'waiting', worker = '' WHERE id = ? AND state = 'checking'", j["id"]) == 1:
+                    F.ask(j["id"], "question", f'{STRIKES} checks of "{j["label"]}" in a row ended without a verdict (the last one: job {c["id"]}, {c["state"]}). '
+                                               "Have it checked again, or cancel the job?", "Try again|Cancel")
+                m.update(check=None, checks=0); F.mset(f"job:{j['id']}", m)
+            F.say(f"{called(j)}: {STRIKES} checks gave no verdict; {OWNER} is asked")
+        else: new_check(F, j, m)
+def approvals(F):
+    for j in F.all("SELECT * FROM jobs WHERE state = 'approval' ORDER BY id"):
+        m = F.mget(f"job:{j['id']}", {})   # the question of this round: an answer to an earlier round's does not count
+        q = F.one("SELECT * FROM questions WHERE id = ? AND job = ? AND kind = 'approval'", m.get("approval") or 0, j["id"])
+        if q is None:
+            m["approval"] = F.ask(j["id"], "approval", f'"{j["label"]}" is yours to approve.' + (f"\nPull request: {j['pr']}" if j["pr"] else ""), "approve")
+            F.mset(f"job:{j['id']}", m); F.say(f"{called(j)} is in approval with no question: one was opened"); continue
+        if q["answer"] is None: continue
+        who = q["answered_by"] or "the owner"
+        with F.tx():
+            if str(q["answer"]).strip().lower() == "approve":
+                end(F, j, "done", f"Approved by {who}.", "approval"); what = "was approved: done"
+            else:
+                if F.w("UPDATE jobs SET state = 'ready', worker = '' WHERE id = ? AND state = 'approval'", j["id"]) == 1:
+                    F.note(j["id"], f"Not approved. The answer: {str(q['answer']).strip()}", by=who)
+                what = "was not approved: ready again with the answer as a note"
+        F.say(f"{called(j)} {what}")
+def cancels(q): return str(q["answer"] or "").strip().lower() == "cancel" and "cancel" in [o.strip().lower() for o in str(q["options"]).split("|")]
+def waiting(F):
+    for j in F.all("SELECT * FROM jobs WHERE state = 'waiting' ORDER BY id"):
+        if F.one("SELECT 1 FROM questions WHERE job = ? AND answer IS NULL", j["id"]): continue
+        if F.one("SELECT 1 FROM jobs WHERE parent = ? AND state NOT IN ('done', 'failed', 'cancelled')", j["id"]): continue
+        m = F.mget(f"job:{j['id']}", {}); new = F.all("SELECT * FROM questions WHERE job = ? AND id > ? ORDER BY id", j["id"], m.get("q", 0))
+        no = next((q for q in new if cancels(q)), None)
+        with F.tx():
+            if no is not None:
+                end(F, j, "cancelled", f'Cancelled by {no["answered_by"] or "the owner"}, in answer to: {cut(no["text"], 200)}', "waiting")
+                F.say(f"{called(j)} was cancelled by the answer to a question"); continue
+            if any(q["kind"] == "limit" for q in new):   # the same again, on top of whatever it has used
+                s, usd = totals(F, j["id"]); lt, lm = J.limits(j, F.cfg); ut, um = m.get("unit") or [lt, lm]
+                F.w("UPDATE jobs SET time_limit_s = ?, spend_limit_usd = ? WHERE id = ?", int(max(lt, s) + ut) if lt > 0 else j["time_limit_s"], round(max(lm, usd) + um, 2) if lm > 0 else j["spend_limit_usd"], j["id"])
+            if new: m["q"] = new[-1]["id"]; F.mset(f"job:{j['id']}", m)
+            F.w("UPDATE jobs SET state = 'ready', worker = '' WHERE id = ? AND state = 'waiting'", j["id"])
+        F.say(f"{called(j)} has its answers and its pieces: ready again")
+def tidy(F):
+    for c in F.all("SELECT c.* FROM jobs c JOIN jobs p ON p.id = c.parent WHERE c.kind = 'check' AND c.created_by = 'starter' "
+                   "AND c.state NOT IN ('done', 'failed', 'cancelled') AND p.state != 'checking'"):
+        if end(F, c, "cancelled", f'Job {c["parent"]} is no longer waiting for a check.', c["state"]): F.say(f"{called(c)}: cancelled, the job it judges has moved on")
+    F.w("UPDATE jobs SET ended_at = ? WHERE state IN ('done', 'failed', 'cancelled') AND ended_at IS NULL", F.at)
+    F.w("UPDATE jobs SET worker = '' WHERE state IN ('done', 'failed', 'cancelled') AND worker != '' AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.job = jobs.id AND r.ended_at IS NULL)")
+    F.w("DELETE FROM meta WHERE key IN (SELECT 'starter:job:' || id FROM jobs WHERE state IN ('done', 'failed', 'cancelled'))")
+
+# ---------------------------------------------------------------- starting workers
+def starts(F):
+    today = F.at[:10]; budget = float(F.cfg.get("dailyBudgetUsd") or 0); ceiling = int(F.cfg.get("ceiling") or 0)
+    spent = sum(F.spent.get(r["id"], r["spent_usd"]) for r in F.all("SELECT id, spent_usd FROM runs WHERE substr(started_at, 1, 10) = ?", today))
+    ready = F.all("SELECT * FROM jobs WHERE state = 'ready' ORDER BY created_at, id")
+    if not ready: return
+    if spent >= budget:
+        if F.mget("budget") != today:
+            F.problem(None, f"The day's budget is used up: the workers started today have spent {J.usd(spent)} of {J.usd(budget)}. No new worker starts until tomorrow, "
+                            f"or until dailyBudgetUsd is raised in team.json. {len(ready)} job(s) are ready.")
+            F.mset("budget", today)
+        F.say(f"the day's budget is used up ({J.usd(spent)} of {J.usd(budget)}): {len(ready)} ready job(s) wait"); return
+    n = F.one("SELECT COUNT(*) AS n FROM runs WHERE ended_at IS NULL")["n"]
+    for j in ready:
+        if F.one("SELECT 1 FROM runs WHERE job = ? AND ended_at IS NULL", j["id"]): continue   # its last worker's terminal is not closed yet
+        if F.one("SELECT 1 FROM questions WHERE job = ? AND answer IS NULL", j["id"]) or F.one("SELECT 1 FROM jobs WHERE parent = ? AND kind != 'check' AND state NOT IN ('done', 'failed', 'cancelled')", j["id"]):
+            if F.w("UPDATE jobs SET state = 'waiting' WHERE id = ? AND state = 'ready'", j["id"]) == 1: F.say(f"{called(j)} still has an open question or an unfinished piece: waiting")
+            continue
+        s, usd = totals(F, j["id"])
+        if over(F, j, s, usd) >= 1:
+            lt, lm = J.limits(j, F.cfg)
+            with F.tx():
+                if F.w("UPDATE jobs SET state = 'waiting' WHERE id = ? AND state = 'ready'", j["id"]) == 1:
+                    F.ask(j["id"], "limit", f'"{j["label"]}" is at its limit before its next worker starts: it has used {used_text(F, j, s, usd)}. Give it the same again, or cancel it?', "Same again|Cancel")
+                    jm = F.mget(f"job:{j['id']}", {}); jm.setdefault("unit", [lt, lm]); F.mset(f"job:{j['id']}", jm)
+            F.say(f"{called(j)} is at its limit ({used_text(F, j, s, usd)}); {OWNER} is asked"); continue
+        if n >= ceiling:
+            F.say(f"{ceiling} workers are open (the ceiling): {called(j)} and any after it wait"); break
+        name = W.worker_name(j["id"], F.key)
+        if F.dry: F.say(f"start the worker {name} for {called(j)}"); n += 1; continue
+        try:
+            W.start(F.d, j["id"], wait=False, terms=F.terms, say=lambda text: F.out(f"{F.name}: {text}")); n += 1
+            F.mdel(f"nostart:{j['id']}")
+        except Problem as e: no_start(F, j, str(e))
+def no_start(F, j, why):
+    """A worker could not be started: the third time in a row the owner is asked, with the reason in problems."""
+    k = F.mget(f"nostart:{j['id']}", 0) + 1; F.say(f"{called(j)}: no worker ({why})")
+    if k < STRIKES: F.mset(f"nostart:{j['id']}", k); return
+    with F.tx():
+        if F.w("UPDATE jobs SET state = 'waiting' WHERE id = ? AND state = 'ready'", j["id"]) == 1:
+            F.ask(j["id"], "question", f'A worker for "{j["label"]}" could not be started {k} times in a row: {cut(why, 300)} Try again once that is fixed, or cancel the job?', "Try again|Cancel")
+            F.problem(j["id"], f"No worker could be started for job {j['id']}: {why}")
+        F.mdel(f"nostart:{j['id']}")
+
+# ---------------------------------------------------------------- the office, the lead, the outbox
+def temps(F):
+    want = {}
+    for r in F.all("SELECT * FROM runs WHERE ended_at IS NULL ORDER BY id"):
+        want[r["worker"]] = W.entry(F.job(r["job"]), r["worker"], r["runtime"], r["started_at"])
+    if not F.dry: W.temps_set(F.d, want)
+def lead(F):
+    at = re.fullmatch(r"(\d{1,2}):(\d{2})", str(F.cfg.get("leadRestartAt") or "").strip()); who = F.t.get("lead")
+    if not at or not who or int(at.group(1)) > 23 or int(at.group(2)) > 59: return
+    now = datetime.datetime.fromtimestamp(F.now); today = now.date().isoformat()
+    if now < now.replace(hour=int(at.group(1)), minute=int(at.group(2)), second=0, microsecond=0): return
+    st = F.mget("lead", None)
+    if st is None:   # the first day the starter sees this floor: its lead has only just begun, there is no day to sum up
+        if not F.dry: F.mset("lead", {"day": today, "done": True})
+        return
+    if st.get("day") == today and st.get("done"): return
+    term = F.terms.get(who)
+    if not W.live(term) or W.status(term) not in ("idle", "done", "") or idle_for(F, term, 0) < IDLE_CLOSE: return   # not running, at work, or on a menu
+    if st.get("day") != today:
+        day = (now - datetime.timedelta(hours=12)).date().isoformat(); row = F.one("SELECT at FROM days WHERE day = ?", day)
+        F.send(who, f"It is time for your daily restart. Write the summary of {day} into the board's `days` table now: what finished, what is open and why, what {OWNER} "
+                    f"decided, and anything tomorrow's you would otherwise have to find out again.\n"
+                    f'team-jobs sql "INSERT OR REPLACE INTO days(day, summary, at, by) VALUES (\'{day}\', :1, now(), \'{who}\')" "the summary"\n'
+                    "Once it is there you are restarted with a new conversation that begins with it.")
+        F.mset("lead", {"day": today, "for": day, "asked": F.at, "had": row["at"] if row else None}); return
+    day = st.get("for"); row = F.one("SELECT * FROM days WHERE day = ?", day); written = row is not None and row["at"] != st.get("had")
+    if not written and F.now - J.ts(st.get("asked")) < LEAD_WAIT: return
+    if written: note = f"A new day and a new conversation. Your summary of {day}, as you wrote it on the board:\n\n{str(row['summary']).strip()}\n\nEarlier days are in the same table (SELECT day, summary FROM days)."
+    else:
+        last = F.one("SELECT * FROM days ORDER BY day DESC")
+        note = f"A new day and a new conversation. No summary of {day} was written before this restart" + (f"; the last one on the board is of {last['day']}:\n\n{str(last['summary']).strip()}" if last else ". The board says where things stand.")
+        F.problem(None, f"{who} did not write the summary of {day} within {J.span(LEAD_WAIT)} of being asked, and was restarted without it.")
+    if F.dry: F.say(f"restart {who} with a new conversation that begins with " + ("its summary of " + day if written else "the last summary on the board")); return
+    # team-start hands a restart of the session it runs in to a process of its own; the starter is not that session
+    # (unless someone ran it inside the lead's terminal), so it waits for the restart and sees how it went
+    own = os.environ.get("HC_TERMINAL_ID") and os.environ.get("HC_TERMINAL_ID") == term.get("address")
+    r = W.sh(sys.executable, f"{HERE}/team-start", who, "--restart", "--fresh", "--note", note, timeout=300, env={**os.environ, "TEAM_DIR": F.d, **({} if own else {"TEAM_START_DETACHED": "1"})})
+    if r.returncode: F.problem(None, f"The daily restart of {who} failed: {(r.stderr or r.stdout).strip()[:300]}")
+    F.mset("lead", {**st, "done": True})
+    F.say(f"restarted {who} for the day" if not r.returncode else f"the daily restart of {who} failed: {(r.stderr or r.stdout).strip()[:200]}")
+def flush(F):
+    """Type in what the outbox holds for this floor's workers and lead (a message that found them busy or starting)."""
+    if F.dry: return
+    wait = L.pending()
+    for n in [F.t.get("lead")] + [r["worker"] for r in F.all("SELECT worker FROM runs WHERE ended_at IS NULL")]:
+        t = F.terms.get(n)
+        if n in wait and W.live(t) and W.status(t) != "blocked" and time.time() * 1000 - (t.get("created_ms") or 0) > 6000:
+            try: L.send_queued(n)
+            except Exception as e: F.say(f"the outbox of {n} could not be sent ({type(e).__name__})")
+
+def floor_pass(d, t, terms, dry, out):
+    F = Floor(d, t, terms, dry, out)
+    for run in F.all("SELECT * FROM runs WHERE ended_at IS NULL"):
+        f = transcript(F, run)
+        if not f: continue
+        F.spent[run["id"]] = usd = session_cost(f)
+        if abs(usd - run["spent_usd"]) >= 0.0001: F.w("UPDATE runs SET spent_usd = ? WHERE id = ?", round(usd, 4), run["id"])
+    workers(F); orphans(F); tidy(F); checking(F); approvals(F); waiting(F); tidy(F); starts(F); temps(F); lead(F); flush(F)
+    F.db.close()
+
+# ---------------------------------------------------------------- the commands
+def jobs_floors(only=None):
+    """[(folder, team.json)] of the floors in jobs mode: the registry's, or the one given."""
+    if only:
+        d = J.floor_dir(only); t = J.team(d)
+        if L.machine_of(d): raise Problem(f"{L.short(d)} is the copy of a room that runs on {L.machine_of(d)}: its board and its workers are there (the same command, on {L.machine_of(d)})")
+        if t.get("mode") != "jobs": raise Problem(f'{L.short(d)} is not a jobs floor (its team.json has no "mode": "jobs")')
+        return [(d, t)]
+    return [(d, t) for d, t, _ in L.teams(machines=False) if t.get("mode") == "jobs"]   # a room on another machine is run by that machine's starter
+def away():
+    """The machines that hold a jobs room of this building."""
+    return sorted({f["machine"] for d, t, f in L.teams() if f and f.get("machine") and t.get("mode") == "jobs"})
+def stamp(text): print(f"{datetime.datetime.now():%H:%M:%S} {text}", flush=True)
+def one_pass(dry=False, only=None, out=print):
+    """A pass over the floors. Returns how many floors could not be passed."""
+    floors = jobs_floors(only)
+    if not floors: out("no floor is in jobs mode (team.json \"mode\": \"jobs\")"); return 0
+    terms = W.terminals()
+    if terms is None: out("Herdr cannot be asked which terminals exist (hc ls): nothing was done this pass"); return len(floors)
+    lock = None
+    if not dry:   # one pass at a time on the machine, whoever asked for it
+        os.makedirs(L.SHARED, exist_ok=True); lock = open(PASS, "w"); fcntl.flock(lock, fcntl.LOCK_EX)
+    bad = 0
+    try:
+        for d, t in floors:
+            try: floor_pass(d, t, terms, dry, out)
+            except Problem as e: bad += 1; out(f"{t.get('name') or L.short(d)}: {e}")
+            except Exception as e: bad += 1; out(f"{t.get('name') or L.short(d)}: the pass failed ({e!r})\n{traceback.format_exc()}")
+    finally:
+        if lock: lock.close()
+    return bad
+def holder():
+    """pid of the running `team-starter run`, or 0."""
+    try:
+        f = open(LOCK, "a+")
+        try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); fcntl.flock(f, fcntl.LOCK_UN); return 0
+        except BlockingIOError: f.seek(0); return int(f.read().strip() or 1)
+        finally: f.close()
+    except Exception: return 0
+def run():
+    os.makedirs(L.SHARED, exist_ok=True)
+    lock = open(LOCK, "a+")
+    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        stamp(f"team-starter: another starter is running (pid {holder()}); standing by until it stops."); fcntl.flock(lock, fcntl.LOCK_EX)
+    lock.seek(0); lock.truncate(); lock.write(str(os.getpid())); lock.flush()
+    stamp(f"team-starter: a pass every {EVERY}s over the floors in jobs mode. pid {os.getpid()}")
+    while True:
+        t0 = time.time()
+        try: one_pass(out=stamp)
+        except Exception as e: stamp(f"the pass failed: {e!r}")
+        time.sleep(max(1, EVERY - (time.time() - t0)))
+TERM = os.environ.get("TEAM_STARTER_TERMINAL", "starter")
+def start():
+    """Start `team-starter run` unless one is running: in the Herdr terminal "starter", so the owner can read what it
+    did. Returns how."""
+    if holder(): return f"already running (pid {holder()})"
+    if not jobs_floors(): return "no floor is in jobs mode: nothing to run"
+    r = subprocess.run([HC, "run", "--bg", "--keep", "--no-parent", "--name", TERM, "--cwd", L.SHARED, "--", os.path.join(HERE, "team-starter"), "run"], capture_output=True, text=True)
+    if r.returncode: return f"COULD NOT START: {(r.stderr or r.stdout).strip()[:200] or 'hc run failed'} (run `team-starter run` in a terminal to see why)"
+    for _ in range(20):
+        if holder(): return f'started in the Herdr terminal "{TERM}"'
+        time.sleep(0.25)
+    return f'COULD NOT START: the Herdr terminal "{TERM}" shows why (hc read {TERM})'
+
+def status():
+    pid = holder()
+    try: ago = int(time.time() - os.path.getmtime(PASS))   # every pass opens this file, whoever asked for it (`run`, `once`, the office after a write)
+    except OSError: ago = None
+    last = "no pass has run on this computer yet" if ago is None else f"the last pass was {ago} s ago" if ago < 120 else f"the last pass was {ago // 60} min ago"
+    if pid: print(f"team-starter run: running (pid {pid}); {last}")
+    elif ago is not None and ago < 2 * EVERY: print(f"team-starter run: not running, but passes are being made by something else ({last}): jobs do move")
+    else: print(f"team-starter run: NOT RUNNING ({last}): nothing is started or moved until it runs (team-starter start)")
+    floors = jobs_floors()
+    if not floors: print("no floor is in jobs mode"); return
+    terms = W.terminals() or {}
+    for d, t in floors:
+        try: F = Floor(d, t, terms, True, print)
+        except Problem as e: print(f"{t.get('name') or L.short(d)}: {e}"); continue
+        today = F.at[:10]; spent = F.one("SELECT COALESCE(SUM(spent_usd), 0) AS n FROM runs WHERE substr(started_at, 1, 10) = ?", today)["n"]
+        runs = F.all("SELECT * FROM runs WHERE ended_at IS NULL ORDER BY id")
+        by = {r["state"]: r["n"] for r in F.all("SELECT state, COUNT(*) AS n FROM jobs GROUP BY state")}
+        print(f'{F.name} ({L.short(d)}): {len(runs)} of {F.cfg["ceiling"]} workers open; spent today by workers {J.usd(spent)} of {J.usd(F.cfg["dailyBudgetUsd"])}; '
+              + (", ".join(f"{by[s]} {s}" for s in J.OPEN + J.ENDED if by.get(s)) or "no jobs"))
+        for r in runs:
+            j = F.job(r["job"]); term = terms.get(r["worker"])
+            print(f'  {r["worker"]:14} {called(j)} ({j["kind"]}, {j["state"]}) on {r["runtime"]}: {used_text(F, j, j["spent_s"], j["spent_usd"])}; '
+                  f'terminal {W.status(term) or "no status" if W.live(term) else "not open"}')
+        st = F.mget("lead", {}); at = F.cfg.get("leadRestartAt")
+        if at: print(f'  lead {t.get("lead")}: daily restart at {at}' + (f'; today: {"done" if st.get("done") else "asked for the summary of " + str(st.get("for"))}' if st.get("day") == today else ""))
+
+def main(a):
+    if not a or a[0] in ("-h", "--help", "help"): print(__doc__); return 0
+    cmd, rest = a[0], a[1:]
+    if cmd not in ("run", "once", "status", "start"): raise Problem(f"team-starter {cmd}: not a command (run, once, status, start; --help says more)")
+    only = None
+    if "--floor" in rest:
+        i = rest.index("--floor")
+        if cmd != "once" or i + 1 >= len(rest): raise Problem("--floor DIR goes with `once`")
+        only = rest[i + 1]; rest = rest[:i] + rest[i + 2:]
+    extra = [x for x in rest if not (cmd == "once" and x == "--dry") and not (cmd == "start" and x == "--here")]
+    if extra: raise Problem(f"team-starter {cmd} takes no {extra[0]!r} (--help)")
+    if cmd == "run": run(); return 0
+    if cmd == "status": status(); return 0
+    if cmd == "start":
+        how = start(); print("starter:", how, flush=True); rc = 1 if how.startswith("COULD NOT") else 0
+        for m in ([] if "--here" in rest else away()):   # the rooms on another machine: that machine's own starter
+            code, out, err = L.on_machine(m, ["team-starter", "start", "--here"], timeout=120, capture=True)
+            print(f"starter on {m}: " + ((out.strip().removeprefix("starter: ") or err.strip()[:200] or f"no answer (exit {code})")), flush=True); rc = rc or (1 if code else 0)
+        return rc
+    return 1 if one_pass(dry="--dry" in rest, only=only) else 0
+
+if __name__ == "__main__":
+    try: sys.exit(main(sys.argv[1:]))
+    except Problem as e: print(f"team-starter: {e}", file=sys.stderr); sys.exit(1)
+    except KeyboardInterrupt: sys.exit(130)

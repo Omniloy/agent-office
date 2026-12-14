@@ -79,7 +79,7 @@ viewport is space at any hour.
   texts/role titles, and per-frame animation (a tick hook). Exact API is the builder's call; keep it small.
 - Changing the theme may reload the page (simplest, robust) or rebuild live: builder's call.
 - Setting stored server-side, one for the whole building, shared by all floors of the same install:
-  `{ mode: 'fixed' | 'daily', theme }`. Owner can change it; visitors from other buildings only read it.
+  `{ mode: 'fixed' | 'daily', theme }`. Owner can change it.
   Daily mode picks by date (Europe/Madrid day), deterministic, cycling all themes including Oficina.
 - Bloom via three's `EffectComposer` + `UnrealBloomPass` from the vendored `three/addons`, threshold set so
   only emissive things glow. Off on phones (`PHONE` class) and if FPS drops.

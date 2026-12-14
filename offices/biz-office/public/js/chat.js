@@ -46,9 +46,6 @@ html:not(.phone) #chat.person .menu { position: static; display: flex; flex-dire
 html:not(.phone) #chat.person .menu button { display: block; flex: none; min-height: 38px; padding: 0 12px; border-radius: 0; border-bottom: 2px solid transparent; font-size: 13.5px; color: var(--muted, #9aa3b8); cursor: pointer; }
 html:not(.phone) #chat.person .menu button:hover { color: var(--text, #e8eaf2); }
 html:not(.phone) #chat.person:not([data-sec]) .menu .chat, html:not(.phone) #chat.person[data-sec=""] .menu .chat, html:not(.phone) #chat.person[data-sec="overview"] .menu [data-tab="overview"], html:not(.phone) #chat.person[data-sec="terminal"] .menu [data-tab="terminal"], html:not(.phone) #chat.person[data-sec="notes"] .menu [data-tab="notes"] { color: var(--text, #e8eaf2); border-bottom-color: var(--accent, #7c9cff); }
-html:not(.phone) #chat.ro .menu { display: none; }
-#chat.ro form, #chat.ro .stop, #chat.ro .dots, #chat.ro .need { display: none !important; } /* a visitor from another building: read only */
-html.phone #chat.ro .log { padding-bottom: 230px; } /* the box for writing to the lead sits over the end of the chat */
 /* on a computer a person's chat takes the place of their side panel (same size, the room stays visible beside it) */
 html:not(.phone) #chat.person { top: calc(var(--bar, 44px) + 12px); right: 12px; bottom: 12px; width: var(--panel-w, min(560px, 100vw)); border: 1px solid var(--line, rgba(255,255,255,.12)); border-radius: 16px; overflow: hidden; }
 html:not(.phone).chat-person #panel { visibility: hidden; pointer-events: none; }
@@ -196,7 +193,6 @@ html:not(.phone).chat-person #panel { visibility: hidden; pointer-events: none; 
 #chat .hx { display: none; align-items: center; gap: 4px; min-width: 0; padding: 0; margin-top: 2px; border: 0; background: none; color: var(--muted, #8d97b0); opacity: .7; font: 400 11px var(--sans, system-ui, sans-serif); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; transition: opacity .15s; }
 #chat .hx.on { display: inline-flex; } #chat .hx:hover { opacity: 1; } #chat .hx .hxm { width: 11px; height: 11px; filter: grayscale(1); opacity: .8; } #chat .hx:hover .hxm { filter: none; opacity: 1; }
 #chat .hx b { font-weight: 400; color: inherit; } #chat .hx span { overflow: hidden; text-overflow: ellipsis; }
-#chat.ro .hx { pointer-events: none; }
 html.phone #chat header .hx { min-width: 0; font-size: 10.5px; line-height: 1; } /* the header's big tap targets are not for this hint */
 html.phone #chat .who small.work { display: none; } /* Stop already says they are working */
 .hxm { width: 16px; height: 16px; flex: none; display: block; }
@@ -283,7 +279,7 @@ html.phone #chat .slash [role="option"] { padding: 10px 12px; }
    While there is any message of yours the chat ends a little higher, so the arrows never sit on what was said last */
 #chat .jump { position: relative; flex: none; height: 0; z-index: 3; }
 #chat .jump .jb { position: absolute; right: 12px; bottom: 7px; display: flex; gap: 5px; }
-#chat.jmp .log { padding-bottom: 40px; } html.phone #chat.jmp:not(.ro) .log { padding-bottom: 48px; }
+#chat.jmp .log { padding-bottom: 40px; } html.phone #chat.jmp .log { padding-bottom: 48px; }
 #chat .jump button { width: 26px; height: 26px; padding: 0; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line, rgba(255,255,255,.18)); background: color-mix(in srgb, var(--panel, #10131d) 86%, transparent); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); color: var(--muted, #9aa3b8); cursor: pointer; opacity: .75; transition: opacity .15s, color .15s; }
 #chat .jump button:hover { opacity: 1; color: var(--text, #e8eaf2); }
 #chat .jump button[hidden] { display: grid; visibility: hidden; } /* its place stays: the other arrow does not move under the finger */
@@ -486,7 +482,7 @@ body.embed #chat { display: none !important; }`;
     const list = mine.length ? mine.map((at) => ({ at, el: by.get(at) || null })) : els.map((el) => ({ el }));
     const top = log.scrollTop + PAD; let up = null, dn = null;
     for (const e of list) {
-      const ref = e.el || gapOf(e.at); if (!ref) continue; // not loaded, and no mark to load it from (a visitor's page)
+      const ref = e.el || gapOf(e.at); if (!ref) continue; // not loaded, and no mark to load it from
       const y = yOf(ref);
       if (e.el ? y < top - 4 : y <= top + 4) up = e; else if (!dn && y > top + 4) dn = e;
     }
@@ -539,7 +535,7 @@ body.embed #chat { display: none !important; }`;
         nm.textContent = r.person.name; av.style.background = r.person.color; av.textContent = r.person.name.slice(0, 1);
         const typing = $('.typing', log), nowEl = $('.dng', log);
         for (const m of r.messages) { add(m, !fresh); }
-        if (fresh && !wk && r.start > 0 && !box.classList.contains('ro')) log.prepend(gapEl(0, r.start)); // there is more above: a mark to load it from
+        if (fresh && !wk && r.start > 0) log.prepend(gapEl(0, r.start)); // there is more above: a mark to load it from
         { const all = r.workers || [], t0 = Math.min(...all.filter((x) => !x.done).map((x) => x.started)); workers = all.filter((x) => !x.done || x.ended >= t0 || x.id === wk); } /* only this round: the ones working now and the ones that finished while they ran, not helpers from earlier tasks */ box.style.setProperty('--wc', r.person.color); paintWorkers();
         if (r.screen !== undefined) { // no session log to read: show the screen as it is
           let s = $('.scr', log); if (!s) { s = document.createElement('div'); s.className = 'm them scr'; log.append(s); }
@@ -661,7 +657,7 @@ body.embed #chat { display: none !important; }`;
   const hidden = new Map(), menuHidden = (id) => (hidden.get(id) || 0) > Date.now() || !!(office().menus && office().menus.hidden && office().menus.hidden(id));
   let menuBusy = false, nextNote = { id: '', text: '', until: 0 };
   function paintMenu(m) {
-    if (box.classList.contains('ro') || (m && menuHidden(m.id))) m = null;
+    if (m && menuHidden(m.id)) m = null;
     currentMenu = m; composeHint();
     const old = $('[data-menu-card]', log);
     if (!m) { if (old) old.remove(); return; }
@@ -759,10 +755,10 @@ body.embed #chat { display: none !important; }`;
     const html = harness ? `${markOf(harness.cli)}<span>${harness.model ? `<b>${esc(modelName(harness.model))}</b>` : esc(CLI_NAME[harness.cli] || harness.cli)}${harness.effort ? ` · ${esc(harness.effort)}` : ''}</span>` : '';
     if (hxBtn.dataset.html !== html) { hxBtn.dataset.html = html; hxBtn.innerHTML = html; }
     hxBtn.classList.toggle('on', !!harness && !!target);
-    hxBtn.title = harness ? `${CLI_NAME[harness.cli] || harness.cli}${harness.model ? ` · ${harness.model}` : ''}${harness.effort ? ` · reasoning ${harness.effort}` : ''}${box.classList.contains('ro') ? '' : ' (tap to change)'}` : '';
+    hxBtn.title = harness ? `${CLI_NAME[harness.cli] || harness.cli}${harness.model ? ` · ${harness.model}` : ''}${harness.effort ? ` · reasoning ${harness.effort}` : ''} (tap to change)` : '';
     if (sec === 'setup') paintSetup();
   }
-  hxBtn.onclick = () => { if (target && !box.classList.contains('ro')) section(sec === 'setup' ? '' : 'setup'); };
+  hxBtn.onclick = () => { if (target) section(sec === 'setup' ? '' : 'setup'); };
   async function loadSetup() {
     const name = target; if (!name) return;
     if (!setupInfo) { setupMsg = ''; setupBad = false; paintSetup(); }
@@ -1010,7 +1006,7 @@ body.embed #chat { display: none !important; }`;
   ta.setAttribute('aria-autocomplete', 'list'); ta.setAttribute('aria-controls', 'chat-slash');
   function slashClose() { if (!sl && slashEl.hidden) return; sl = null; slashEl.hidden = true; slashEl.innerHTML = ''; ta.removeAttribute('aria-activedescendant'); }
   function slashCheck() {
-    if (!target || wk || box.classList.contains('ro') || document.activeElement !== ta) return slashClose();
+    if (!target || wk || document.activeElement !== ta) return slashClose();
     const end = ta.selectionStart, m = ta.selectionEnd === end ? /(^|\s)\/([^\s/]*)$/.exec(ta.value.slice(0, end)) : null;
     if (!m) return slashClose();
     const name = target, q = m[2], at = end - q.length - 1, c = skCache.get(name);
@@ -1115,8 +1111,7 @@ body.embed #chat { display: none !important; }`;
   log.addEventListener('click', (e) => { const b = e.target.closest('[data-menu-answer]'); if (b) { if (sure(b, b.dataset.menuAnswer)) answerMenu(b.dataset.menuAnswer); } else if (e.target.closest('[data-live]')) openLive(who || target); });
   err.addEventListener('click', (e) => { if (e.target.closest('[data-live]')) openLive(who || target); });
   if (PHONE) { try { const f = Number(localStorage.getItem('office.chat.h')); if (f > 0.1 && f < 1) root.style.setProperty('--chat-h', `${(f * 100).toFixed(1)}dvh`); } catch { /* no storage: the usual height */ } } // the height you left it at (drag its top edge)
-  if (panel && (!window.__GUEST__ || window.__GUEST__.chats)) { // a visitor reads chats only where that building allows it
-    if (window.__GUEST__) box.classList.add('ro'); // picking someone opens their chat; their panel stays underneath for the sections
+  if (panel) { // picking someone opens their chat; their panel stays underneath for the sections
     const openFor = () => { const o = office(), slug = o.selected && o.selected(), a = slug && (o.agents ? o.agents() : []).find((x) => x.slug === slug); if (a && a.herdrName) show(a.herdrName); };
     let was = panel.classList.contains('open'), last = '';
     new MutationObserver(() => {
@@ -1135,7 +1130,6 @@ body.embed #chat { display: none !important; }`;
     window.office.chat = { open: show, close, isOpen: () => open, live: openLive, who: () => (open ? who || target : null) };
     loadArts(); setInterval(() => { if (!document.hidden) loadArts(); }, 8000);
     loadWorkers(); setInterval(loadWorkers, 4000);
-    if (window.__GUEST__) return; // a visitor cannot talk to this building's superadmin
     let r = null;
     for (let k = 0; !r; k++) { // a restart while the page loads must not lose the way in for the life of the page
       try { r = await api('/api/chat/status'); } catch (e) {

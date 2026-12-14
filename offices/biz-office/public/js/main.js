@@ -593,7 +593,8 @@ let stream = null;
 document.addEventListener('visibilitychange', () => { if (!document.hidden && stream && stream.readyState === EventSource.CLOSED) connect(); }); // a phone drops the stream when it sleeps
 function connect() {
   const es = stream = new EventSource(`/api/stream?token=${TOKEN}`);
-  es.addEventListener('state', (e) => { $('#live').classList.add('on'); onState(JSON.parse(e.data)); });
+  es.addEventListener('state', (e) => { $('#live').classList.add('on'); if (/cannot be reached/.test($('#banner').textContent)) $('#banner').classList.remove('show'); onState(JSON.parse(e.data)); });
+  es.addEventListener('unreachable', (e) => { $('#live').classList.remove('on'); $('#banner').classList.add('show'); $('#banner').textContent = JSON.parse(e.data).error; }); // a room on another machine that cannot be reached (remote.mjs): the reason, until it is back
   es.onerror = () => {
     $('#live').classList.remove('on');
     if (es.readyState === EventSource.CLOSED) { fetch('/api/state', { headers: { 'x-office-token': TOKEN } }).then((r) => { if (r.status === 401) staleToken(); }).catch(() => {}); $('#banner').classList.add('show'); $('#banner').textContent = 'Lost the local server. Start it again and reload this page.'; }

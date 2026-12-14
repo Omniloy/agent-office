@@ -1,7 +1,6 @@
 // The room's terminal: a real shell on this computer (or an ssh session to another of the owner's machines),
-// shown in the office page. Only the owner's page reaches it: these routes sit behind the office token, and the
-// guest listener for other buildings never serves them. Nothing runs by itself: a command an agent marks in a
-// message is only text until the owner presses Run.
+// shown in the office page. Only the owner's page reaches it: these routes sit behind the office token. Nothing
+// runs by itself: a command an agent marks in a message is only text until the owner presses Run.
 //   GET  /api/term/info                      -> { host, user, cwd, machines, sessions }
 //   GET  /api/term/stream?id=local|<machine> -> server-sent events: init (what is on screen), out, exit
 //   POST /api/term/input  { id, data }       keys typed in the page

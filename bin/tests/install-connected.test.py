@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""install.py with "machine": "connected" (a server the owner's computer links to as another building) into a scratch
+"""install.py with "machine": "connected" (a server that is a machine in the owner's Herdr) into a scratch
 HOME that already runs its own team on ~/.omniloy-team: only the Dev floor is installed (no Business or Admin floor,
 no biz-office app, no mail round, the registry keeps only its own floor), the existing team folder is kept as it is,
 and role and memory files are written only for the people its team.json lists. Without "machine" all three fixed
@@ -14,7 +14,7 @@ CFG = {"owner": {"name": "Boss", "id": "boss"}, "language": "Spanish", "runtimes
 TEAM = {"name": "Ops Team", "lead": "ana", "personas": [{"slug": "ana-ops", "name": "Ana Ops", "role": "Lead", "herdrName": "ana", "runtime": "claude"}]}
 PRE = {".omniloy-team/team.json": json.dumps(TEAM), ".omniloy-team/PROTOCOL.md": "# our own protocol\n",
        ".omniloy-team/memory/ana-ops.md": "# notes\n", ".omniloy-team/floors.json": json.dumps([{"name": "Ops", "port": 4317, "dir": ".omniloy-team"}]),
-       ".omniloy-team/building.json": json.dumps({"id": "b1", "name": "Ops building"}), ".claude/agents/ana-ops.md": "our own role\n"}
+       ".claude/agents/ana-ops.md": "our own role\n"}
 def read(rel):
     with open(f"{H}/{rel}") as fh: return fh.read()
 class Connected(unittest.TestCase):
@@ -29,7 +29,7 @@ class Connected(unittest.TestCase):
         for rel in (".omniloy-biz", ".omniloy-admin", ".omniloy-misc", ".omniloy-office/biz-office"): self.assertFalse(os.path.exists(f"{H}/{rel}"), rel)
         self.assertTrue(os.path.exists(f"{H}/.omniloy-office/team-office/server.mjs"))
     def test_existing_team_kept(self):
-        for rel in (".omniloy-team/team.json", ".omniloy-team/PROTOCOL.md", ".omniloy-team/memory/ana-ops.md", ".omniloy-team/building.json", ".claude/agents/ana-ops.md"):
+        for rel in (".omniloy-team/team.json", ".omniloy-team/PROTOCOL.md", ".omniloy-team/memory/ana-ops.md", ".claude/agents/ana-ops.md"):
             self.assertEqual(read(rel), PRE[rel], rel)
     def test_no_repo_people_on_an_existing_team(self):
         self.assertEqual(sorted(os.listdir(f"{H}/.omniloy-team/memory")), ["ana-ops.md"])

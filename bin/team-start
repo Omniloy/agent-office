@@ -32,6 +32,9 @@ The model and reasoning level are kept per runtime (`harness` in their entry: {"
 "effort": "high"}}), so moving someone back to a runtime brings back what they had there. Each CLI takes them its own
 way (KNOWN below); a runtime can say otherwise with "modelArgs"/"effortArgs" ({model}, {effort}) and list "models"/"efforts".
 
+Someone in a room that runs on another machine (docs/machines.md) is started there: the same command is run on that
+machine (`hc exec --on <machine> team-start ...`) and what it says is shown as it came.
+
 Ending a session is a restart of a paid session: background jobs, subagents and monitors die with it. Before --restart
 on someone at work, have them write their handover. Ask the owner before restarting anyone's session."""
 import fcntl, glob, json, os, re, shutil, subprocess, sys, time, uuid
@@ -67,7 +70,14 @@ def find(who):
         for p in t["personas"]:
             if p.get("herdrName") == who: return d, t, p, False
         for p in L.temps_of(d):
-            if p.get("herdrName") == who and p.get("state") not in ("released", "gone"): return d, t, p, True
+            if p.get("herdrName") == who and p.get("state") not in ("released", "gone"):
+                if p.get("worker"): die(f"{who} is the worker of job {p.get('job')} on a jobs floor: the starter starts and stops workers (team-starter), a person is not started on a job")
+                return d, t, p, True
+    # a floor that is not in the registry (one being made or tried by hand): the caller's own floor, when it says which
+    d = os.environ.get("TEAM_DIR") or ""
+    t = L.read_quiet(f"{d}/team.json") if d and d not in L.team_dirs(admin=True) else None
+    for p in (t or {}).get("personas") or []:
+        if p.get("herdrName") == who: return d, t, p, False
     return None
 
 def save_runtime(d, who, temp, rt, model=None, effort=None):
@@ -384,6 +394,7 @@ def cmd_ls():
         print(f'{t.get("name", L.short(d))}  ({L.short(d)}; runtimes: {", ".join(t.get("runtimes", {}))})')
         for p in t["personas"] + [x for x in L.temps_of(d) if x.get("state") not in ("released", "gone")]:
             x = tm.get(p["herdrName"]); now = f'running ({x.get("agent") or "?"})' if live(x) else "-"
+            if L.machine_of(d): now += f" (on {L.machine_of(d)})"
             print(f'  {p["herdrName"]:10} {p["name"]:22} {p.get("runtime", ""):16} {now}')
 
 def info(d, t, p, temp, who):
@@ -411,6 +422,9 @@ def main(a):
     model, effort = opt(a, "--model"), opt(a, "--effort")
     hit = find(who) or die(f"{who} is not on any floor (team-start ls lists everyone)")
     d, t, p, temp = hit
+    machine = L.machine_of(d)
+    if machine:   # their room, their folder and their terminal are on that machine: the same command, there
+        sys.stdout.flush(); sys.exit(L.on_machine(machine, ["team-start", *a], timeout=300))
     if "--info" in flags: info(d, t, p, temp, who); return
     rtk = rtk or p.get("runtime")
     if rtk not in t.get("runtimes", {}): die(f"{t.get('name')} has no runtime {rtk!r}; its runtimes are: {', '.join(t.get('runtimes', {}))} (team.json `runtimes`)")

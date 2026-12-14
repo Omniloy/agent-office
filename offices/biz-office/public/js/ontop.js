@@ -3,7 +3,7 @@
 // Not on the phone layout, which stacks its own sheets.
 (() => {
   const phone = () => document.documentElement.classList.contains('phone');
-  const STAY = new Set(['scene', 'labels', 'panel', 'chat', 'roster', 'feed', 'cmd', 'toasts', 'banner', 'tabbar', 'term-veil', 'mic', 'mic-say', 'guest']);
+  const STAY = new Set(['scene', 'labels', 'panel', 'chat', 'roster', 'feed', 'cmd', 'toasts', 'banner', 'tabbar', 'term-veil', 'mic', 'mic-say']);
   const order = [];
   const panels = () => [...document.body.children].filter((el) => el.id && !STAY.has(el.id) && !el.classList.contains('top') && getComputedStyle(el).position === 'fixed');
   const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';

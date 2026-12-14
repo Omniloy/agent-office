@@ -2,7 +2,7 @@
 // out comes from here (see themes/index.js for the contract).
 import * as THREE from 'three';
 
-// Each floor served by this app has its own Oficina, picked by port (the guest listener is port + 1000): floor,
+// Each floor served by this app has its own Oficina, picked by port: floor,
 // colours, the neon name sign and a centrepiece. The other themes keep their own look.
 const FLOORS = {
   dev: { floor: 'wood', wall: 0xf0e9dd, trim: 0x3a3f52, shelf: 0xcaa778, rug: 0x35406e, rugRing: 0xe9d9b8, sofa: [0x5b6ee1, 0x4f61cf],

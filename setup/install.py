@@ -37,11 +37,16 @@ Safe updates:
 - A LaunchAgent is reloaded only when its file changed. office-up (RunAtLoad: it can restart agents, which are paid
   sessions) is written but never started by the installer: it runs at the next login.
 - The Business floor (biz-office, ~/.omniloy-biz) is installed with the lighter mstack: the principles and cited sources.
-- A connected machine ("machine": "connected" in the config: a server the owner's computer links to as another
-  building) gets only the Dev floor (~/.omniloy-team): no Business or Admin floor, no optional floors, no mail round.
+- A connected machine ("machine": "connected" in the config: a server that is a machine in the owner's Herdr and has
+  its own office) gets only the Dev floor (~/.omniloy-team): no Business or Admin floor, no optional floors, no mail
+  round. This is not what a room on another machine needs (docs/machines.md): for that the owner's computer runs
+  `office-machine prepare <machine>`, which puts the tools and the office app there without this installer.
   An existing ~/.omniloy-team there keeps its own team (whoever its team.json lists): role and memory files are
   written only for the people a floor's team.json lists.
 - The protocol sections that follow the repo are shown as a diff and applied only with a yes (or --protocol-sections).
+- What an earlier version installed for the link to "other buildings" (a feature that is gone) is removed: its
+  background service is stopped and deleted, its program files and its tool are deleted, and so is what it kept in
+  ~/.omniloy-team (peers.json held keys, so those files are deleted without a backup copy). The output lists them.
 """
 import sys, os, json, re, shutil, subprocess, argparse, datetime, filecmp, glob, hashlib, difflib, shlex, stat
 
@@ -56,7 +61,7 @@ TEAMS = {"dev": f"{HOME}/.omniloy-team", "biz": f"{HOME}/.omniloy-biz", "admin":
 # Miscelaneous is the reference floor: the pattern a new floor starts from (teams/admin/HANDBOOK.md).
 OPTIONAL = {"misc": f"{HOME}/.omniloy-misc"}
 def connected(cfg):
-    """A connected machine ("machine": "connected"): a server the owner's computer links to as another building. It
+    """A connected machine ("machine": "connected"): a server that is a machine in the owner's Herdr with its own office. It
     only ever gets the Dev floor (~/.omniloy-team): no Business or Admin floor, no optional floors, no mail round."""
     return (cfg or {}).get("machine") == "connected"
 def fixed(cfg):
@@ -286,6 +291,28 @@ class Run:
         return n
 
     # ---- steps
+    def retired(self):
+        """What an earlier version installed and this one no longer has: the link to "other buildings". Its background
+        service is stopped and its file deleted (a copy goes to the backups); its program files, its tool and what it
+        kept in ~/.omniloy-team are deleted. The data files get no backup copy: peers.json held keys."""
+        svc = f"{SU}/omniloy-peer-link.service" if LINUX else f"{LA}/com.omniloy.peer-link.plist"
+        gone = []
+        if os.path.lexists(svc):
+            if not self.dry:
+                self.backup(svc)
+                try:
+                    if LINUX: subprocess.run(["systemctl", "--user", "disable", "--now", "omniloy-peer-link.service"], capture_output=True)
+                    else: subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/com.omniloy.peer-link"], capture_output=True)
+                except FileNotFoundError: pass
+                os.remove(svc)
+            gone.append(svc)
+        old = [f"{BIN}/team-peer"] + [f"{APPS}/{app}/{f}" for app in ("team-office", "biz-office") for f in ("peer-link.mjs", "peers.mjs", "public/js/peers.js", "public/js/back.js", "public/js/guest.js")]
+        old += [f"{TEAMS['dev']}/{f}" for f in ("peers.json", "peers-seen.json", "peer-slots.json", "peer-outbox.json", "building.json")] + sorted(glob.glob(f"{TEAMS['dev']}/push/peer-*.json"))
+        for f in old:
+            if not (os.path.isfile(f) or os.path.islink(f)): continue
+            if not self.dry: os.remove(f)
+            gone.append(f); self.manifest.pop(f, None)
+        if gone: self.say(f'the old link to "other buildings" is gone from this version: {len(gone)} leftover file(s) removed (its service stopped; no copy kept of its data, which held keys): ' + ", ".join(x.replace(HOME, "~") for x in gone))
     def apps(self):
         for name, src in (("team-office", "offices/team-office"), ("biz-office", "offices/biz-office"), ("artifacts", "services/artifacts")):
             if name == "biz-office" and connected(self.cfg): continue   # no Business floor on a connected machine
@@ -479,8 +506,6 @@ class Run:
         jobs = [("com.omniloy.artifacts", [nd, f"{APPS}/artifacts/server.mjs"], f"{APPS}/artifacts", f"{TEAMS['dev']}/artifacts/.server.log", True),
                 # after a reboot: floors, watchdog, and the people who were running, each back in their own conversation
                 ("com.omniloy.office-up", ["/usr/bin/python3", f"{BIN}/office-up", "--wait", "600"], HOME, f"{TEAMS['dev']}/logs/office-up.log", False),
-                # other buildings: one link per computer to the offices on Herdr's other machines (idle when there are none)
-                ("com.omniloy.peer-link", [nd, f"{APPS}/team-office/peer-link.mjs"], f"{APPS}/team-office", f"{TEAMS['dev']}/logs/peer-link.log", True),
                 # the watchdog (team-watch run): nudges, the outbox of messages held for busy people, the memory check.
                 # Started at login and again by launchd if it dies; a second copy (office-up, office-restart, an old
                 # "watchdog" terminal) only stands by on its lock, so it never runs twice.
@@ -586,8 +611,9 @@ def check():
     line(bool(cl or cx), "an agent CLI", ", ".join(x for x in (cl and "claude", cx and "codex") if x) or "install Claude Code or Codex")
     for name in ("team-office", "artifacts") + (() if connected(cfg) else ("biz-office",)): line(os.path.exists(f"{APPS}/{name}/server.mjs") and os.path.isdir(f"{APPS}/{name}/node_modules"), f"app {name}")
     line(os.path.exists(f"{APPS}/team-office/floor-off.mjs"), "stand-in for floors turned off (office-floor)")
-    for t in ("team-ask", "team-card", "team-person", "team-peer", "team-deliver", "team-watch", "omniloy-team", "office-restart", "office-up", "office-floor", "team-artifact", "team-memory", "team-names", "team-skills", "team-worktree", "team-usage", "team-context", "team-state", "team-handover", "team-knowledge",
-              "team-board", "team-evidence", "team-verify", "team-lanes", "smells", "office-floors", "office-new-floor", "team-activity", "team-queue"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
+    for t in ("team-ask", "team-card", "team-person", "team-deliver", "team-watch", "omniloy-team", "office-restart", "office-up", "office-floor", "team-artifact", "team-memory", "team-names", "team-skills", "team-worktree", "team-usage", "team-context", "team-state", "team-handover", "team-knowledge",
+              "team-board", "team-evidence", "team-verify", "team-lanes", "smells", "office-floors", "office-new-floor", "team-activity", "team-queue",
+              "team-jobs", "team-starter", "team-worker", "team-jobs-import", "office-machine"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
     line(os.path.exists(f"{BIN}/teamlib.py"), "tool library teamlib.py (the team-* tools import it)")
     try: mark = open(f"{BIN}/.agent-office-repo").read().strip()
     except Exception: mark = ""
@@ -646,9 +672,9 @@ def check():
     opt(up(4330, "/health") or up(4330, "/"), "voice transcriber on 4330 (optional)")
     opt(bool(tailscale()), "Tailscale (optional, for the phone)", tailscale())
     if not LINUX and not connected(cfg): opt(os.path.exists(f"{LA}/com.omniloy.mail-round.plist"), "email rounds scheduled (optional)")
-    opt(os.path.exists(f"{SU}/omniloy-peer-link.service" if LINUX else f"{LA}/com.omniloy.peer-link.plist"), "link to other buildings installed (optional, see setup/SETUP.md step 11)")
-    g = (FLOORS[0]["port"] if FLOORS else 4317) + 1000
-    opt(up(g), f"{FLOORS[0]['name'] if FLOORS else 'Dev'} floor's guest listener answers on {g} (what another building reaches)")
+    try: away = sorted({f["machine"] for f in FLOORS if f.get("machine")})
+    except Exception: away = []
+    if away: opt(True, f"rooms on other machines: {', '.join(away)} (office-machine status says whether each is reachable and prepared)")
     opt(os.path.exists(f"{TEAMS['dev']}/remote.json"), "phone door remote.json (optional)")
     try:
         t = json.load(open(f"{TEAMS['dev']}/team.json")); j = t.get("jira") or {}
@@ -690,30 +716,32 @@ def new_floor():
             if a.isdigit() and 1 <= int(a) <= len(q["options"]): return q["options"][int(a) - 1]["value"]
             print("  one of the numbers above")
     def head(q): print(f"\n{q['ask']}\n  {q['help']}")
-    S = {"mstack": True}; sug = {}
+    S = {"mstack": True, "mode": (Q.get("mode") or {}).get("default", B.DEFAULT_MODE), "shape": (Q.get("shape") or {}).get("default", B.DEFAULT_SHAPE)}; sug = {}
     def suggest(kind=None):
         nonlocal sug
-        sug = B.suggest(S["purpose"], kind, S.get("vibe", ""))
+        sug = B.suggest(S["purpose"], kind, S.get("vibe", ""), S["mode"], S["shape"], REPO)
         if yes_llm[0]:
             print("  Asking Claude Code for names, roles and how the floor works (a few seconds)...")
-            s = B.suggest_llm(S["purpose"], REPO, kind, S.get("vibe", ""))
+            s = B.suggest_llm(S["purpose"], REPO, kind, S.get("vibe", ""), S["mode"], S["shape"])
             if s["_source"] == "llm": sug = s; print("  Claude Code suggested the team below.")
             else: print(f"  Claude Code's suggestion was not used ({s.get('_why')}): the rule-based one instead."); yes_llm[0] = False
         S.update(kind=sug["kind"], layout=sug["layout"], color=sug["color"], focus=sug.get("focus", ""))
         S["people"] = [{"name": "" if re.fullmatch(r"Person \d+", p["name"]) else p["name"], "role": p["role"], "runtime": p["runtime"] if p["runtime"] in info["runtimes"] else info["runtimes"][0],
                         "mstackRole": p.get("mstackRole", ""), "suggested": p["role"]} for p in sug["people"]]
     yes_llm = [bool(B.claude_bin())]
+    def named(p):   # a first name and surname; a computer-like name (Vanta-3) is one word
+        return len(p["name"].split()) >= 2 or B.machine_name(p["name"])
     def people_step(q):
-        head(q)
+        head(q); jobs = S["mode"] == "jobs"
         while True:
-            print("The team:")
+            print("The lead (the floor's one standing agent; workers come and go with the jobs, and anyone you add stays on purpose):" if jobs else "The team:")
             for i, p in enumerate(S["people"], 1): print(f"  {i}. {p['name'] or '(no name yet)'}: {p['role']} ({p['runtime']})")
             if S.get("focus"): print(f"How it works: {S['focus']}")
             a = input("Enter to keep it, or: e<N> edit, a add, r<N> remove: ").strip().lower()
             if not a:
-                bad = [p for p in S["people"] if len(p["name"].split()) < 2 or not p["role"]]
+                bad = [p for p in S["people"] if not named(p) or not p["role"]]
                 if not bad: return
-                print("  every person needs a first name and surname, and a role (e<N> to edit)"); continue
+                print("  every person needs a first name and surname (a computer: a name like Vanta-3), and a role (e<N> to edit)"); continue
             if a == "a" and len(S["people"]) < q.get("max", 8): S["people"].append({"name": "", "role": "", "runtime": info["runtimes"][0], "mstackRole": "", "suggested": ""}); a = f"e{len(S['people'])}"
             m = re.fullmatch(r"([er])(\d+)", a)
             if not m or not 1 <= int(m.group(2)) <= len(S["people"]): print("  e.g. e2 to edit the second person"); continue
@@ -737,6 +765,14 @@ def new_floor():
         elif qid == "kind":
             head(q); k = choose(q, S["kind"])
             if k != S["kind"]: suggest(k)
+        elif qid == "mode":   # jobs (one lead and a board) or the classic team of roles: the people follow from it
+            head(q); m = choose(q, S["mode"])
+            if m != S["mode"]: S["mode"] = m; suggest(S["kind"])
+        elif qid == "shape":   # people or computers: a computer-shaped lead gets a computer-like name, never a person's
+            head(q); S["shape"] = choose(q, S["shape"]); lead = S["people"][0]
+            if (S["shape"] == "computer") != B.machine_name(lead["name"]) and lead["name"] in ("", sug["people"][0]["name"], S.get("made")):
+                S["made"] = lead["name"] = B.lead_name(S["shape"], B.taken_names(REPO), sug["id"])[0] if S["shape"] == "computer" or S["mode"] == "jobs" else ""
+                if lead["name"]: print(f"  The lead is called {lead['name']} (change it at the next question).")
         elif qid == "people": people_step(q)
         elif qid == "layout":
             head(q); print(f"  (the team has {len(S['people'])})"); S["layout"] = choose(q, B.layout_for(len(S["people"])) if S.get("layout") == sug.get("layout") else S["layout"])
@@ -766,6 +802,11 @@ def new_floor():
                 c = q["options"][int(a) - 1] if a.isdigit() and 1 <= int(a) <= len(q["options"]) else a.lower()
                 if re.fullmatch(r"#[0-9a-f]{6}", c): S["color"] = c; break
                 print("  a number above or a colour like #7c3aed")
+        elif qid == "machine":   # this computer, or a machine Herdr is connected to (docs/machines.md)
+            ms = [m["name"] for m in info.get("machines") or [] if m.get("state") == "connected"]
+            if not ms: S.pop("machine", None); return   # nothing to ask: Herdr is connected to no other machine
+            head(q); here = q.get("here") or {}
+            S["machine"] = choose({"options": [{"value": "", "label": here.get("label", "This computer"), "help": here.get("help", "")}] + [{"value": m, "label": m, "help": "a machine Herdr is connected to"} for m in ms]}, S.get("machine", ""))
         elif qid == "props":   # props for the 3D room: Claude Code's design when it answers, the built-in library's otherwise
             head(q); seed = 0
             while True:
@@ -784,10 +825,11 @@ def new_floor():
                 return
     def spec():
         fid = sug["id"] if S["name"] == sug["name"] else B.ascii_word(S["name"].split(" ")[0])[:16]
-        out = {k: S[k] for k in ("name", "purpose", "vibe", "kind", "layout", "mstack", "cards", "color") if k in S}
+        out = {k: S[k] for k in ("name", "purpose", "vibe", "kind", "mode", "shape", "layout", "mstack", "cards", "color") if k in S}
         out["id"] = fid
         if S.get("focus"): out["focus"] = S["focus"]
         if S.get("props"): out["props"] = S["props"]
+        if S.get("machine"): out["machine"] = S["machine"]
         out["people"] = []
         for p in S["people"]:
             h = B.ascii_word(p["name"].split(" ")[0])[:16]
@@ -798,7 +840,7 @@ def new_floor():
     try:
         for q in info["questions"]: step(q["id"])
         while True:
-            sp = spec(); pl = B.plan(sp, REPO)
+            sp = spec(); pl = B.machine_plan(sp, sp["machine"], REPO) if sp.get("machine") else B.plan(sp, REPO)
             print("\n" + B.show(pl).replace("Ready: run again with --apply to build it.", "Ready to build."))
             if pl["ok"] and input("\nType yes to build this floor (anything else to change or stop): ").strip().lower() == "yes": break
             a = input(f"Change which answer? ({', '.join(Q)}; Enter to stop, nothing is built): ").strip().lower()
@@ -806,7 +848,8 @@ def new_floor():
             step(a)
     except (EOFError, KeyboardInterrupt):
         print("\nStopped. Nothing was built."); return 1
-    start = yes(f"Also start it now (its server, the phone door and {len(sp['people'])} people: paid agent sessions)", False)
+    who = "the lead: a paid agent session" if sp.get("mode") == "jobs" and len(sp["people"]) == 1 else f"{len(sp['people'])} people: paid agent sessions"
+    start = yes(f"Also start it now (its server, the phone door and {who})", False)
     d = f"{HOME}/.omniloy-team/new-floor"; os.makedirs(d, exist_ok=True)
     f = f"{d}/spec-{sp['id']}-{STAMP}.json"; json.dump(sp, open(f, "w"), indent=2, ensure_ascii=False)
     r = subprocess.run([sys.executable, f"{REPO}/bin/office-new-floor", f, "--apply"] + (["--start"] if start else []))
@@ -839,6 +882,7 @@ def main():
     if connected(cfg) and (cfg.get("floors") or cfg.get("mailRound")): sys.exit('config: a connected machine ("machine": "connected") gets only the Dev floor: leave out "floors" and "mailRound"')
     first = not os.path.exists(f"{APPS}/install.json")   # a first install ends with the offer of a new floor
     def steps(r):
+        r.retired()   # what an earlier version left behind and nothing uses any more
         if a.only_services: r.services()   # the background services only ever change in their own step, with the owner's yes
         else: r.apps(); r.tools(); r.teams(); r.floors_file(); r.people(); r.skills(); r.herdr(); r.names(); r.featured()
     # 1. look: every destination is compared first, nothing is written

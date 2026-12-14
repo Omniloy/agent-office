@@ -6,11 +6,17 @@ omniloy-team runtime <name> <runtime>   switch a persona's runtime (one of the t
 
 start hands each person to team-start, which resumes a Claude person's last conversation (<team>/sessions.json, else
 the newest one of theirs on disk) and starts everyone else fresh; --fresh: everyone fresh; --dry: print what would run.
-Someone already running is left alone. A name that team-start finds on another floor is refused."""
+Someone already running is left alone. A name that team-start finds on another floor is refused.
+A room that runs on another machine (docs/machines.md): the same launcher is run there with the same arguments
+(`hc exec --on <machine> ... omniloy-team ...` with the room's folder), and what it says is shown as it came."""
 import json, os, sys, subprocess, fcntl
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import teamlib as L
 TEAM = os.path.expanduser(os.environ.get("OMNILOY_TEAM_DIR", "~/.omniloy-team")); CFG = f"{TEAM}/team.json"
+AWAY = L.machine_of(TEAM)
+if AWAY:   # the room's people and their terminals are on that machine: its own launcher does it there
+    there = 'OMNILOY_TEAM_DIR="$HOME/$0" exec omniloy-team "$@"'   # the room's folder has the same name there, under that machine's home
+    sys.exit(L.on_machine(AWAY, ["/bin/sh", "-c", there, os.path.basename(os.path.realpath(TEAM)), *sys.argv[1:]], timeout=600))
 t = L.load(CFG, None) or sys.exit(f"no team here: {CFG}"); P = {p["herdrName"]: p for p in t["personas"]}
 def sh(*a): return subprocess.run(a, capture_output=True, text=True)
 def running():

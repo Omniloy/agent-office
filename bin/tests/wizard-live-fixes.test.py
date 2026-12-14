@@ -18,7 +18,7 @@ OFFICE_PORTS = set(range(4317, 4323)) | {4340}
 def free_port():
     while True:
         s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
-        if p not in OFFICE_PORTS and p + 1000 <= 65535: return p
+        if p not in OFFICE_PORTS: return p
 def wj(f, v):
     os.makedirs(os.path.dirname(f), exist_ok=True)
     with open(f, "w", encoding="utf-8") as fh: json.dump(v, fh)

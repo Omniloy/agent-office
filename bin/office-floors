@@ -22,6 +22,9 @@ Only name, port and dir are required (the format the office apps already read); 
   optional  listed only where its team folder has team.json
   purpose, vibe, layout   written by the new-floor wizard (what the floor is for, how it should look, the room:
                   studio | pods | rows | ring); kept for the 3D view
+  machine   the room runs on another machine (docs/machines.md): a name from `hc machine ls`. Without it: this
+            computer. `dir` is then the room's folder under that machine's home; here the same folder holds a read-only
+            copy of its team.json and temps.json. machinePort: its port over there, when it is not the same as `port`
 Without the file, the built-in floors are used: Dev 4317, Business 4318, and Miscelaneous 4322 where its team.json
 exists. The office apps (hub.mjs) carry the same defaults; bin/tests/floor-registry.test.sh keeps the two in step.
 
@@ -40,8 +43,10 @@ DEFAULTS = [
 APPS = ("team-office", "biz-office")
 KINDS = ("engineering", "business", "research", "custom")
 # what an entry may carry in the file (anything else is kept as it is, so a newer tool's fields survive)
-STORED = ("id", "name", "port", "dir", "app", "appDir", "kind", "color", "look", "optional", "purpose", "vibe", "layout")
+STORED = ("id", "name", "port", "dir", "app", "appDir", "kind", "color", "look", "optional", "purpose", "vibe", "layout", "machine", "machinePort")
 HEX = re.compile(r"#[0-9a-fA-F]{6}")
+MACHINE = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")   # a Herdr machine name (hc machine ls)
+def machine_ok(name): return isinstance(name, str) and bool(MACHINE.fullmatch(name))
 
 def home(): return os.path.expanduser("~")
 def path(): return os.path.join(home(), ".omniloy-team", "floors.json")
@@ -71,6 +76,11 @@ def normalize(e):
     out["appDir"] = os.path.expanduser(out.get("appDir") or f"~/.omniloy-office/{out['app']}")
     out["teamDir"] = os.path.join(home(), out["dir"])
     out["launcher"] = launcher(out["id"])
+    out["machine"] = out.get("machine") or ""   # "" is this computer
+    if out["machine"]:
+        try: out["machinePort"] = int(out.get("machinePort") or out["port"])
+        except (TypeError, ValueError): out["machinePort"] = out["port"]
+    else: out.pop("machinePort", None)
     out["present"] = os.path.exists(os.path.join(out["teamDir"], "team.json"))
     return out
 
@@ -102,30 +112,33 @@ def problems(entries):
             if (what, v) in seen: out.append(f"{what} {v} is used by both {seen[(what, v)]} and {f['name']}")
             seen[(what, v)] = f["name"]
         if not re.fullmatch(r"\.omniloy-[a-z][a-z0-9]{1,15}", f["dir"]): out.append(f"{f['name']}: dir must be .omniloy-<id> (got {f['dir']})")
-        if not 1024 <= f["port"] <= 65535 - 1000: out.append(f"{f['name']}: port {f['port']} out of range (its guest listener is port + 1000)")
+        if not 1024 <= f["port"] <= 65535: out.append(f"{f['name']}: port {f['port']} out of range (1024 to 65535)")
         if not f["name"].strip(): out.append(f"port {f['port']}: no name")
+        if f.get("machine") and not machine_ok(f["machine"]): out.append(f"{f['name']}: machine {f['machine']!r} is not a Herdr machine name (lowercase letters, digits, . _ -; see hc machine ls)")
+        if f.get("machine") and not 1024 <= f.get("machinePort", f["port"]) <= 65535: out.append(f"{f['name']}: machinePort {f.get('machinePort')} out of range")
     return out
 
 def stored(e):
     """What goes into the file for one entry: the fields given, never the ones derived on load."""
-    return {k: e[k] for k in e if k not in ("teamDir", "launcher", "present")}
+    return {k: e[k] for k in e if k not in ("teamDir", "launcher", "present") and not (k in ("machine", "machinePort") and not e.get("machine"))}
 
 def save(entries):
     os.makedirs(os.path.dirname(path()), exist_ok=True); t = path() + ".tmp"
     with open(t, "w") as fh: json.dump([stored(e) for e in entries], fh, indent=2, ensure_ascii=False); fh.write("\n")
     os.replace(t, path())
 
-def current():
-    """The registry as it is on disk, or as it would be written now (the built-in floors that are set up)."""
+def current(dev=True):
+    """The registry as it is on disk, or as it would be written now: the built-in floors that are set up, and Dev
+    even when it is not (dev=False: not even Dev; a machine that only holds rooms of another computer has no Dev floor)."""
     r = raw()
     if r is not None: return [dict(x) for x in r]
     return [{k: v for k, v in d.items() if k != "look"} for d in DEFAULTS
-            if os.path.exists(os.path.join(home(), d["dir"], "team.json")) or d is DEFAULTS[0]]
+            if os.path.exists(os.path.join(home(), d["dir"], "team.json")) or (dev and d is DEFAULTS[0])]
 
 def add(entry):
     """Add one floor to the registry (writing the file from the built-in floors first when there is none).
     Returns the list of problems; nothing is written when there is any."""
-    l = current()
+    l = current(dev=False)
     errs = problems([normalize(x) for x in l + [entry]])
     if errs: return errs
     save(l + [entry]); return []
@@ -143,7 +156,7 @@ def main(a):
         if js: print(json.dumps(l, ensure_ascii=False)); return 0
         src = path() if raw() is not None else "built-in floors (no " + path().replace(home(), "~") + ")"
         print(f"# {src}")
-        for f in l: print(f"{f['name']} ({f['port']}): {f['kind']}, app {f['app']}, folder ~/{f['dir']}{'' if f['present'] else ' (not set up)'}, launcher {f['launcher']}")
+        for f in l: print(f"{f['name']} ({f['port']}): {f['kind']}, app {f['app']}, folder ~/{f['dir']}{'' if f['present'] else ' (not set up)'}, launcher {f['launcher']}{', on ' + f['machine'] if f['machine'] else ''}")
         return 0
     if cmd == "dirs":
         for f in load(): print(f["teamDir"])

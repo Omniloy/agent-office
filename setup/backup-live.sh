@@ -48,7 +48,7 @@ for l in watchdog office-up; do
 done
 tar -C ~ -xzf "$B/launchagents.tgz"
 launchctl print gui/$U/com.omniloy.offices >/dev/null 2>&1 || launchctl bootstrap gui/$U ~/Library/LaunchAgents/com.omniloy.offices.plist 2>/dev/null || true
-for l in artifacts peer-link; do launchctl bootout gui/$U/com.omniloy.$l 2>/dev/null || true; launchctl bootstrap gui/$U ~/Library/LaunchAgents/com.omniloy.$l.plist || true; done
+launchctl bootout gui/$U/com.omniloy.artifacts 2>/dev/null || true; launchctl bootstrap gui/$U ~/Library/LaunchAgents/com.omniloy.artifacts.plist || true
 [ -n "$ROLLBACK_NO_RESTART" ] || /usr/bin/python3 ~/.local/bin/office-restart all   # (variable only for the sandbox test)
 echo "Vuelta atrás hecha. Recarga las páginas de la oficina. Lo nuevo apartado: ~/.omniloy-office/{team-office,artifacts}.failed-*, ~/.local/bin.rollback, $A"
 RB

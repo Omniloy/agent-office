@@ -44,7 +44,7 @@
 //   station(k, st)      once per desk, after the default desk is built: build a desk that fits the role. st.group
 //                       is the desk's group (local coordinates: desk centre at x 0, z k.C.DESK_Z, the chair at
 //                       k.C.SEAT_Z behind it, the person facing +z; it moves as a whole). Who: st.agent (st.agent.role
-//                       is the team.json role, st.agent.temp for a temp), st.title (the theme's title for the role).
+//                       is the team.json role, st.agent.temp for a temp, st.agent.worker for a jobs floor's worker), st.title (the theme's title for the role).
 //                       Everyone sits in the rows, the lead and Product too. st.props holds the default props by
 //                       name, to recolour, hide or replace freely: desk [top, modesty, legs...], laptop, mat, mug,
 //                       books, pens, plant, lamp (group; st.lamp is its light), chair, bezel; props.mats { wood, frame,

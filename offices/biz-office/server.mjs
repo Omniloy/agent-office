@@ -12,6 +12,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createHub, OFFICES, OWNER_ENV, withFloors, fromOwner } from './hub.mjs';
+import { remoteRoom } from './remote.mjs';
 import { menuInstance, parseMenu, terminalId } from './menu.mjs';
 import { menuOrStop, stopAction } from './stop.mjs';
 import { catalogueCache, readFocus, validateFocus, saveFocus } from './skills.mjs'; // the floor's highlighted skills panel
@@ -31,6 +32,9 @@ const HOST = '127.0.0.1';
 const TOKEN = process.env.OFFICE_TOKEN || crypto.randomBytes(18).toString('hex'); // OFFICE_TOKEN: a restart that keeps the pages already open working
 const LOCAL_BIN = path.join(HOME, '.local', 'bin');
 process.env.PATH = `${LOCAL_BIN}:${process.env.PATH || ''}`;
+// A room that runs on another machine (docs/machines.md, remote.mjs): this process then holds the tunnel to the room's
+// own server and passes it everything that is the room's. null for a room on this computer: nothing below changes.
+const AWAY = remoteRoom({ port: PORT, app: 'biz-office' });
 const bin = (n) => (existsSync(path.join(LOCAL_BIN, n)) ? path.join(LOCAL_BIN, n) : n);
 const usageNow = usageRunner(bin('team-usage'), process.env); // bin/team-usage, in the background, at most every 10 min
 const HC = bin('hc');
@@ -494,7 +498,7 @@ async function loadRequests() {
     withLead: lead ? open.filter((x) => x.to === lead.herdrName).length : 0,
     items: open.filter((x) => (x.to || '__OWNER_ID__') === '__OWNER_ID__').map((x) => {
       const p = team.personas.find((q) => q.herdrName === x.from) || {};
-      return { id: x.id, kind: x.kind, from: x.from, name: x.ext ? x.from : shortName(p.name || x.from), role: p.role || '', color: p.color || '#888', via: x.via || '',
+      return { id: x.id, kind: x.kind, from: x.from, name: shortName(p.name || x.from), role: p.role || '', color: p.color || '#888', via: x.via || '',
         title: x.title, body: x.body, ticket: x.ticket, options: x.options || [], created: x.created };
     }).concat(menus),
   };
@@ -577,16 +581,10 @@ function remoteOk(req, host) {
 }
 
 // What waits for __OWNER__ in every office, and the phone notifications (hub.mjs).
-const hub = createHub({ port: PORT, teamDir: TEAM_DIR, stuck: () => state.agents.filter((x) => x.status === 'blocked'), agents: () => state.agents });
+const hub = createHub({ port: PORT, teamDir: TEAM_DIR, stuck: () => state.agents.filter((x) => x.status === 'blocked'), agents: () => state.agents, report: AWAY && AWAY.report });
 
 const term = createTerm({ teamDir: TEAM_DIR, owner: '__OWNER__' }); // the room's terminal (term.mjs): the owner's page only
 
-// Came in through the door of another building of the owner's (peer-link.mjs, team-peer own): the way back there.
-const backOf = (req) => {
-  const port = String(req.headers['x-peer-back'] || ''); if (!/^\d{2,5}$/.test(port)) return 'null';
-  let name = ''; try { name = decodeURIComponent(String(req.headers['x-peer-back-name'] || '')).slice(0, 60); } catch { /* not a name */ }
-  return JSON.stringify({ port: Number(port), name }).replace(/</g, '\\u003c');
-};
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
   const host = String(req.headers.host || '');
@@ -594,11 +592,11 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
   try {
     if (p === '/' || p === '/index.html') {
-      const html = withFloors(await fs.readFile(path.join(ROOT, 'public', 'index.html'), 'utf8')).replace('%%OFFICE_TOKEN%%', TOKEN).replace('%%OFFICE_BACK%%', backOf(req));
+      const html = withFloors(await fs.readFile(path.join(ROOT, 'public', 'index.html'), 'utf8')).replace('%%OFFICE_TOKEN%%', TOKEN);
       res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-store' });
       return res.end(html);
     }
-    if (p === '/health') return json(res, 200, { ok: true, app: 'biz-office' });
+    if (p === '/health') return json(res, 200, { ok: true, app: 'biz-office', ...(AWAY ? AWAY.health() : {}) });
     if (p.startsWith('/vendor/three/')) {
       const rel = p.slice('/vendor/three/'.length);
       if (!/^(build|examples\/jsm)\//.test(rel)) return json(res, 403, { error: 'forbidden' });
@@ -608,9 +606,10 @@ const server = http.createServer(async (req, res) => {
 
     const token = req.headers['x-office-token'] || url.searchParams.get('token');
     if (token !== TOKEN) return json(res, 401, { error: 'bad token' });
+    if (AWAY && !AWAY.here(p)) return AWAY.pass(req, res, url); // the room's own: its server, on its machine, answers
     if (await hub.route(req, res, p)) return;
     if (await term.route(req, res, p, url)) return;
-    if (p === '/api/skills' || p === '/api/skills/focus') { // the floor's highlighted skills: the owner's page only (the guest listener refuses it)
+    if (p === '/api/skills' || p === '/api/skills/focus') { // the floor's highlighted skills: the owner's page only
       const team = await loadTeam().catch(() => null), people = team ? team.personas.length : 0;
       if (req.method === 'GET' && p === '/api/skills') {
         const catalogue = await skillCatalogue(url.searchParams.has('refresh')), f = await readFocus(TEAM_DIR);
@@ -696,8 +695,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-await refresh();
-setInterval(refresh, 2500).unref();
+if (!AWAY) { await refresh(); setInterval(refresh, 2500).unref(); } // a room on another machine: its state is its own server's
 setInterval(() => { for (const res of clients) send(res, ': ping\n\n'); }, 20000).unref();
 // A second copy must not touch anything (above all the token file the Herdr tab reads).
 server.on('error', (e) => {
@@ -706,6 +704,6 @@ server.on('error', (e) => {
 });
 server.listen(PORT, HOST, async () => {
   await fs.writeFile(path.join(ROOT, '.token'), TOKEN, { mode: 0o600 });
-  followEvents();
+  if (!AWAY) followEvents();
   console.log(`Business Office → http://${HOST}:${PORT} (team folder ${TEAM_DIR})`);
 });

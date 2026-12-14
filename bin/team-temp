@@ -19,7 +19,9 @@ Use these when __OWNER__ asks for a harness or model (`team-start <who> --info` 
   --model M     on Claude: fable|opus|sonnet|haiku or a full claude-... id; on another CLI its own id
                 (pi: openrouter/moonshotai/kimi-k3.1-pro, codex: gpt-...)
   --effort E    the reasoning level, where the CLI takes one on its command line (claude, codex, pi)
-Only the team's lead can hire or release. At most `maxTemps` (team.json, default 2) at once per team."""
+Only the team's lead can hire or release. At most `maxTemps` (team.json, default 2) at once per team.
+A jobs floor's workers are in temps.json too (entries with "worker": true, kept by team-starter): they are not temps,
+so ls, done and release leave them alone and they do not count towards maxTemps."""
 import json, os, re, sys, subprocess, datetime, time, fcntl
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import teamlib as L
@@ -35,6 +37,7 @@ def teams(): return [(d, t) for d, t, _ in L.teams()]   # the floors' teams
 def temps(d):
     x = L.load(f"{d}/temps.json", [])   # unreadable: stop, never write a list without the temps it had
     return x if isinstance(x, list) else []
+def hired(lst): return [x for x in lst if not x.get("worker")]   # the temps someone hired, without a jobs floor's workers (team-starter's)
 def save(d, lst): L.save(f"{d}/temps.json", lst, indent=2)
 def locked(d):
     """Every read-modify-write of temps.json holds this (hire, done, release)."""
@@ -68,7 +71,9 @@ def opts(args):
 def find_temp(name):
     for d, t in teams():
         for x in temps(d):
-            if x["herdrName"] == name: return d, t, x
+            if x["herdrName"] != name: continue
+            if x.get("worker"): sys.exit(f"{name} is a job's worker, not a temp: team-starter starts and closes it (to stop its job, set the job to cancelled on the board)")
+            return d, t, x
     sys.exit(f"no temp called {name} (team-temp ls)")
 def short(d): return d.replace(HOME, "~")
 # Handover: a temp cannot report done, or be released, without it. It is what the team keeps when the temp is gone.
@@ -111,7 +116,7 @@ cmd = a[0]; o, pos = opts(a[1:])
 if cmd == "ls":
     any_ = False
     for d, t in teams():
-        for x in temps(d):
+        for x in hired(temps(d)):
             any_ = True
             print(f'{x["herdrName"]:10} {t.get("name", ""):14} copy of {x["of"]:8} {x.get("ticket") or "-":10} {x.get("state", "working"):8} since {x["hiredAt"]}  {x.get("task", "")[:60]}')
         if o.get("all"):
@@ -151,9 +156,9 @@ elif cmd == "hire":
     now_p = next((q for q in (L.read_quiet(f"{d}/team.json", {}) or {}).get("personas", []) if q.get("herdrName") == who), None)
     if not now_p or now_p.get("leaving"):   # read again under the temps lock (team-person remove checks copies under it)
         sys.exit(f"{who} is {'being removed from' if now_p else 'no longer on'} the team: no temp copies of them")
-    cur = temps(d); cap = int(t.get("maxTemps", 2)); busy = [x for x in cur if x.get("state") not in ("done", "leaving")]
+    cur = temps(d); cap = int(t.get("maxTemps", 2)); busy = [x for x in hired(cur) if x.get("state") not in ("done", "leaving")]
     if len(busy) >= cap: sys.exit(f"{t.get('name')} already has {len(busy)} temps at work (limit {cap}). Release one first, or ask __OWNER__ to raise maxTemps.")
-    idle = [x["herdrName"] for x in cur if x.get("state") == "done"]
+    idle = [x["herdrName"] for x in hired(cur) if x.get("state") == "done"]
     if idle: print(f"note: {', '.join(idle)} reported done and is still hired: read the handover and release it (team-temp release NAME --as {o['as']})", file=sys.stderr)
     if any(x.get("ticket") == o["ticket"] for x in cur): sys.exit(f"a temp is already on {o['ticket']}")
     taken = {p["herdrName"] for _, tt in teams() for p in tt["personas"]} | {x["herdrName"] for dd, _ in teams() for x in temps(dd)}

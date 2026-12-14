@@ -1,6 +1,6 @@
 // Usage: what the office spends (API-price equivalent, not a bill), the subscription's quota and where it is heading,
 // and a few counters, in numbers only (server.mjs /api/usage, usage.mjs, bin/team-usage). Read only. Team office only.
-if (!new URLSearchParams(location.search).has('embed') && !window.__GUEST__) start();
+if (!new URLSearchParams(location.search).has('embed')) start();
 
 function start() {
   const $ = (s, r = document) => r.querySelector(s);

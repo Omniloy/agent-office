@@ -36,6 +36,7 @@ def people():
         except Exception: pass
         own = flat(str((t.get("owner") or {}).get("name") or "")).lower()
         for p in ps:
+            if p.get("worker"): continue   # a job's worker (docs/jobs.md): it is called by its job's label, which names nobody
             name = str(p.get("name") or "").strip()
             if len(name) < 3: continue
             first = name.split()[0]

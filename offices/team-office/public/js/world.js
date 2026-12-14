@@ -38,6 +38,7 @@ function lookFor(a, idx = 0) {
   const o = a.look && typeof a.look === 'object' ? a.look : {}, col = (v, d) => (/^#[0-9a-f]{6}$/i.test(v || '') ? parseInt(v.slice(1), 16) : d);
   return { skin: col(o.skin, base.skin), hair: col(o.hair, base.hair), style: STYLES.includes(o.style) ? o.style : base.style, glasses: typeof o.glasses === 'boolean' ? o.glasses : !!base.glasses };
 }
+const callName = (a) => (a.worker ? String(a.name) : String(a.name).split(' ')[0]); // a worker of a jobs floor is called by its job's label, whole
 const GLYPHS = [[/product/i, ['✎', '☑', '◆']], [/dev/i, ['</>', '{ }', '#']], [/verif|qa/i, ['✓', '◎', '✗']], [/infra|platform/i, ['☁', '⚙', '▲']]];
 
 // What someone is doing, read from their latest tool calls. It decides where they are and how they move:
@@ -386,7 +387,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
       g.fillStyle = '#fff'; g.font = '700 27px system-ui';
       const cwid = g.measureText(count).width;
       g.textAlign = 'right'; g.fillText(count, x + cw - 16, y0 + 24); g.textAlign = 'left';
-      g.fillText(fit(a.name.replace(/\s*\(temp\)/i, '').split(' ').slice(0, a.temp ? 2 : 1).join(' '), cw - 44 - cwid), x + 16, y0 + 24);
+      g.fillText(fit(a.worker ? a.name : a.name.replace(/\s*\(temp\)/i, '').split(' ').slice(0, a.temp ? 2 : 1).join(' '), cw - 44 - cwid), x + 16, y0 + 24);
       g.font = '500 19px system-ui'; g.globalAlpha = 0.85;
       g.fillText(fit(title(a.role), cw - 32), x + 16, y0 + 49); g.globalAlpha = 1;
       if (!tickets.length) {
@@ -558,6 +559,60 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     return ch;
   }
 
+  // The other shape (team.json `shape`: person | computer): a still computer in their place at the desk, a case on the
+  // seat and a monitor where the head would be, in their colour, whose screen shows the state by colour and glow
+  // (tickComputer). It has the parts of a character that the rest of the room reaches for (root, body, head, upper...),
+  // most of them empty, so name tags, clicks, signs, helpers and travel work as for a person. It never walks.
+  function buildComputer(agent) {
+    const root = new THREE.Group(), body = new THREE.Group(), hips = new THREE.Group(), upper = new THREE.Group(), head = new THREE.Group();
+    root.add(body); body.add(hips, upper, head);
+    const colour = new THREE.Color(agent.color || '#64748b');
+    const shell = mat(colour, { roughness: 0.55 }), shellDark = mat(colour.clone().multiplyScalar(0.7), { roughness: 0.55 }), dark = mat(0x1a1c26, { roughness: 0.4 }), steel = mat(0x8b93a6, { roughness: 0.35, metalness: 0.7 });
+    const add = (parent, mesh) => { mesh.castShadow = true; mesh.userData.slug = agent.slug; parent.add(mesh); pickables.push(mesh); return mesh; };
+    const part = (geo, m, x, y, z) => { const me = add(body, new THREE.Mesh(geo, m)); me.position.set(x, y, z); return me; };
+    part(new RoundedBoxGeometry(0.66, 0.24, 0.52, 3, 0.05), shellDark, 0, 0.78, 0.02); // the case, on the seat
+    part(new THREE.BoxGeometry(0.4, 0.02, 0.012), dark, -0.06, 0.8, 0.283); // its drive slot
+    const power = part(new THREE.CircleGeometry(0.022, 14), new THREE.MeshBasicMaterial({ color: STATUS_COLOR.offline, toneMapped: false }), 0.24, 0.8, 0.283);
+    part(new THREE.CylinderGeometry(0.2, 0.23, 0.035, 24), steel, 0, 0.917, 0); // the monitor's foot and neck
+    part(new THREE.CylinderGeometry(0.045, 0.055, 0.42, 14), steel, 0, 1.13, -0.03);
+    const torso = part(new RoundedBoxGeometry(1.0, 0.68, 0.09, 3, 0.035), shell, 0, 1.62, 0);
+    part(new RoundedBoxGeometry(0.92, 0.6, 0.02, 2, 0.008), dark, 0, 1.62, 0.046);
+    const face = surface(256, 160); // what the screen shows, tinted by the state: a few lines of work and a cursor
+    { const c = face.ctx, g = c.createRadialGradient(128, 80, 20, 128, 80, 170); g.addColorStop(0, '#ffffff'); g.addColorStop(1, '#8a8f9c');
+      c.fillStyle = g; c.fillRect(0, 0, 256, 160); c.fillStyle = 'rgba(8, 10, 18, .5)';
+      [[22, 28, 120], [22, 52, 176], [44, 76, 96], [44, 100, 150], [22, 124, 70]].forEach(([x, y, w]) => { c.beginPath(); c.roundRect(x, y, w, 11, 5); c.fill(); });
+      c.fillStyle = 'rgba(8, 10, 18, .75)'; c.fillRect(100, 121, 12, 17); face.tex.needsUpdate = true; }
+    const screen = part(new THREE.PlaneGeometry(0.84, 0.52), new THREE.MeshBasicMaterial({ map: face.tex, color: STATUS_COLOR.offline, toneMapped: false }), 0, 1.62, 0.058);
+    head.position.set(0, 1.62, 0); upper.position.set(0, 0.17, 0.05); // helpers perch on top of the monitor and beside the case
+    const none = () => new THREE.Group(), off = () => { const o = none(); o.visible = false; return o; };
+    return { root, body, hips, upper, head, eyes: [], mouth: none(), armL: none(), armR: none(), legL: none(), legR: none(), mug: off(), phone: off(), card: off(), torso, collar: none(),
+      look: lookFor(agent, 0), hair: [], mats: { shirt: shell, shirtDark: shellDark, dark }, wear: add, computer: { screen, power, col: new THREE.Color() } };
+  }
+  function tickComputer(st, dt, t) {
+    const ch = st.ch, root = ch.root, c = ch.computer;
+    ch.body.visible = true; // it stays on its desk when its agent is not running: the screen goes dark
+    if (st.trip) { if (!st.online) endTrip(st); else if (st.trip.hold) { ch.body.visible = !st.trip.gone; return; } } // teleported to another room (travel)
+    root.position.copy(seatOf(st)); root.rotation.y = 0;
+    st.mode = 'seat'; st.at = 'desk'; st.carry = false; st.hurry = false;
+    if (!st.online) { st.steps = []; st.pending = []; }
+    else {
+      if (!st.steps.length && st.pending.length) { const p = st.pending.shift(); startConversation(st, p.to, p.text); }
+      while (st.steps[0] && st.steps[0].type !== 'wait') st.steps.shift(); // walking is not for it: what it would say or do on arriving, it does from its desk
+      const step = st.steps[0];
+      if (step) {
+        if (!step.started) { step.started = true; step.onStart && step.onStart(); }
+        step.dur -= dt;
+        if (step.until && step.until()) step.dur = 0;
+        if (step.dur <= 0) { step.onEnd && step.onEnd(); st.steps.shift(); }
+      }
+    }
+    const needs = st.online && (st.status === 'blocked' || st.askReq > 0), eff = !st.online ? 'offline' : needs ? 'blocked' : st.status;
+    const live = eff === 'working' || eff === 'blocked', pulse = 0.5 + 0.5 * Math.sin(t * (needs ? 2.6 : 3.2) + st.seed);
+    c.col.set(STATUS_COLOR[eff] || STATUS_COLOR.idle);
+    c.screen.material.color.copy(c.col).multiplyScalar(eff === 'offline' ? 0.35 : live ? 0.7 + pulse * 0.45 : st.talkingUntil > t ? 1 : 0.8);
+    c.power.material.color.copy(c.col);
+  }
+
   function glyphSprite(text, color) {
     const s = surface(128, 128);
     s.ctx.font = '700 64px Menlo, monospace'; s.ctx.textAlign = 'center'; s.ctx.textBaseline = 'middle';
@@ -590,6 +645,9 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
       plate.ctx.fillStyle = '#fff'; plate.ctx.textAlign = 'center'; plate.ctx.textBaseline = 'middle';
       plate.ctx.font = '700 46px system-ui'; plate.ctx.fillText(agent.name, 256, 48);
       plate.ctx.font = '500 30px system-ui'; plate.ctx.globalAlpha = 0.85; plate.ctx.fillText(title(agent.role), 256, 96);
+    }
+    if (agent.lead) { // the lead's plate has a gold edge, whoever painted it
+      const c = plate.ctx; c.globalAlpha = 1; c.strokeStyle = '#ffd166'; c.lineWidth = 12; c.beginPath(); c.roundRect(6, 6, 500, 116, 18); c.stroke(); plate.tex.needsUpdate = true;
     }
     const plateMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 0.42), new THREE.MeshBasicMaterial({ map: plate.tex, toneMapped: false, transparent: true }));
     plateMesh.position.set(0, 0.64, DESK_Z + 0.66);
@@ -699,17 +757,26 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     const halo = new THREE.Mesh(new THREE.RingGeometry(1.8, 2.12, 64), new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }));
     halo.rotation.x = -Math.PI / 2; halo.position.set(0, 0.026, DESK_Z - 0.35);
     g.add(halo);
+    if (agent.lead) { // the lead of a jobs floor is easy to spot: a rug in their colour under the desk, a gold edge round it
+      const rug = new THREE.Mesh(new THREE.PlaneGeometry(3.9, 3.5), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.3, depthWrite: false }));
+      rug.rotation.x = -Math.PI / 2; rug.position.set(0, 0.012, DESK_Z - 0.45);
+      const edge = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(3.9, 3.5)), new THREE.LineBasicMaterial({ color: 0xffd166, toneMapped: false }));
+      edge.rotation.x = -Math.PI / 2; edge.position.set(0, 0.016, DESK_Z - 0.45);
+      g.add(rug, edge);
+    }
     scene.add(g);
 
-    const ch = buildCharacter(agent, idx);
+    const ch = agent.shape === 'computer' ? buildComputer(agent) : buildCharacter(agent, idx);
     ch.root.userData.slug = agent.slug;
     scene.add(ch.root);
     // label above the head
     const tag = document.createElement('div');
     tag.className = 'tag';
     tag.innerHTML = '<div class="bubble"></div><div class="doing"></div><div class="chip"><i class="dot"></i><b></b><span></span></div>';
-    tag.querySelector('b').textContent = agent.temp ? agent.name.replace(/\s*\(temp\)/, '') : agent.name.split(' ')[0];
-    if (agent.temp) { const c = tag.querySelector('.chip'); c.style.borderStyle = 'dashed'; c.style.borderColor = '#fbbf24'; }
+    tag.querySelector('b').textContent = agent.worker ? agent.name : agent.temp ? agent.name.replace(/\s*\(temp\)/, '') : agent.name.split(' ')[0];
+    if (agent.lead) tag.classList.add('lead'); // the lead stands out among the workers (a gold edge, as on their name plate)
+    if (agent.worker) tag.classList.add('worker');
+    else if (agent.temp) { const c = tag.querySelector('.chip'); c.style.borderStyle = 'dashed'; c.style.borderColor = '#fbbf24'; }
     tag.querySelector('span').textContent = title(agent.role);
     tag.querySelector('.chip').addEventListener('click', () => onSelect(agent.slug));
     const label = new CSS2DObject(tag);
@@ -732,7 +799,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
       c.fillStyle = '#fbbf24'; c.beginPath(); c.arc(108, 32, 14, 0, 7); c.fill();
       draft.material.map.needsUpdate = true; }
     [...glyphs, ...zs, alert, ask, note, draft].forEach((s) => scene.add(s));
-    if (agent.temp) { // a floating amber ring over the head tells a temp from the person it copies
+    if (agent.temp && !agent.worker) { // a floating amber ring over the head tells a temp from the person it copies
       const band = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.03, 8, 24), new THREE.MeshBasicMaterial({ color: 0xfbbf24, toneMapped: false }));
       band.rotation.x = Math.PI / 2; band.position.set(0, 2.05, 0); ch.root.add(band);
     }
@@ -748,6 +815,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     ch.root.position.set(0, 0, SEAT_Z);
     stations.set(agent.slug, st);
     hook('station', st); // the theme's desk props and look
+    if (ch.computer && props.laptop) props.laptop.visible = false; // the computer is the desk's screen
     return st;
   }
 
@@ -926,7 +994,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
       const over = q.holders.some((h) => h.over), busy = q.holders.length > 0, paused = !busy && q.paused;
       m.light.material.color.set(over ? 0xf87171 : busy ? 0x60a5fa : paused ? 0xfbbf24 : 0x34d399);
       m.panel.material.color.set(busy ? 0x13305e : 0x0b2218);
-      const users = q.holders.map((h) => (byName.get(h.who) ? byName.get(h.who).agent.name.split(' ')[0] : h.who || h.label)).filter(Boolean);
+      const users = q.holders.map((h) => (byName.get(h.who) ? callName(byName.get(h.who).agent) : h.who || h.label)).filter(Boolean);
       m.el.querySelector('b').textContent = `⧗ ${q.title}`;
       m.el.querySelector('span').textContent = `${users.length ? `${[...new Set(users)].join(', ')} using it` : paused ? `paused: ${q.paused}` : 'free'}${q.waiting.length ? ` · ${q.waiting.length} waiting` : ''}`;
       m.el.dataset.status = over || paused ? 'blocked' : busy ? 'queued' : 'working';
@@ -1007,7 +1075,7 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
   let chaseSeq = 0;
   function startConversation(from, to, text) {
     const dur = Math.min(11, Math.max(5, 3 + text.length * 0.045));
-    const toName = to.agent.name.split(' ')[0];
+    const toName = callName(to.agent);
     linkDesks(from, to, dur + 5);
     // Nobody waits for anybody: you walk to wherever they are and say it. Each talker takes a free place in the
     // group around them, so several messages arriving at once show as a crowd instead of one pile.
@@ -1029,12 +1097,14 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     const say = { type: 'wait', dur, pose: 'talk', yaw: face,
       onStart: () => { const t = performance.now() / 1000; showBubble(from, text, dur * 1000, `to ${toName}`); to.listenUntil = t + dur; from.talkingUntil = to.talkingUntil = t + dur; to.holdUntil = Math.max(to.holdUntil || 0, t + dur); },
       onEnd: () => { if (from.talkTo === to) from.talkTo = null; to.crowd.delete(from); } };
+    if (from.ch.computer) { from.steps = [say]; return; } // a computer says it from its desk
     chase.to = spot; chase.route = route;
     from.steps = [...out, chase, say, { type: 'plan', make: () => homeSteps(from) }];
   }
 
   function tickCharacter(st, dt, t) {
     const ch = st.ch, root = ch.root;
+    if (ch.computer) return tickComputer(st, dt, t);
     ch.body.visible = st.online;
     if (st.trip) { if (!st.online) endTrip(st); else if (st.trip.hold) { ch.body.visible = !st.trip.gone; return; } } // teleported to another room (travel)
     if (!st.online) { st.steps = []; st.pending = []; st.at = 'desk'; st.carry = false; root.position.copy(seatOf(st)); root.rotation.y = 0; return; }
@@ -1191,6 +1261,15 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
     ['desk', -0.4, 1.045, DESK_Z + 0.55, 0.2], ['tray', 0.42, 1.076, DESK_Z + 0.38, -0.2], ['desk', 1.3, 1.045, DESK_Z + 0.2, -0.7], ['desk', 1.08, 1.3, DESK_Z - 0.5, -0.3],
   ];
   function buildMini(st) {
+    if (st.ch.computer) { // a computer's helper: a tiny monitor on a foot
+      const g = new THREE.Group(), put = (geo, m, y, z = 0) => { const me = new THREE.Mesh(geo, m); me.position.set(0, y, z); g.add(me); return me; };
+      put(new THREE.CylinderGeometry(0.22, 0.26, 0.08, 12), mat(0x8b93a6, { roughness: 0.4, metalness: 0.6 }), 0.04);
+      put(new THREE.CylinderGeometry(0.06, 0.06, 0.4, 8), mat(0x8b93a6, { roughness: 0.4, metalness: 0.6 }), 0.28);
+      put(new THREE.BoxGeometry(0.95, 0.66, 0.12), mat(st.agent.color, { roughness: 0.6 }), 0.8);
+      put(new THREE.PlaneGeometry(0.8, 0.52), new THREE.MeshBasicMaterial({ color: 0x9be8c8, toneMapped: false }), 0.8, 0.065);
+      g.scale.setScalar(0.001);
+      return { g, arms: [new THREE.Group(), new THREE.Group()] };
+    }
     const a = st.agent, lk = a.lookSlug || a.slug, look = lookFor(a, st.idx || 0);
     const g = new THREE.Group(), shirt = mat(a.color, { roughness: 0.9 }), skin = mat(look.skin, { roughness: 0.6 }), hair = mat(look.hair, { roughness: 0.5 }), dark = mat(0x1a1c26, { roughness: 0.4 });
     const put = (geo, m, x, y, z) => { const me = new THREE.Mesh(geo, m); me.position.set(x, y, z); g.add(me); return me; };
@@ -1566,8 +1645,8 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
   let boardHash = '', needsMap = {};
   const applyNeeds = (st) => { const n = needsMap[st.agent.herdrName] || {}; st.askReq = n.req || 0; st.askNote = n.note || 0; st.askDraft = n.draft || 0; };
   // ---------------------------------------------------------------- travel: teleporting to and from other rooms
-  // teleportOut: someone here goes to see a person on another floor or in another building, and a sign over
-  // their desk says where they are. visitor: someone from elsewhere beams in beside the person they came to see.
+  // teleportOut: someone here goes to see a person on another floor, and a sign over their desk says where they
+  // are. visitor: someone from another floor beams in beside the person they came to see.
   // (travel.js polls /api/visits and calls these.) This block is the same in both offices.
   const trips = [], visitors = new Map(), fxs = [], FX_DUR = 1.7, FX_GONE = 0.6, BEAM = 0x38d6ff;
   let kit = null; // textures and geometries shared by every effect: made on first use, kept for the life of the page
@@ -1795,7 +1874,7 @@ html.phone .holo { font-size: 11px; max-width: 170px; padding: 4px 9px 5px; }
       if (visitors.get(id) !== v) return;
       const t = performance.now() / 1000;
       v.phase = 'talk'; v.until = t + dur; step.pose = 'talk';
-      if (v.text) showBubble(st, v.text, dur * 1000, host ? `to ${host.agent.name.split(' ')[0]}` : '');
+      if (v.text) showBubble(st, v.text, dur * 1000, host ? `to ${callName(host.agent)}` : '');
       if (host) { host.listenUntil = t + dur; host.talkingUntil = t + dur; host.holdUntil = Math.max(host.holdUntil || 0, t + dur); }
     });
     return true;
@@ -1844,7 +1923,7 @@ html.phone .holo { font-size: 11px; max-width: 170px; padding: 4px 9px 5px; }
   // their desk and character are built again by the code a reload runs (rebuilt below, from setAgents), so all of it
   // follows at once: hair style, glasses, skin, hair, shirt, and their colour on the desk (name plate, laptop light,
   // lamp shade, chair, wall screen edge). Their helpers and page count come back with the next poll.
-  const lookSig = (a) => `${a.name}|${a.color}|${JSON.stringify(a.look || null)}`;
+  const lookSig = (a) => `${a.name}|${a.color}|${JSON.stringify(a.look || null)}|${a.shape || ''}|${a.lead ? 'lead' : ''}`; // and their shape (a person or a computer), and whether they lead
   function restyle(st) { st.lookSig = lookSig(st.agent); }
   function rebuilt(st, a, i) {
     if (st.lookSig === undefined || st.lookSig === lookSig(a)) return st;

@@ -1347,8 +1347,8 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format }) {
   let boardHash = '', needsMap = {};
   const applyNeeds = (st) => { const n = needsMap[st.agent.herdrName] || {}; st.askReq = n.req || 0; st.askNote = n.note || 0; st.askDraft = n.draft || 0; };
   // ---------------------------------------------------------------- travel: teleporting to and from other rooms
-  // teleportOut: someone here goes to see a person on another floor or in another building, and a sign over
-  // their desk says where they are. visitor: someone from elsewhere beams in beside the person they came to see.
+  // teleportOut: someone here goes to see a person on another floor, and a sign over their desk says where they
+  // are. visitor: someone from another floor beams in beside the person they came to see.
   // (travel.js polls /api/visits and calls these.) This block is the same in both offices.
   const trips = [], visitors = new Map(), fxs = [], FX_DUR = 1.7, FX_GONE = 0.6, BEAM = 0x38d6ff;
   let kit = null; // textures and geometries shared by every effect: made on first use, kept for the life of the page

@@ -13,7 +13,7 @@
 //   create     POST /api/floors/create, a job polled until it ends. The build restarts the floors (this one too): the
 //              job id is kept in sessionStorage, so a reloaded page picks the wizard up where it was
 // The same file runs in both office apps.
-if (!new URLSearchParams(location.search).has('embed') && !window.__GUEST__) start();
+if (!new URLSearchParams(location.search).has('embed')) start();
 
 function start() {
   const $ = (s, r = document) => r.querySelector(s);
@@ -159,15 +159,15 @@ body.embed #newfloor { display: none !important; }`;
     if (from !== 'ai') sug = s; else sug = { ...(sug || {}), name: s.name, id: s.id };
   }
   async function suggestRules(kind) {
-    const r = await api('/api/floors/suggest', { purpose: spec.purpose, vibe: spec.vibe, kind: kind || undefined });
+    const r = await api('/api/floors/suggest', { purpose: spec.purpose, vibe: spec.vibe, kind: kind || undefined, mode: spec.mode || undefined, shape: spec.shape || undefined });
     take(r.spec, 'rules');
   }
   async function suggestAI() { // Claude Code's suggestion, in the background
-    const key = `${spec.purpose}\n${spec.vibe}`;
+    const key = `${spec.purpose}\n${spec.vibe}\n${spec.mode || ''}\n${spec.shape || ''}`;
     if (ai.for === key && ai.state) return;
     ai = { job: '', state: 'thinking', spec: null, why: '', for: key }; paintAI();
     try {
-      const { job: id } = await api('/api/floors/suggest', { purpose: spec.purpose, vibe: spec.vibe, kind: spec.kind || undefined, llm: true });
+      const { job: id } = await api('/api/floors/suggest', { purpose: spec.purpose, vibe: spec.vibe, kind: spec.kind || undefined, mode: spec.mode || undefined, shape: spec.shape || undefined, llm: true });
       ai.job = id;
       for (let n = 0; n < 60 && ai.job === id; n++) {
         await new Promise((r) => setTimeout(r, 1500));
@@ -199,6 +199,12 @@ body.embed #newfloor { display: none !important; }`;
     if (q.type === 'text') return `${head}<label>${esc(q.ask)}<input type="text" name="${q.id}" value="${esc(v)}" maxlength="${q.max || 200}" autocomplete="off"></label>`;
     if (q.type === 'longtext') return `${head}<label>${esc(q.ask)}<textarea name="${q.id}" rows="4">${esc(v)}</textarea></label>`;
     if (q.type === 'choice') return head + opts(q, q.id, v) + (q.id === 'layout' ? `<p class="help">The team has ${spec.people.length} ${spec.people.length === 1 ? 'person' : 'people'}.</p>` : '');
+    if (q.type === 'machine') { // this computer, or a machine Herdr is connected to (docs/machines.md); a machine it has lost is listed, not offered
+      const ms = Q.machines || [], here = q.here || {}, lost = (m) => (m.state === 'connected' ? '' : `Herdr says it is ${String(m.state || 'not connected').replace(/_/g, ' ')}`);
+      const options = [{ value: '', label: here.label || 'This computer', help: here.help || '' }, ...ms.map((m) => ({ value: m.name, label: m.name, help: 'a machine Herdr is connected to' }))];
+      return head + opts({ ask: q.ask, options }, q.id, v || '', Object.fromEntries(ms.filter(lost).map((m) => [m.name, lost(m)])))
+        + (ms.length ? '' : '<p class="help">Herdr is connected to no other machine yet (hc machine add).</p>');
+    }
     if (q.type === 'bool') { // mstack: on by default, with her sources and our credit
       return `${head}${opts({ ask: q.ask, options: [{ value: 'on', label: 'Yes, run it with mstack', help: 'recommended' }, { value: 'off', label: 'No, without mstack', help: 'the evidence rule still holds; mstack can be added later' }] }, q.id, v === false ? 'off' : 'on')}
         <ul class="links">${(q.links || []).map((l) => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a></li>`).join('')}</ul>
@@ -319,6 +325,7 @@ body.embed #newfloor { display: none !important; }`;
     if (q.type === 'text' || q.type === 'longtext') spec[q.field] = val(q.id).trim();
     else if (q.type === 'choice') spec[q.field] = radio(q.id) || spec[q.field];
     else if (q.type === 'bool') spec[q.field] = radio(q.id) !== 'off';
+    else if (q.type === 'machine') spec.machine = radio(q.id); // '' is this computer
     else if (q.type === 'cards') spec.cards = radio('cardsKind') === 'jira' ? { jira: { site: Q.jiraSite, project: val('project').trim().toUpperCase() } } : { localBoard: { prefix: val('prefix').trim().toUpperCase() } };
     else if (q.type === 'color') spec.color = radio('color') || spec.color;
     else if (q.type === 'props') spec.props = pr.none ? null : pr.recipe;
@@ -332,8 +339,9 @@ body.embed #newfloor { display: none !important; }`;
     if (q.type === 'people') {
       const ps = spec.people.filter((p) => p.name.trim() || p.role.trim());
       if (!ps.length) return 'Add at least one person.';
-      const bad = ps.find((p) => !p.name.trim() || !p.role.trim() || p.name.trim().split(/\s+/).length < 2);
-      if (bad) return 'Every person needs a first name and surname, and a role.';
+      const one = spec.shape === 'computer'; // a computer has one name, like Vanta-3
+      const bad = ps.find((p) => !p.name.trim() || !p.role.trim() || (!one && p.name.trim().split(/\s+/).length < 2));
+      if (bad) return one ? 'Every one needs a name and a role.' : 'Every person needs a first name and surname, and a role.';
     }
     if (q.type === 'cards') {
       if (spec.cards.jira && !/^[A-Z][A-Z0-9]{1,9}$/.test(spec.cards.jira.project)) return 'The Jira project key: capitals and digits, like LAB.';
@@ -381,6 +389,7 @@ body.embed #newfloor { display: none !important; }`;
       if (id === 'purpose' && (!sug || sug.purpose !== spec.purpose)) { say('Suggesting a floor for that…'); await suggestRules(touched.kind ? spec.kind : ''); }
       if (id === 'vibe') suggestAI(); // in the background
       if (id === 'kind' && sug && spec.kind !== sug.kind && !touched.people) { await suggestRules(spec.kind); }
+      if ((id === 'mode' || id === 'shape') && sug && !touched.people && (spec.mode !== (sug.mode || 'classic') || spec.shape !== (sug.shape || 'person'))) { await suggestRules(spec.kind); if (spec.vibe) suggestAI(); } // who is on the floor, and what the lead is called, follow these two
       if (id === 'props') pr.job = ''; // what is shown is what goes into the preview: a set arriving later is not used
       if (ids[step + 1] === 'props' && pr.key !== propsKey()) { pr.seed = 0; pr.recipe = null; pr.source = ''; makeProps(); } // in the background
       if (id === 'people' && !touched.layout) { const n = spec.people.length; spec.layout = n <= 3 ? 'studio' : n <= 6 ? 'pods' : 'rows'; }

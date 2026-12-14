@@ -1,0 +1,222 @@
+# Jobs mode: a board of jobs instead of a team of roles
+
+A floor in **jobs mode** has one standing agent, the lead, and a board of jobs. A plain program (the starter) starts a
+fresh worker for each ready job. The worker does the whole job, writes notes and ends. One independent check runs on
+the finished work. __OWNER__ approves and merges as before. Nobody is hired, assigned or handed a card, and no agent
+waits: a job that needs __OWNER__ has no worker on it until the answer arrives.
+
+Why: fixed roles made every card cross three or more agents, and sessions that never end carried their whole past into
+every step. See the measurements and the reasoning in the design note this mode was built from (kept by the owner).
+
+A floor is in jobs mode when its `team.json` has `"mode": "jobs"`. Every other floor works as before; nothing here
+changes a floor that does not set it.
+
+## The pieces
+
+| Piece | What it is | Where |
+|---|---|---|
+| The board | one SQLite file per floor: `<floor>/jobs.db` | `team-jobs` creates it; agents use plain SQL |
+| The starter | a plain program, no model: claims ready jobs, starts workers, enforces limits, starts the check | `team-starter` |
+| A worker | a fresh agent session for one job, in its own terminal, known by the job's label | `team-worker` starts it |
+| The check | a worker of kind `check` that did not write the change | started by the starter |
+| The lead | the floor's one named agent: writes jobs, answers __OWNER__ from the board | `team-start <lead>` as before |
+| House rules | one page every worker gets | `<floor>/RULES.md` (from `teams/jobs/RULES.md`) |
+
+## Floor settings (`team.json`)
+
+```json
+{
+  "mode": "jobs",
+  "shape": "person",
+  "jobs": {
+    "ceiling": 12,
+    "dailyBudgetUsd": 150,
+    "defaults": { "time_limit_s": 7200, "spend_limit_usd": 15, "runtime": "claude", "model": "", "effort": "" },
+    "check":    { "time_limit_s": 3600, "spend_limit_usd": 8,  "runtime": "claude", "model": "", "effort": "" },
+    "leadRestartAt": "05:00"
+  }
+}
+```
+
+- `ceiling`: the most workers at once. It is a safety backstop, not a staffing number: the starter starts as many
+  workers as there are ready jobs, up to it.
+- `dailyBudgetUsd`: the starter starts no new worker once the day's spend on the floor reaches it, and says so once in
+  `problems`.
+- `defaults` / `check`: what a job gets when its own columns are empty. `runtime` is a key of `team.json` `runtimes`.
+- `leadRestartAt`: local time at which the lead is restarted fresh (see "The lead").
+- `shape`: how agents of this floor are drawn in the office, `person` or `computer`. A persona may set its own `shape`.
+- `personas`: a jobs floor has one by default, the lead (`team.json` `lead`). More standing agents exist only when
+  they are listed here on purpose.
+
+## The board: `<floor>/jobs.db`
+
+SQLite in WAL mode. `team-jobs init` creates it; the schema version is in `meta`. Times are ISO local time strings
+(`YYYY-MM-DDTHH:MM:SS`). Agents may add their own tables; they must not drop or alter these.
+
+```sql
+CREATE TABLE jobs (
+  id INTEGER PRIMARY KEY,
+  label TEXT NOT NULL,                 -- three words or less: what the job, and its worker, is called
+  goal TEXT NOT NULL,                  -- what is wanted
+  why TEXT NOT NULL DEFAULT '',        -- the reason, so the worker can judge trade-offs
+  done_when TEXT NOT NULL DEFAULT '',  -- claims that can be checked, one per line
+  kind TEXT NOT NULL DEFAULT 'work',   -- work | check
+  parent INTEGER REFERENCES jobs(id),  -- the job this was split from; for a check, the job it judges
+  state TEXT NOT NULL DEFAULT 'ready', -- draft | ready | running | waiting | checking | approval | done | failed | cancelled
+  repo TEXT NOT NULL DEFAULT '',       -- OWNER/NAME, or '' when the job touches no repo
+  card TEXT NOT NULL DEFAULT '',       -- the Jira or local-board key, when there is one
+  pr TEXT NOT NULL DEFAULT '',         -- the pull request URL once there is one
+  risky INTEGER NOT NULL DEFAULT 0,    -- 1: the worker asks __OWNER__ with its plan before changing anything
+  pace TEXT NOT NULL DEFAULT 'thorough', -- quick | thorough
+  runtime TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT '',
+  time_limit_s INTEGER, spend_limit_usd REAL,      -- NULL: the floor's default
+  spent_usd REAL NOT NULL DEFAULT 0, spent_s INTEGER NOT NULL DEFAULT 0,  -- kept by the starter, over all runs
+  worker TEXT NOT NULL DEFAULT '',     -- the terminal name of the worker on it now
+  attempts INTEGER NOT NULL DEFAULT 0, -- times a worker was started on it
+  rounds INTEGER NOT NULL DEFAULT 0,   -- times the check failed it
+  result TEXT NOT NULL DEFAULT '',     -- one or two lines when it ends
+  created_at TEXT NOT NULL, created_by TEXT NOT NULL DEFAULT '', started_at TEXT, ended_at TEXT
+);
+CREATE TABLE notes     (id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES jobs(id), at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '', text TEXT NOT NULL);
+CREATE TABLE questions (id INTEGER PRIMARY KEY, job INTEGER REFERENCES jobs(id), at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '',
+                        kind TEXT NOT NULL DEFAULT 'question',  -- question | plan | approval | limit
+                        text TEXT NOT NULL, options TEXT NOT NULL DEFAULT '',   -- choices separated by |
+                        answer TEXT, answered_at TEXT, answered_by TEXT);
+CREATE TABLE finished  (id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES jobs(id), at TEXT NOT NULL,
+                        verdict TEXT NOT NULL,                  -- pass | fail
+                        summary TEXT NOT NULL DEFAULT '', pr TEXT NOT NULL DEFAULT '', commit_sha TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '');
+CREATE TABLE problems  (id INTEGER PRIMARY KEY, job INTEGER REFERENCES jobs(id), at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, seen_at TEXT);
+CREATE TABLE days      (day TEXT PRIMARY KEY, summary TEXT NOT NULL, at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '');
+CREATE TABLE rules     (key TEXT PRIMARY KEY, value TEXT NOT NULL, at TEXT NOT NULL, said TEXT NOT NULL DEFAULT '');
+CREATE TABLE runs      (id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES jobs(id), worker TEXT NOT NULL, session TEXT NOT NULL DEFAULT '',
+                        runtime TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', started_at TEXT NOT NULL, ended_at TEXT,
+                        ended_why TEXT NOT NULL DEFAULT '', spent_usd REAL NOT NULL DEFAULT 0);
+CREATE TABLE meta      (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+```
+
+`finished.job` is the job that was judged (the parent of the check job), not the check job itself.
+
+### `team-jobs`: a thin door to the board, not a tool per verb
+
+```
+team-jobs init [--floor DIR]       create the board if it is not there (safe to repeat)
+team-jobs path [--floor DIR]       print the path of jobs.db
+team-jobs sql [--floor DIR] "SQL"  run SQL on the board and print the rows (--json for JSON)
+team-jobs ls  [--floor DIR]        the board at a glance: waiting for the owner, running, ready, finished today
+team-jobs now                      the current time in the board's format
+```
+
+The floor is found as the other tools find it (the working folder, `TEAM_DIR`), or given with `--floor`. Everything
+else is SQL, by the lead and by workers, with `team-jobs sql` or `sqlite3 "$(team-jobs path)"`.
+
+## The life of a job
+
+| From | To | Who | When |
+|---|---|---|---|
+| (new) | `ready` (or `draft`) | the lead, __OWNER__ from the office, or a worker splitting its job | a row is inserted |
+| `ready` | `running` | the starter | it claims the job and starts a worker; `attempts` + 1 |
+| `running` | `checking` | the worker | the change is ready to be judged (`pr` set when there is one) |
+| `running` | `waiting` | the worker | it inserted a question for __OWNER__, or split the job into children, and ended |
+| `running` | `done` | the worker | a job with nothing to judge (research, a slice of a sweep, a check); `result` set |
+| `running` | `ready` | the starter | the worker's terminal is gone and the job is still `running` (third time: `waiting` + a question) |
+| `checking` | (a `check` job is inserted, `ready`) | the starter | no open check job exists for it |
+| `checking` | `approval` | the starter | the check wrote `finished.verdict = 'pass'`; an `approval` question is opened |
+| `checking` | `ready` | the starter | the check wrote `fail`; `rounds` + 1 and the findings are a note (third fail: `waiting` + a question) |
+| `waiting` | `ready` | the starter | every question of the job is answered and every child job has ended |
+| `approval` | `done` | the starter | the approval question is answered `approve` (anything else: back to `ready` with the answer as a note) |
+| any open state | `cancelled` | __OWNER__ or the lead | the worker, if any, is stopped |
+
+- **Splitting (a swarm).** A worker that finds its job too big inserts child jobs (`parent` = its own id, each with its
+  own label, goal and `done_when`), writes a note saying how the pieces fit, sets its job `waiting` and ends. The
+  starter runs the children side by side. When all have ended, the parent is `ready` again and a fresh worker gathers
+  the results. Any child may split again.
+- **The check** gets the judged job's `goal`, `done_when`, `pr`, `repo` and notes, runs the real thing, inserts one
+  `finished` row and sets its own job `done`. It never fixes what it judges.
+- **Risky jobs** (`risky = 1`): the first worker writes its plan as a `plan` question and ends. The job runs again
+  when __OWNER__ answers.
+- **Who merges.** `rules` rows with key `merge:OWNER/NAME` say it: value `owner` (the default when there is no row)
+  opens an approval question; value `verified` lets a passed check count as the approval for that repo. The lead
+  changes a rule only on __OWNER__'s word and writes that word in `said`. Under `verified` the check is told to merge
+  the pull request itself once every claim holds; under `owner` nobody on the floor merges.
+- **Which model.** A job's own `model` and `effort` come first. Then the `rules` rows `model:work`, `model:check`,
+  `effort:work` and `effort:check`, which the lead sets on __OWNER__'s word. Then the floor's `team.json`
+  (`jobs.defaults`, `jobs.check`), then the runtime's own.
+- **What __OWNER__ reads.** Questions, summaries and problems are written in plain words (the `mx-bro` skill, when the
+  floor has it) and end with a way to see the thing: a full link, or a command between backticks with `$ ` in front.
+  The Board shows the link as a link and the command as a Run button that opens the office terminal with it ready.
+
+## The starter: `team-starter`
+
+```
+team-starter run             loop over every floor in jobs mode (one at a time on the machine)
+team-starter once [--dry]    one pass; --dry prints what it would do and changes nothing
+team-starter status          workers, limits and today's spend per floor
+team-starter start           start `run` in the Herdr terminal "starter" unless one is running (office-up does this)
+```
+
+Each pass, per floor: close what has ended, move states as the table above says, update `spent_usd` and `spent_s`,
+enforce limits, then start a worker for each ready job, oldest first, while the floor is under `ceiling` and
+`dailyBudgetUsd`.
+
+- **Limits a worker can see.** The worker's first message states its time and spending limits. The starter tells the
+  worker once at half, once at 80% and once at the limit how much time and money the job has used. Five minutes after
+  the limit message it stops the terminal, sets the job `waiting` and opens a `limit` question with the options
+  `Same again|Cancel`. Spend is read from the session's transcript for Claude runtimes; for other runtimes only the
+  time limit applies.
+- **A worker's terminal** is named `j<id>-<floor key>` and is closed by the starter once its job is no longer
+  `running` and the terminal has been idle for a minute.
+- **The office sees workers** through `<floor>/temps.json`, where the starter keeps one entry per live worker:
+  `{"herdrName": "j12-dev", "slug": "job-12", "name": "<label>", "role": "worker", "temp": true, "worker": true,
+  "job": 12, "kind": "work", "runtime": "...", "state": "working", "hiredAt": "...", "task": "<goal, cut>"}`.
+  The entry is removed when the terminal is closed. `team-temp` leaves entries with `worker: true` alone.
+- **Every run is recorded** in `runs`, so what the starter did can be read back later.
+- **Limits count over the whole job**, across all its runs. Answering a limit question with anything but `Cancel`
+  gives the job the same allowance again on top of what it used. `dailyBudgetUsd` counts the workers and checks
+  started today, not the lead.
+- **A verdict counts only from the starter's own check job**: it ended `done` and left a new `finished` row. Three
+  checks in a row that end without a verdict become a question for __OWNER__.
+- **A worker's first message** comes from `<floor>/worker.md` or `<floor>/check.md` when the floor has its own, else
+  from `teams/jobs/` in the repo. Claude Code workers get `RULES.md` as `--append-system-prompt` and no persona
+  (`--agent` is dropped from the runtime's command); other CLIs get the rules at the top of the first message.
+- **A new floor's folder is trusted once by __OWNER__.** Claude Code asks "do you trust this folder?" on the first
+  session in a folder, per account. The starter never answers a question on a worker's screen: until __OWNER__ has
+  answered it once (start any session there and say yes), every worker stops at it.
+
+The watchdog (`team-watch`) sends no nudges, check-ins or stuck-work lists to a floor in jobs mode.
+
+## The lead
+
+The lead is the floor's persona named in `team.json` `lead`, started with `team-start` as before, from
+`teams/jobs/agents/lead.md`. It writes jobs, answers __OWNER__ from the board and changes `rules` on __OWNER__'s word.
+It does not assign, approve plans or start workers.
+
+Once a day at `leadRestartAt`, when the lead is idle, the starter asks it to write the day's summary into `days` and
+then restarts it with a new conversation that begins with that summary. Every day's summary stays in `days`, so the
+lead can look up any past day.
+
+## The office
+
+- Workers appear in the room while they run, shown with their job label. The lead keeps its name and stands out.
+- A **Board** tab (jobs floors only) shows: waiting for the owner, running (time and spend against the limit), ready,
+  finished today, problems.
+- API, on the floor's office server: `GET /api/jobs` (the board), `POST /api/jobs/answer {question, answer}`,
+  `POST /api/jobs/add {label, goal, why, done_when, repo, risky}`, `POST /api/jobs/cancel {job}`,
+  `POST /api/jobs/problem-seen {problem}`; `GET`/`POST /api/shape` reads and sets the shape of the floor or of one
+  persona. Writes are __OWNER__'s only. (`GET /api/jobs?name=` is the older per-person commands list and stays.)
+- An answer, a new job and a cancel take effect at once: after the write the office asks the starter for one pass over
+  the floor (`team-starter once --floor <dir>`), which is safe beside `team-starter run`. The page says the answer was
+  taken, and a job that was approved shows as "approved: closing now" until the starter has closed it.
+- **Shape.** `shape: "person" | "computer"` on the floor (`team.json`) and optionally on a persona chooses how agents
+  are drawn. It is asked when a floor is created. In the office the floor's choice is in the Theme menu ("Agents on
+  this floor"), and one agent's own is in their chat's Setup ("Drawn as"); a Setup shows only what fits the shape (a
+  computer has a name and a colour; skin, hair and glasses stay saved for when it is a person again). A lead created
+  with the computer shape gets a computer-like name; names of people are in English.
+
+## Moving a classic floor
+
+`team-jobs-import --floor DIR [--dry] [--only KEY,...]` turns the cards the floor's agents hold into jobs, from local
+stores only (the card store, its log, the handover notes): an active card becomes `ready`, a card that waits becomes
+`waiting` with one open question (kind `approval` when it waited for __OWNER__'s approval), a card whose holder is
+__OWNER__ or has left becomes `draft`. A card already on the board is skipped, so it is safe to run twice. It writes
+only to the board. Stopping the floor's agents and setting `"mode": "jobs"` are done by hand, on __OWNER__'s word each
+time (see `teams/admin/HANDBOOK.md`).

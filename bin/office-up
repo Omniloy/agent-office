@@ -9,6 +9,11 @@
      message that says what happened. They keep everything they knew; background workflows and subagents did not
      survive, so they check what is on disk and redo only what is missing. Codex people get a fresh shift start.
      People stopped on purpose (`omniloy-<team> stop`: the terminal is gone) are left alone.
+  4. Starter: `team-starter start` when a floor is in jobs mode (docs/jobs.md) and none is running, so ready jobs get
+     their workers again. Workers that died with the reboot are not restarted here: the starter puts their jobs back.
+  5. Rooms on another machine (docs/machines.md): their people are that machine's, so the same command runs there
+     (`hc exec --on <machine> office-up`, once per machine, its output shown as it came). Step 1 already started
+     this computer's server for each of them, and the room's own server there when it did not answer.
 
   --dry       print what would be done, change nothing
   --before T  resume the newest conversation last written before T (default: now). Use it when a fresh shift
@@ -113,7 +118,7 @@ def app_spaces():
     except (OSError, ValueError, subprocess.TimeoutExpired): return []
 spaces = app_spaces()
 n = 0
-for team, t, _ in L.teams(admin=True):   # the floors and the admin
+for team, t, _ in L.teams(admin=True, machines=False):   # the floors of this computer and the admin (a room on another machine: step 5)
     if ONLY and os.path.realpath(team) != ONLY: continue
     if os.path.basename(team) in OFFDIRS: continue  # its floor is turned off
     prefix = t.get("tabPrefix", "team-")
@@ -161,3 +166,15 @@ for team, t, _ in L.teams(admin=True):   # the floors and the admin
             try: sh(f"{BIN}/herdr-app", "do", "tab.rename", json.dumps({"id": f"{prefix}{name}", "name": p["tabName"]}), timeout=20)
             except (OSError, subprocess.TimeoutExpired): pass   # no herdr-app: the tab keeps its default name
 print(f"office-up: {n} {'would be ' if DRY else ''}restarted; everything else was already running")
+# 4. the starter of the jobs floors (it says "nothing to run" by itself when no floor is in jobs mode)
+if not ONLY and os.path.exists(f"{BIN}/team-starter"):
+    if DRY: log("starter: `team-starter start` would be run")
+    else: print("  " + (sh("/usr/bin/python3", f"{BIN}/team-starter", "start", "--here", timeout=60).stdout.strip() or "starter: no answer"), flush=True)
+# 5. the rooms on another machine: the same command there, once per machine (it brings back that machine's people and its starter)
+AWAY = {} if ONLY else {f["machine"]: f for f in L.floors() if f.get("machine") and str(f["port"]) not in OFF}
+for machine in AWAY:
+    if (L.machines().get(machine) or {}).get("state") != "connected": log(f"{machine}: Herdr is not connected to it (hc machine ls); its rooms' people are left as they are"); continue
+    log(f"{machine}: running office-up there")
+    if not DRY:
+        sys.stdout.flush(); rc = L.on_machine(machine, ["office-up"], timeout=600)
+        if rc: print(f"  {machine}: office-up ended with {rc} there", flush=True)

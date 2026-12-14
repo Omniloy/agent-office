@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""team-jobs-import: the cards a classic floor's agents hold, as jobs on the floor's new board (docs/jobs.md).
+For a floor that moves from a team of roles to jobs mode, so nothing is typed again. No network calls.
+
+  team-jobs-import --floor DIR --dry             the table of what it would insert; nothing is written, anywhere
+  team-jobs-import --floor DIR                   insert them (one transaction on <DIR>/jobs.db, nothing else is written)
+  team-jobs-import --floor DIR --only KEY,KEY    only these cards
+     --json  the same answer as JSON (every row in full: goal, done-when, notes, the question)
+DIR is the floor's team folder (~/.omniloy-<id>); TEAM_DIR when --floor is not given.
+
+One job per card that someone of that floor holds (team-card):
+  state      ready    the card is plainly someone's active work: held by a person of the floor, not waiting
+             waiting  the card waits: one open question says what for. Kind `approval` when it waits for __OWNER__'s
+                      approval (team-card approval), else `question`: the request it waited on (team-ask, with its
+                      options), or what or who it waited for (team-card wait)
+             draft    it is not plain whose work it is (held by __OWNER__, or by someone no longer on the floor): the
+                      starter leaves a draft alone until the lead or __OWNER__ makes it ready
+  label      three words or less from the card's title (the key when it has none)
+  goal       the title, the local board's description when the floor has one, and what the last hand-over asked for
+  done_when  the lines of the holder's handover under "What is left" (for a holder of several cards, those that name
+             the card); when the stores have none, one line that says so
+  card       the key;  pr and repo: the first pull request link found in the approval, the handover or the hand-overs
+  notes      where it came from and its history (the card log), then the holder's handover note, cut to 3000
+             characters, with the path of the full file
+What the local stores do not hold, it does not invent: the card's own text when it lives in Jira (never read), the
+repo when no pull request is linked, whether the job is risky, its limits. Check each job before the starter runs.
+
+It is safe to repeat: a card already on the board (a job whose `card` is that key) is skipped and listed. It refuses a
+floor that is not in jobs mode ("mode": "jobs" in team.json) or has no board (team-jobs init). It reads cards.json,
+cards-log.jsonl and requests.json in ~/.omniloy-team and the floor's handover/, handovers/, temps.json and
+board/board.json, and never changes them. Moving a floor is __OWNER__'s decision each time
+(teams/admin/HANDBOOK.md, "Jobs floors").
+Exit codes: 0 ok, 1 refused (the reason is printed), 2 usage."""
+import datetime, glob, json, os, re, shutil, sqlite3, sys, tempfile
+sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import teamlib as L
+HOME = L.HOME; CARDS = f"{L.SHARED}/cards.json"; LOG = f"{L.SHARED}/cards-log.jsonl"; REQS = f"{L.SHARED}/requests.json"
+ME = "team-jobs-import"
+KEY = re.compile(r"[A-Z][A-Z0-9]+-\d+")
+PR = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+")
+NOTE_MAX, STOP = 3000, {"a", "an", "the", "of", "to", "for", "and", "in", "on", "with", "at", "by", "from"}
+TEMPLATE = ("<short account", "<card status", "<EVERYTHING", "<next steps", "<what you learned")   # an unfilled handover (team-handover)
+JOB_COLS = ("label", "goal", "why", "done_when", "kind", "state", "repo", "card", "pr", "created_at", "created_by")
+
+def now(): return datetime.datetime.now().isoformat(timespec="seconds")
+def short(p):
+    for h in (os.path.realpath(HOME), HOME): p = str(p).replace(h, "~")   # the floor is given as a real path; HOME may be a link
+    return p
+def refuse(msg, code=1): print(f"REFUSED: {msg}", file=sys.stderr); sys.exit(code)
+def cut(s, n): s = " ".join(str(s or "").split()); return s if len(s) <= n else s[:n - 1].rstrip() + "…"
+def rj(path, dflt):
+    """A store, read only: dflt when it is not there; refused when it is there and cannot be read (never guessed)."""
+    try: return L.read(path, dflt)
+    except L.Unreadable as e: refuse(f"{e}: nothing was written")
+
+def label_of(key, title):
+    """Three words or less: the title without the key, small words and punctuation; the key when nothing is left."""
+    words = [w.strip(".,;:!?()[]\"'`") for w in str(title or "").replace(key, " ").split()]
+    words = [w for w in words if w and w.lower() not in STOP and re.search(r"\w", w)][:3]
+    return cut(" ".join(words), 40) or key
+
+def handover(floor, key, owner, several):
+    """(path, text, what-is-left lines) of the note that covers this card: a temp's own note for the card
+    (handovers/<KEY>-<temp>.md, the newest), else the holder's (handover/<holder>.md). ("", "", []) when there is
+    none or it is still the empty template."""
+    files = sorted(glob.glob(f"{floor}/handovers/{key}-*.md"), key=os.path.getmtime, reverse=True) + [f"{floor}/handover/{owner}.md"]
+    for f in files:
+        try: s = open(f, encoding="utf-8").read()
+        except Exception: continue
+        if any(m in s for m in TEMPLATE): continue
+        s = re.sub(r"```json\n.*?\n```\n?", "", s, flags=re.S).strip()   # the state block is cards.json again
+        left = re.search(r"^## What is left\n(.*?)(?=^## |\Z)", s, re.S | re.M)
+        lines = [l.strip() for l in (left.group(1) if left else "").splitlines() if l.strip()]
+        if several and "/handover/" in f: lines = [l for l in lines if key in l]   # a person's note covers all their cards
+        return f, s, lines[:8]
+    return "", "", []
+
+def build(key, c, ctx):
+    """The job a held card becomes: the row, its notes and its question (or None)."""
+    owner, w, people = c.get("owner") or "", c.get("waiting") or None, ctx["people"]
+    held = [k for k, x in ctx["cards"].items() if x.get("owner") == owner]
+    bc = ctx["board"].get(key) or {}
+    title = str(c.get("title") or bc.get("summary") or "").strip()
+    who = f"{people[owner].get('name') or owner} ({owner})" if owner in people else ctx["ownerName"] if owner == ctx["owner"] else f"{owner or 'nobody'} (not on the floor now)"
+    here = owner in people and not people[owner].get("leaving") and people[owner].get("state") != "leaving"   # as team-card's can_hold
+    hist = [x for x in ctx["log"] if x.get("key") == key]
+    last = next((x for x in reversed(hist) if x.get("ev") == "pass" and x.get("msg")), None)
+    hf, htext, left = handover(ctx["floor"], key, owner, len(held) > 1)
+    # the question, when the card waits
+    q = None
+    if w:
+        on, req = str(w.get("on") or "").strip(), next((x for x in ctx["reqs"] if w.get("req") is not None and str(x.get("id")) == str(w["req"])), None)
+        if w.get("kind") == "approval": q = {"kind": "approval", "text": f"{key} waits for your approval: {on or 'pull requests ready'}", "options": "approve"}
+        elif req:
+            ask = str(req.get("title") or "").strip() + (f"\n{req['body'].strip()}" if isinstance(req.get("body"), str) and req["body"].strip() else "")
+            to = req.get("to") or ctx["owner"]; opts = "|".join(str(o) for o in req.get("options") or [])
+            if to == ctx["owner"]: q = {"kind": "question", "text": f"{ask}\n(request #{req.get('id')} from {req.get('from', '?')}, asked {str(req.get('created', ''))[:16]})", "options": opts}
+            else: q = {"kind": "question", "text": f"{key} waited on {to} (request #{req.get('id')} from {req.get('from', '?')}): {ask}\nAnswer here once it is settled, with the outcome.", "options": opts}
+        else: q = {"kind": "question", "text": f"{key} waits for: {on or 'not said'}\nAnswer here once it has happened, with the outcome, and the job goes on.", "options": ""}
+    state = "waiting" if w else "ready" if here else "draft"
+    pr = next((m for src in ((w or {}).get("on"), htext, *[x.get("msg") for x in reversed(hist)]) for m in [PR.search(str(src or ""))] if m), None)
+    goal = title or f"Card {key}"
+    if bc.get("description"): goal += "\n" + cut(bc["description"], 1200)
+    if last: goal += f"\nAsked at the last hand-over ({last.get('by', '?')} to {last.get('to', '?')}, {str(last.get('ts', ''))[:16]}): {cut(last['msg'], 600)}"
+    why = f"Carried over from the classic floor: {who} held {key}" + (f" (on the board: {bc['status']})" if bc.get("status") else "") + ". The card has the full story."
+    done = "\n".join(left) if left else f"What {key} waits for is approved or merged ({cut(w.get('on') or 'pull requests ready', 300)}), and the card is closed" if (w or {}).get("kind") == "approval" else f"{key} is finished as the card itself describes (no done-when was found in the local stores: read the card first and write the claims here)"
+    notes = [f"Imported from card {key} by {ME} on {ctx['now']}. Held by {who} since {str(c.get('since', ''))[:16]}; "
+             + (f"waiting ({w.get('kind') or 'wait'}) since {str(w.get('since', ''))[:16]}: {w.get('on', '')}" if w else "active") + "."
+             + ("" if state != "draft" else " Left as a draft: it is not plain whose work this is.")
+             + (f"\nHistory ({len(hist)} line(s) in {short(LOG)}, the last {min(len(hist), 12)}):\n" + "\n".join(
+                 f"  {str(x.get('ts', ''))[:16]} {x.get('ev', '')} " + " ".join(f"{k}={cut(v, 160)}" for k, v in x.items() if k not in ("ts", "key", "ev") and v) for x in hist[-12:]) if hist else "")]
+    if htext:
+        body = htext if len(htext) <= NOTE_MAX else htext[:NOTE_MAX].rsplit("\n", 1)[0] + f"\n[cut here: {len(htext) - NOTE_MAX} more characters in the full note]"
+        notes.append(f"From the handover note {short(hf)}" + (f" (it covers all {len(held)} cards {owner} held)" if len(held) > 1 and "/handover/" in hf else "") + f":\n{body}\nThe full note: {short(hf)}")
+    job = {"label": label_of(key, title), "goal": goal, "why": why, "done_when": done, "kind": "work", "state": state, "repo": pr.group(1) if pr else "",
+           "card": key, "pr": pr.group(0) if pr else "", "created_at": ctx["now"], "created_by": ME}
+    return {"key": key, "holder": owner, "job": job, "notes": notes, "question": q, "handover": short(hf) if hf else ""}
+
+def on_board(db):
+    """{card key: (job id, state)} of the jobs already on the board; refused when it is not a board."""
+    have = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if not {"jobs", "notes", "questions"} <= have: refuse("that jobs.db is not a board (no jobs, notes and questions tables): team-jobs init creates it")
+    miss = [c for c in JOB_COLS if c not in {r[1] for r in db.execute("PRAGMA table_info(jobs)")}]
+    if miss: refuse(f"the board's jobs table has no column {', '.join(miss)} (docs/jobs.md): nothing was written")
+    return {r[0]: (r[1], r[2]) for r in db.execute("SELECT card, id, state FROM jobs WHERE card != '' ORDER BY id DESC")}
+
+def main(a):
+    if "-h" in a or "--help" in a: print(__doc__); return 0
+    o, i = {}, 0
+    while i < len(a):
+        if a[i] in ("--dry", "--json"): o[a[i][2:]] = True; i += 1
+        elif a[i] in ("--floor", "--only") and i + 1 < len(a): o[a[i][2:]] = a[i + 1]; i += 2
+        else: print(f"team-jobs-import: {a[i]!r} is not an option of this tool, or its value is missing\nusage: team-jobs-import --floor DIR [--dry] [--only KEY,...] [--json]   (--help says what it does)", file=sys.stderr); return 2
+    floor = o.get("floor") or os.environ.get("TEAM_DIR")
+    if not floor: print("team-jobs-import: which floor? give --floor DIR (its team folder, ~/.omniloy-<id>)\nusage: team-jobs-import --floor DIR [--dry] [--only KEY,...] [--json]", file=sys.stderr); return 2
+    floor = os.path.realpath(os.path.expanduser(floor))
+    only = [k.strip() for k in o.get("only", "").split(",") if k.strip()]
+    bad = [k for k in only if not KEY.fullmatch(k)]
+    if bad or ("only" in o and not only): print(f"team-jobs-import: --only takes card keys separated by commas (APP-123,APP-124); not a key: {', '.join(bad) or 'nothing given'}", file=sys.stderr); return 2
+    if not os.path.isfile(f"{floor}/team.json"): refuse(f"{short(floor)} is not a floor's team folder (no team.json)")
+    t = rj(f"{floor}/team.json", {})
+    if not isinstance(t, dict) or t.get("mode") != "jobs":
+        refuse(f"{short(floor)} is not in jobs mode (its team.json has no \"mode\": \"jobs\"): nothing was read or written. Moving a floor is __OWNER__'s decision; "
+               "the steps are in teams/admin/HANDBOOK.md, \"Jobs floors\"")
+    board = f"{floor}/jobs.db"
+    if not os.path.isfile(board): refuse(f"{short(floor)} has no board (no jobs.db): create it first with `team-jobs init --floor {short(floor)}`")
+    cards = rj(CARDS, {})
+    if not isinstance(cards, dict): refuse(f"{short(CARDS)} is not the cards store team-card writes: nothing was written")
+    temps = rj(f"{floor}/temps.json", []); temps = temps if isinstance(temps, list) else []
+    people = {p["herdrName"]: p for p in list(t.get("personas") or []) + temps   # the floor's people and temps; a jobs worker's entry is not one
+              if isinstance(p, dict) and p.get("herdrName") and not p.get("worker")}
+    log = []
+    try:
+        with open(LOG, encoding="utf-8") as fh:
+            for l in fh:
+                try: log.append(json.loads(l))
+                except Exception: pass   # a broken history line is skipped: the history is a convenience
+    except FileNotFoundError: pass
+    reqs = (rj(REQS, {}) or {}).get("items") or []
+    bj = rj(f"{floor}/board/board.json", {}); bj = bj.get("cards") if isinstance(bj, dict) and isinstance(bj.get("cards"), dict) else {}
+    owner, owner_name = ((t.get("owner") or {}).get("id")) or "__OWNER_ID__", ((t.get("owner") or {}).get("name")) or "__OWNER__"
+    mine = {k: c for k, c in cards.items() if isinstance(c, dict) and (c.get("owner") in people or (t.get("name") and c.get("team") == t["name"]))}
+    gone = [k for k in only if k not in mine]
+    if gone: refuse(f"--only: {', '.join(gone)} {'is' if len(gone) == 1 else 'are'} not held by anyone of {short(floor)} (team-card ls): nothing was written")
+    ctx = {"floor": floor, "people": people, "cards": mine, "log": log, "reqs": reqs, "board": bj, "owner": owner, "ownerName": owner_name, "now": now()}
+    rows = [build(k, c, ctx) for k, c in sorted(mine.items(), key=lambda x: (x[1].get("since") or "", x[0])) if not only or k in only]
+
+    if o.get("dry"):   # a copy of the board is read, so not even a lock file appears next to the real one
+        with tempfile.TemporaryDirectory(prefix="jobs-import-") as tmp:
+            for ext in ("", "-wal", "-shm"):
+                if os.path.exists(board + ext): shutil.copy2(board + ext, f"{tmp}/jobs.db{ext}")
+            db = sqlite3.connect(f"{tmp}/jobs.db")
+            try: have = on_board(db)
+            except sqlite3.DatabaseError as e: refuse(f"{short(board)} cannot be read as a board ({e}): nothing was written")
+            finally: db.close()
+        for r in rows: r["skipped"] = have.get(r["key"])
+    else:
+        db = sqlite3.connect(board, timeout=30, isolation_level=None)
+        try:
+            db.execute("BEGIN IMMEDIATE"); have = on_board(db)   # one writer: what is on the board is read inside the transaction
+            for r in rows:
+                r["skipped"] = have.get(r["key"])
+                if r["skipped"]: continue
+                j = r["job"]
+                r["id"] = db.execute(f"INSERT INTO jobs ({', '.join(JOB_COLS)}) VALUES ({', '.join('?' * len(JOB_COLS))})", [j[c] for c in JOB_COLS]).lastrowid
+                for n in r["notes"]: db.execute("INSERT INTO notes (job, at, by, text) VALUES (?, ?, ?, ?)", (r["id"], ctx["now"], ME, n))
+                if r["question"]: db.execute("INSERT INTO questions (job, at, by, kind, text, options) VALUES (?, ?, ?, ?, ?, ?)", (r["id"], ctx["now"], ME, r["question"]["kind"], r["question"]["text"], r["question"]["options"]))
+            db.execute("COMMIT")
+        except sqlite3.DatabaseError as e:
+            try: db.execute("ROLLBACK")
+            except sqlite3.DatabaseError: pass
+            refuse(f"the board could not be written ({e}): nothing was inserted")
+        finally: db.close()
+
+    new = [r for r in rows if not r["skipped"]]; dry = bool(o.get("dry"))
+    if o.get("json"):
+        print(json.dumps({"floor": floor, "board": board, "dry": dry, "inserted": 0 if dry else len(new),
+                          "rows": [{**r, "skipped": {"job": r["skipped"][0], "state": r["skipped"][1]} if r["skipped"] else None} for r in rows]}, indent=1, ensure_ascii=False))
+        return 0
+    print(f"Floor {short(floor)} ({t.get('name', '')}), board {short(board)}")
+    if not rows: print("Nobody of this floor holds a card (team-card ls): nothing to import."); return 0
+    print(f"{'CARD':11} {'JOB':9} {'LABEL':30} {'HELD BY':10} WAITS FOR")
+    for r in rows:
+        if r["skipped"]: print(f"{r['key']:11} {'skipped':9} already on the board: job #{r['skipped'][0]} ({r['skipped'][1]})"); continue
+        j, q = r["job"], r["question"]
+        print(f"{r['key']:11} {j['state']:9} {j['label'][:30]:30} {r['holder'][:10]:10} " + (f"{q['kind']}: {cut(q['text'], 90)}" if q else "-"))
+        print(f"{'':11} goal: {cut(j['goal'], 110)}")
+        print(f"{'':11} done when: {cut(j['done_when'], 104)}")
+        print(f"{'':11} notes: {len(r['notes'])}" + (f", with the handover {r['handover']}" if r["handover"] else ", no handover note found") + (f"; pr {j['pr']}" if j["pr"] else "; no pull request or repo found") + (f"  -> job #{r['id']}" if "id" in r else ""))
+    n, s = len(new), len(rows) - len(new)
+    if dry: print(f"{len(rows)} held card(s): {n} would be inserted, {s} already on the board. Dry run: nothing was written, here or anywhere.")
+    else: print(f"{len(rows)} held card(s): {n} inserted, {s} already on the board. cards.json and the handover notes were not changed.")
+    return 0
+
+if __name__ == "__main__": sys.exit(main(sys.argv[1:]))

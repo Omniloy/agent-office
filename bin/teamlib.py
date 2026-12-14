@@ -1,13 +1,19 @@
 """teamlib: what the team-* tools share. Not a command: the tools next to it import it.
 
   floors()            the floors of this building, from office-floors (~/.omniloy-team/floors.json, else its defaults)
-  people()            everyone on those floors (and their temps), with their team, lead and floor
+  people()            everyone on those floors (and their temps), with their team, lead, floor and machine
+  address(name)       how Herdr reaches someone's terminal from here: `<machine>/<name>` for a person or worker of a
+                      room that runs on another machine (docs/machines.md), the bare name for everyone else
+  machine_of(dir)     the machine a room's folder belongs to ('' = this computer)
+  on_machine(m, argv) run a tool there (`hc exec --on m`), as the tools do when the room they act on is on a machine
   load(path, dflt)    a JSON store: dflt when the file does not exist yet; when it exists but cannot be read the
                       tool stops and writes nothing (a half-written or broken store is never replaced by an empty one)
   save(path, data)    atomic write (a reader sees the old file or the new one, never half of it)
   Locked(path)        one writer at a time (flock on <path>.lock)
   deliver(name, text) type a message into someone's terminal now, or keep it in the outbox until they can take it
   flush()             try the outbox again (the watchdog does this every few seconds)
+  forget(name)        drop what the outbox holds for a terminal that is gone for good (a job's worker: team-starter)
+  tool(name)          another tool of this folder as a module (team-start's launch plan, team-usage's prices)
   overdue()           queued messages that have waited KEEP_DAYS, each reported once (the watchdog tells the owner)
   processes(), descendants(), owner_of(), terminal_pids(), claude_session()
                       what runs under whose terminal, and Claude Code's own session record (team-activity, team-queue)
@@ -33,7 +39,15 @@ def read(path, dflt):
 def load(path, dflt):
     try: return read(path, dflt)
     except Unreadable as e: sys.exit(f"{e}; nothing was changed. Fix or restore it, then try again.")
+def mirror_of(path):
+    """The machine whose room this file is a copy of, '' for any other file: a room that runs on another machine has
+    a folder here with a `.machine` mark and a read-only copy of its team.json and temps.json (docs/machines.md)."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(path)), ".machine"), encoding="utf-8") as f: return f.read().strip()
+    except OSError: return ""
 def save(path, data, indent=1):
+    m = mirror_of(path)   # no tool writes into a mirror: the room's own files are on its machine
+    if m: sys.exit(f"{short(path)} is a read-only copy of a room that runs on {m}: change it there (the same tool, on {m}); nothing was written")
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f: json.dump(data, f, indent=indent, ensure_ascii=False)
     os.replace(tmp, path)
@@ -55,6 +69,16 @@ def _registry():
     import importlib.machinery, importlib.util
     f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "office-floors")
     l = importlib.machinery.SourceFileLoader("office_floors", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m); return m
+_TOOLS = {}
+def tool(name):
+    """A tool that lives next to this file (team-start, team-usage, team-jobs...), loaded once as a module: its functions
+    are the one source for what it knows. Only for tools that do nothing when they are imported."""
+    if name not in _TOOLS:
+        import importlib.machinery, importlib.util
+        f = os.path.join(os.path.dirname(os.path.realpath(__file__)), name)
+        l = importlib.machinery.SourceFileLoader(name.replace("-", "_"), f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m)
+        _TOOLS[name] = m
+    return _TOOLS[name]
 def with_choice(argv, p, rtk, rt, d=None):
     """argv with the model and level saved for this person on runtime rtk (team-start's with_choice: harness[rtk], else a
     temp's older "model" on Claude), replacing the runtime's own --model. A launcher that builds a command line itself
@@ -64,20 +88,24 @@ def with_choice(argv, p, rtk, rt, d=None):
     l = importlib.machinery.SourceFileLoader("team_start", f); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(l.name, l)); l.exec_module(m)
     return m.with_choice(argv, p, rtk, rt, d)
 def floors():
-    """[{name, port, dir, path, ...}] of this building: the office-floors registry (~/.omniloy-team/floors.json, else
-    its built-in floors). Falls back to DEFAULT_FLOORS only when office-floors itself is missing."""
-    try: lst = [{**f, "path": f["teamDir"]} for f in _registry().load()]
+    """[{name, port, dir, path, machine, ...}] of this building: the office-floors registry (~/.omniloy-team/floors.json,
+    else its built-in floors). machine: '' for a room on this computer, else the machine it runs on (path is then the
+    read-only copy kept here). Falls back to DEFAULT_FLOORS only when office-floors itself is missing."""
+    try: lst = [{**f, "path": f["teamDir"], "machine": f.get("machine") or ""} for f in _registry().load()]
     except Exception as e:
         print(f"office-floors could not be read ({type(e).__name__}); using the default floors", file=sys.stderr); lst = None
     if lst is not None: return lst
-    return [{**f, "port": int(f["port"]), "path": f"{HOME}/{f['dir']}"} for f in DEFAULT_FLOORS]
+    return [{**f, "port": int(f["port"]), "path": f"{HOME}/{f['dir']}", "machine": ""} for f in DEFAULT_FLOORS]
 def team_dirs(admin=False):
     """The folder of every floor's team (and the admin's, when asked), in floor order."""
     return [f["path"] for f in floors()] + ([ADMIN] if admin else [])
-def teams(admin=False):
-    """[(folder, team.json, floor or None)] for the floors whose team.json exists."""
+def teams(admin=False, machines=True):
+    """[(folder, team.json, floor or None)] for the floors whose team.json exists. machines=False leaves out the rooms
+    that run on another machine: for a tool that acts on a floor's people or files itself (the watchdog, the starter,
+    office-up), since those are not on this computer."""
     fl = {f["path"]: f for f in floors()}; out = []
     for d in team_dirs(admin):
+        if not machines and (fl.get(d) or {}).get("machine"): continue
         t = read_quiet(f"{d}/team.json")
         if t and isinstance(t.get("personas"), list): out.append((d, t, fl.get(d)))
     return out
@@ -88,15 +116,55 @@ def temps_of(d):
     x = read_quiet(f"{d}/temps.json", [])
     return x if isinstance(x, list) else []
 def people(admin=False, temps=True):
-    """{herdrName: persona + {team, lead, dir, port, tabPrefix, temp}} for everyone on the floors."""
+    """{herdrName: persona + {team, lead, dir, port, tabPrefix, machine}} for everyone on the floors."""
     out = {}
     for d, t, f in teams(admin):
         for p in list(t["personas"]) + (temps_of(d) if temps else []):
             n = p.get("herdrName")
             if n and n not in out:
                 out[n] = {**p, "team": t.get("name", ""), "lead": t.get("lead", ""), "dir": d, "port": f["port"] if f else None,
-                          "tabPrefix": t.get("tabPrefix", "team-")}
+                          "tabPrefix": t.get("tabPrefix", "team-"), "machine": (f or {}).get("machine") or ""}
     return out
+
+# ---------------------------------------------------------------- rooms on another machine (docs/machines.md)
+MACHINE = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")   # a Herdr machine name; the same check as office-floors
+def machine_of(d):
+    """The machine the room in folder `d` runs on, '' for this computer: the registry's `machine`, else the folder's
+    `.machine` mark (the copy outlives a floor taken out of the registry)."""
+    real = os.path.realpath(os.path.expanduser(d))
+    for f in floors():
+        if os.path.realpath(f["path"]) == real: return f.get("machine") or ""
+    return mirror_of(os.path.join(real, "team.json"))
+def address(name, P=None):
+    """How Herdr reaches <name>'s terminal from this computer: `<machine>/<name>` when they are a person or a worker of
+    a room on another machine (a bare name is not found from here), else the name as it is. P: people(), when the
+    caller already has it."""
+    p = (P if P is not None else people(admin=True)).get(name) or {}
+    return f"{p['machine']}/{name}" if p.get("machine") else name
+# What runs there is the tool of that machine's ~/.local/bin, given its arguments as they are (no shell reads them).
+_THERE = 'PATH="$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin"; export PATH; exec "$0" "$@"'
+def machine_argv(machine, argv, timeout=600, stdin=False):
+    """The `hc exec` command line that runs argv (a tool and its arguments) on a machine."""
+    if not MACHINE.fullmatch(str(machine or "")): raise ValueError(f"{machine!r} is not a Herdr machine name")
+    return [HC, "exec", "--on", machine, "--timeout", str(max(1, min(600, int(timeout)))), *(["-i"] if stdin else []), "--", "/bin/sh", "-c", _THERE, *argv]
+def on_machine(machine, argv, timeout=600, capture=False, data=None):
+    """Run a tool on another machine and wait for it. capture=False: what it writes is shown as it comes and the exit
+    code is returned; capture=True: (exit code, stdout, stderr). data: bytes for its stdin. hc ends it after `timeout`
+    seconds (600 at most)."""
+    try:
+        r = subprocess.run(machine_argv(machine, argv, timeout, data is not None), input=data, capture_output=capture, timeout=timeout + 60)
+    except subprocess.TimeoutExpired:
+        if capture: return 124, "", f"{machine} did not answer in {timeout} s"
+        print(f"{machine} did not answer in {timeout} s", file=sys.stderr); return 124
+    except (OSError, ValueError) as e:
+        if capture: return 127, "", f"could not ask {machine}: {e}"
+        print(f"could not ask {machine}: {e}", file=sys.stderr); return 127
+    if capture: return r.returncode, (r.stdout or b"").decode("utf-8", "replace"), (r.stderr or b"").decode("utf-8", "replace")
+    return r.returncode
+def machines():
+    """{name: {name, target, state, ...}} of the machines Herdr knows (`hc machine ls --json`); {} when it cannot say."""
+    try: return {m["name"]: m for m in json.loads(subprocess.run([HC, "machine", "ls", "--json"], capture_output=True, text=True, timeout=20).stdout).get("machines", []) if m.get("name")}
+    except Exception: return {}
 
 # ---------------------------------------------------------------- conversations
 def cfgdir(cmd):
@@ -158,12 +226,15 @@ def owner_of(pid, roots, procs, depth=40):
         pid = procs[pid][0]
     return None
 def terminal_pids(names=None):
-    """{pid: herdrName} of the live terminals (hc get per name; all named live terminals when names is None)."""
+    """{pid: herdrName} of the live terminals of this computer (hc get per name; all named live terminals when names is
+    None). A terminal on another machine is left out: its processes are not in this computer's process list."""
     if names is None:
-        try: names = [t["name"] for t in json.loads(subprocess.run([HC, "ls", "--json"], capture_output=True, text=True, timeout=20).stdout)["terminals"] if t.get("name") and t.get("state") == "live"]
+        try: names = [t["name"] for t in json.loads(subprocess.run([HC, "ls", "--json"], capture_output=True, text=True, timeout=20).stdout)["terminals"]
+                      if t.get("name") and t.get("state") == "live" and "/" not in str(t.get("address") or "")]
         except Exception: names = []
-    out = {}
+    out = {}; P = people(admin=True)
     for n in names:
+        if address(n, P) != n: continue   # someone of a room on another machine
         try:
             g = json.loads(subprocess.run([HC, "get", n, "--json"], capture_output=True, text=True, timeout=20).stdout)
             if g.get("state") == "live" and g.get("pid"): out[int(g["pid"])] = n
@@ -212,7 +283,7 @@ WHY = {"blocked": "busy with a question in their terminal", "not_found": "not ru
        "unavailable": "not reachable right now"}
 def send_now(name, text, timeout=150):
     """One `hc send`. Returns (True, '') or (False, reason)."""
-    try: r = subprocess.run([HC, "send", "--json", name, "--", text], capture_output=True, text=True, timeout=timeout)
+    try: r = subprocess.run([HC, "send", "--json", address(name), "--", text], capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired: return False, "not reachable right now"
     except Exception as e: return False, f"hc failed ({type(e).__name__})"
     if r.returncode == 0: return True, ""
@@ -271,6 +342,15 @@ def dequeue(name, me):
         if len(keep) == len(items): return False
         _write_q(q, keep)
     return True
+def forget(name):
+    """Drop everything the outbox holds for <name>. Only for a terminal that will never take it: a job's worker whose
+    terminal was closed (its name is used again by the job's next worker, who must not get the old one's messages).
+    Returns how many messages were dropped."""
+    q = _q(name)
+    if not os.path.exists(q): return 0
+    with Locked(q):
+        n = len(_read_q(q)); _write_q(q, [])
+    return n
 def send_queued(name, me=None):
     """Send what <name>'s outbox holds, in order. Returns 'delivered' or 'queued: <why>' for record `me` (or the queue)."""
     q = _q(name)

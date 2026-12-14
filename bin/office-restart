@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""office-restart status | all | <port> [--new-token]   restart office servers one at a time, keeping each page token so open
+"""office-restart status | all | <port> [--new-token] [--here]   restart office servers one at a time, keeping each page token so open
 phones keep working. A floor that is not running is started. Tokens stay in memory and are never printed.
 Only the office's own listener on 127.0.0.1 is touched: Tailscale listens on the same ports and must not be killed.
 
@@ -11,6 +11,10 @@ The floors are those of the floor registry (office-floors: ~/.omniloy-team/floor
   the terminal closes with the floor, the restart carries on. Log: ~/.omniloy-team/logs/office-restart.log
 `all` leaves floors turned off on purpose (office-floor off) off; `office-restart <port>` starts one anyway
 (office-floor on is the way that also brings its people back).
+A room that runs on another machine (docs/machines.md) has two servers: its own, on its machine, and the one this
+computer runs for its port, which passes everything to it. Both are restarted: first the same command there
+(`hc exec --on <machine> office-restart <its port there>`, its output shown as it came), then the one here.
+--here restarts only this computer's (office-floor uses it after it has turned the room on there).
 `all` also starts the watchdog when it is not running, but only once its login job is installed (the owner's yes:
 install.py --only-services). `status` also says whether the watchdog runs and what the outbox holds."""
 import sys, os, re, subprocess, time, urllib.request, signal, json
@@ -21,6 +25,9 @@ APP = H('~/.omniloy-office/team-office')
 # port -> (name, app folder, team folder); the Dev floor runs without TEAM_DIR (it lists every floor's requests).
 # The list is the floor registry (office-floors): an optional floor counts only where its team folder exists.
 FLOORS = {str(f['port']): (f['name'], f.get('appDir') or APP, '' if f['path'] == L.SHARED else f['path']) for f in L.floors()}
+# port -> (machine, the room's port there) for the rooms that run on another machine
+AWAY = {str(f['port']): (f['machine'], str(f.get('machinePort') or f['port'])) for f in L.floors() if f.get('machine')}
+HERE = '--here' in sys.argv  # only this computer's server of a room on another machine
 LSOF = '/usr/sbin/lsof' if os.path.exists('/usr/sbin/lsof') else 'lsof'
 LOGS = H('~/.omniloy-team/logs')
 def get(port, path): return urllib.request.urlopen(f'http://127.0.0.1:{port}{path}', timeout=5).read().decode()
@@ -48,6 +55,7 @@ KEEP = ('HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDI
 def clean_env(port, tok, team):
     """What a floor server gets: nothing of the caller's terminal (HC_*, CLAUDE*, HERDR_*, TEAM_DIR, OFFICE_*)."""
     env = {k: os.environ[k] for k in KEEP if k in os.environ}
+    env.update({k: v for k, v in os.environ.items() if k.startswith('OFFICE_REMOTE_')})   # how often a room on another machine is looked at (remote.mjs)
     env['PATH'] = ':'.join(dict.fromkeys([os.path.dirname(node()), L.BIN, '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']))
     env['PORT'] = port
     if tok and not NEW: env['OFFICE_TOKEN'] = tok
@@ -65,7 +73,18 @@ def stop(pid, name, port):
             try: os.kill(int(pid), signal.SIGKILL)
             except ProcessLookupError: pass
     return not alive(pid) and not listener(port)
+def there(port):
+    """The room's own server, on its machine: the same command run there. False when it did not come back there."""
+    machine, mport = AWAY[port]
+    print(f'{FLOORS[port][0]} ({port}) runs on {machine}: restarting its server there (office-restart {mport})', flush=True)
+    rc = L.on_machine(machine, ['office-restart', mport] + (['--new-token'] if NEW else []), timeout=180)
+    if rc: print(f'{FLOORS[port][0]} ({port}): its server on {machine} was NOT restarted (exit {rc}); office-machine status {machine} says what is wrong there')
+    return rc == 0
 def restart(port):
+    """One floor. A room on another machine: its own server there first, then this computer's server for its port."""
+    remote_ok = there(port) if port in AWAY and not HERE else True
+    return restart_here(port) and remote_ok
+def restart_here(port):
     name, cwd, team = FLOORS[port]; tok = ''
     if not os.path.exists(os.path.join(cwd, 'server.mjs')): print(f'{name} ({port}): app not found at {cwd} (appDir in the floor registry, office-floors get {port})'); return False
     pid = listener(port)
@@ -119,7 +138,12 @@ def start_watchdog():
 a = sys.argv[1] if len(sys.argv) > 1 else ''
 ports = list(FLOORS) if a == 'all' else [a] if a in FLOORS else []
 if a == 'status':
-    for p, (n, _, _) in FLOORS.items(): print(f'{n} ({p}): {"up" if up(p) else "DOWN"}')
+    for p, (n, _, _) in FLOORS.items():
+        if p not in AWAY: print(f'{n} ({p}): {"up" if up(p) else "DOWN"}'); continue
+        try: h = json.loads(get(p, '/health'))   # this computer's server for the room says whether the room answers
+        except Exception: h = {}
+        m = AWAY[p][0]
+        print(f'{n} ({p}): ' + ('DOWN' if not h.get('ok') else f'up, on {m}' if h.get('reachable') else f'DOWN on {m} ({h.get("why") or "not reached yet"})'))
     print(watchdog())
 elif ports:
     if a == 'all':   # floors turned off on purpose stay off

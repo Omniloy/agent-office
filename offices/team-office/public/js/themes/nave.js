@@ -1631,7 +1631,7 @@ export default {
     const P = new Parts();
     try {
       (STATIONS[kind] || STATIONS.operaciones)(k, P, g, own, kind, st);
-      if (a.temp) { // a temp's station: hazard tape on the console and a 'temporal' tag
+      if (a.temp && !a.worker) { // a temp's station: hazard tape on the console and a 'temporal' tag (not a jobs floor's worker)
         const fz = DZ + 0.68 + ((st.info && st.info.front.position.z) || 0), ty = st.tapeY || 0.2;
         P.box(2.86, 0.05, 0.012, M.hazard, 0, ty, fz);
         P.pl(0.5, 0.16, signMat(k, 'TEMPORAL', '#fbbf24'), 1.13, ty + 0.16, fz + 0.004);

@@ -2,8 +2,6 @@
 //   look      each floor is a small copy of its room (floor colour, walls, rug, desks, people); the one you are in
 //             glows and carries a pin; a floor where something waits for you carries a pulsing beacon and a count
 //   touch     tap a floor or its label to go there · drag to turn the building · pinch out (or scroll in) to go back
-//   city      other buildings (other machines that run an office, from /api/buildings) stand beside this one on the
-//             same street; zoom out once more to see them all, tap one to look at its floors and to connect agents
 // The same file runs in both office apps. It draws on its own canvas and only while it shows.
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
@@ -46,6 +44,7 @@ function start() {
 #floors .fl .pw.wait { opacity: .6; pointer-events: none; }
 #floors .fl.off { border-left-color: #4b5263; background: rgba(15, 19, 34, .5); }
 #floors .fl.off b { color: #7d869c; }
+#floors .fl.away small:not(.w) { color: #fbbf24; }
 #floors .fl.off .pw { color: #6ee7b7; background: rgba(52, 211, 153, .14); border-color: rgba(52, 211, 153, .3); }
 #floors .fl.here { background: rgba(28, 35, 62, .9); border-color: rgba(255, 255, 255, .28); border-left-color: var(--c); }
 #floors .fl.hot, #floors .fl:active { background: rgba(40, 49, 84, .95); border-color: rgba(255, 255, 255, .4); border-left-color: var(--c); }
@@ -54,33 +53,14 @@ function start() {
 #floors .fl.god b { font-size: 12px; }
 #floors .fl.god small { font-size: 10.5px; }
 @keyframes fl-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(251, 191, 36, .55); } 50% { box-shadow: 0 0 0 7px rgba(251, 191, 36, 0); } }
-#floors[data-mode=city] .fl:not(.god):not(.pf), #floors[data-mode=peer] .fl:not(.god):not(.pf), #floors .fl.pf.hide, #floors .bl.hide { opacity: 0 !important; pointer-events: none; }
-#floors .bl { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; align-items: center; gap: 3px; max-width: 190px; padding: 7px 12px 8px; border: 1px solid rgba(255, 255, 255, .10); border-radius: 12px; background: rgba(15, 19, 34, .72); color: #e8eaf2; font-family: var(--sans, system-ui, sans-serif); text-align: center; cursor: pointer; will-change: transform; transition: opacity .25s ease, background .15s ease, border-color .15s ease; -webkit-tap-highlight-color: transparent; }
-#floors .bl b, #floors .bl small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#floors .bl b { font-size: 13.5px; font-weight: 600; }
-#floors .bl small { font-size: 11px; color: #9aa4bd; }
-#floors .bl small:empty { display: none; }
-#floors .bl i { font-style: normal; font-size: 10.5px; font-weight: 600; margin-top: 2px; padding: 2px 8px; border-radius: 99px; background: rgba(255, 255, 255, .1); color: #aab3c9; white-space: nowrap; }
-#floors .bl i.on { background: rgba(52, 211, 153, .16); color: #6ee7b7; }
-#floors .bl i.in { background: #fbbf24; color: #201600; animation: fl-pulse 1.6s ease-in-out infinite; }
-#floors .bl i.out { background: rgba(125, 211, 252, .16); color: #93d8fb; }
-#floors .bl i.paused { background: rgba(251, 191, 36, .16); color: #fcd34d; }
-#floors .bl.off b { color: #aab3c9; }
-#floors .bl.me { border-color: rgba(255, 255, 255, .28); background: rgba(28, 35, 62, .9); }
-#floors .bl.hot, #floors .bl.sel, #floors .bl:active { background: rgba(40, 49, 84, .95); border-color: rgba(255, 255, 255, .4); }
-#floors .cbar { position: absolute; left: 0; right: 0; bottom: calc(var(--tab, 0px) + 46px); display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 0 12px; pointer-events: none; transition: opacity .25s ease; }
-#floors[data-mode=home] .cbar { bottom: auto; top: calc(var(--bar, 48px) + 44px); }
-#floors[data-mode=home] .cbar button { min-height: 36px; padding: 0 14px; font-size: 13px; }
-#floors .cbar button { pointer-events: auto; min-height: 44px; padding: 0 18px; border-radius: 99px; border: 1px solid rgba(255, 255, 255, .18); background: rgba(15, 19, 34, .82); color: #e8eaf2; font: 600 14px var(--sans, system-ui, sans-serif); cursor: pointer; -webkit-tap-highlight-color: transparent; }
-#floors .cbar button.pri { background: var(--accent, #6c7cff); border-color: transparent; color: var(--on-accent, #fff); }
-#floors .cbar button:disabled { opacity: .55; cursor: default; }
-#floors.going .bl, #floors.going .cbar { opacity: 0; }
-#floors.flatmode > .fl, #floors.flatmode > .bl { display: none !important; }
+#floors .cbar { position: absolute; left: 0; right: 0; top: calc(var(--bar, 48px) + 44px); display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 0 12px; pointer-events: none; transition: opacity .25s ease; }
+#floors .cbar button { pointer-events: auto; min-height: 36px; padding: 0 14px; border-radius: 99px; border: 1px solid rgba(255, 255, 255, .18); background: rgba(15, 19, 34, .82); color: #e8eaf2; font: 600 13px var(--sans, system-ui, sans-serif); cursor: pointer; -webkit-tap-highlight-color: transparent; }
+#floors.going .cbar { opacity: 0; }
+#floors.flatmode > .fl { display: none !important; }
 #floors .flat { position: absolute; inset: 0; overflow-y: auto; user-select: text; padding: calc(var(--bar, 48px) + 52px) 16px calc(var(--tab, 0px) + 24px); touch-action: pan-y; }
 #floors .flat .grid { max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
 #floors .flat .note { max-width: 640px; margin: 0 auto 14px; color: #8d97b0; font: 500 12.5px/1.5 var(--sans, system-ui, sans-serif); text-align: center; }
 #floors .flat .close { margin-left: 8px; min-height: 30px; padding: 0 12px; border-radius: 99px; border: 1px solid rgba(255, 255, 255, .18); background: rgba(15, 19, 34, .82); color: #e8eaf2; font: 600 12.5px var(--sans, system-ui, sans-serif); cursor: pointer; }
-#floors .flat h3 { max-width: 640px; margin: 22px auto 8px; color: #c9cfe0; font: 600 12px var(--sans, system-ui, sans-serif); letter-spacing: .12em; text-transform: uppercase; }
 #floors .flat .fl { position: relative; display: grid; grid-template-columns: 1fr auto auto; width: 100%; min-height: 56px; will-change: auto; }
 #floors .flat .fl .pw { grid-column: 3; grid-row: 1 / span 2; align-self: center; margin: 0 0 0 8px; }
 #floors .flat .fl .go { grid-column: 2; grid-row: 1 / span 2; align-self: center; color: #8d97b0; font-size: 18px; font-style: normal; }
@@ -109,8 +89,8 @@ body.embed #floors { display: none !important; }`;
     const rim = new THREE.DirectionalLight(0x7aa2ff, 0.9); rim.position.set(10, 4, -10); scene.add(rim);
     const tower = new THREE.Group(); scene.add(tower);
     const mat = (color, extra) => new THREE.MeshStandardMaterial({ color, roughness: 0.75, metalness: 0.05, transparent: true, ...extra });
-    // one building: its floors, ground floor first (this one, and every other building of the city)
-    const makeFloors = (DEFS, tower, mine) => DEFS.map((f, i) => {
+    // the floors, ground floor first
+    const floors = FLOORS.map((f, i) => {
       const g = new THREE.Group(), mats = [], add = (m) => { mats.push(m.material); g.add(m); return m; };
       const slab = add(new THREE.Mesh(new RoundedBoxGeometry(FW, 0.42, FD, 3, 0.12), mat(f.floor)));
       slab.position.y = -0.21;
@@ -145,10 +125,10 @@ body.embed #floors { display: none !important; }`;
       };
       seat(f.desks, null);
       const people = fl.people;
-      for (const [px, pz] of [[-FW / 2 + 0.3, FD / 2 - 0.3], [FW / 2 - 0.3, FD / 2 - 0.3], [FW / 2 - 0.3, -FD / 2 + 0.3]]) if (i < DEFS.length - 1) { const p = add(new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, GAP - 0.4, 8), mat(0x8d97b0, { opacity: 0.5 }))); p.position.set(px, (GAP - 0.4) / 2, pz); }
+      for (const [px, pz] of [[-FW / 2 + 0.3, FD / 2 - 0.3], [FW / 2 - 0.3, FD / 2 - 0.3], [FW / 2 - 0.3, -FD / 2 + 0.3]]) if (i < FLOORS.length - 1) { const p = add(new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, GAP - 0.4, 8), mat(0x8d97b0, { opacity: 0.5 }))); p.position.set(px, (GAP - 0.4) / 2, pz); }
       // "you are here": a pin that bobs over the floor
       let pin = null;
-      if (mine && f.port === here) {
+      if (f.port === here) {
         pin = new THREE.Group();
         const cone = add(new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.62, 20), mat(0xffffff, { emissive: 0xffffff, emissiveIntensity: 0.5 }))); cone.rotation.x = Math.PI; cone.position.y = 0.31;
         const ball = add(new THREE.Mesh(new THREE.SphereGeometry(0.34, 20, 14), mat(f.line, { emissive: f.line, emissiveIntensity: 0.9 }))); ball.position.y = 0.82;
@@ -163,7 +143,6 @@ body.embed #floors { display: none !important; }`;
       tower.add(g);
       return { ...f, i, g, mats, base: mats.map((m) => m.opacity), people, crowdMats: fl.crowdMats, seat, total: f.desks, working: null, pin, beacon, wave, hit, y: i * GAP, lift: 0, alpha: 0, count: 0, born: 0 };
     });
-    const floors = makeFloors(FLOORS, tower, true);
     const shadow = new THREE.Mesh(new THREE.CircleGeometry(8.5, 48), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.32 })); shadow.rotation.x = -Math.PI / 2; shadow.position.y = -0.9; tower.add(shadow);
     // The company mark stands on the roof: the logo itself, cut out in 3D, turning slowly over a ring of light.
     const sign = new THREE.Group(), signMats = [];
@@ -211,10 +190,12 @@ body.embed #floors { display: none !important; }`;
     const glow = new THREE.Mesh(new THREE.SphereGeometry(2.2, 24, 16), new THREE.MeshBasicMaterial({ color: 0xfff1c2, transparent: true, opacity: 0.1, depthWrite: false })); glow.position.y = 1.4; god.add(glow);
     const godHit = new THREE.Mesh(new THREE.SphereGeometry(2.6, 12, 8), new THREE.MeshBasicMaterial({ visible: false })); godHit.position.y = 1.0; godHit.userData.i = GOD; god.add(godHit);
     god.visible = false; scene.add(god);
-    three = { renderer, scene, camera, tower, floors, makeFloors, mat, shadow, sign, spin, halo, beam, signMats, ray: new THREE.Raycaster(), god, godMats, fig, armR, bolt, aura, glow, puffs, godHit, goldM };
+    three = { renderer, scene, camera, tower, floors, shadow, sign, spin, halo, beam, signMats, ray: new THREE.Raycaster(), god, godMats, fig, armR, bolt, aura, glow, puffs, godHit, goldM };
   }
 
   // labels: one per floor, kept beside its slab
+  // A room that runs on another machine (docs/machines.md) says which, and when it cannot be reached (the reason is the label's title).
+  const whereOf = (f, o) => (f.machine ? `on ${f.machine}${o && o.unreachable ? ' · cannot be reached' : ''}` : '');
   const labels = FLOORS.map((f) => {
     const b = document.createElement('button'); b.type = 'button'; b.className = `fl ${f.port === here ? 'here' : ''}`; b.dataset.port = f.port;
     b.style.setProperty('--c', `#${f.line.toString(16).padStart(6, '0')}`);
@@ -233,7 +214,8 @@ body.embed #floors { display: none !important; }`;
       pw.className = `pw${power.ask === f.port ? ' ask' : ''}${pend ? ' wait' : ''}`;
       pw.textContent = pend ? '…' : power.ask === f.port ? 'Turn off?' : '⏻';
       pw.title = off ? `Turn ${f.name} on: its people continue where they were` : `Turn ${f.name} off: everyone on it stops and its server shuts down (conversations are kept)`;
-      b.querySelector('small').textContent = pend ? (pend === 'on' ? 'turning on…' : 'turning off…') : off ? 'turned off · ⏻ to turn on' : [f.port === here ? 'you are here' : '', n ? `${n} waiting for you` : ''].filter(Boolean).join(' · ');
+      b.querySelector('small').textContent = pend ? (pend === 'on' ? 'turning on…' : 'turning off…') : off ? 'turned off · ⏻ to turn on' : [f.port === here ? 'you are here' : '', whereOf(f, fl), n ? `${n} waiting for you` : ''].filter(Boolean).join(' · ');
+      b.classList.toggle('away', !!(fl && fl.unreachable)); b.title = fl && fl.unreachable ? `${f.name} runs on ${f.machine} and cannot be reached: ${fl.unreachable}` : '';
       w.textContent = off || pend ? '' : fl && fl.working != null ? `${fl.working} of ${fl.total} working` : fl ? `${fl.total} people` : '';
       w.classList.toggle('busy', !!(fl && fl.working));
     });
@@ -244,173 +226,17 @@ body.embed #floors { display: none !important; }`;
     let d; try { d = await api('/api/attention'); } catch { return; }
     for (const o of d.offices || []) {
       const f = three.floors.find((x) => x.port === String(o.port)); if (!f) continue;
-      f.count = o.count || 0; f.off = !!o.off;
+      f.count = o.count || 0; f.off = !!o.off; f.unreachable = o.unreachable || '';
       const pend = power.pending[String(o.port)]; if (pend && (pend === 'on') === !o.off && Date.now() - power.at[String(o.port)] > 4000) delete power.pending[String(o.port)]; // it happened
       if (o.people != null) { f.total = o.people; f.working = o.working ?? null; f.seat(o.people, f.working); } // a hire or a temp shows up here by itself
     }
     paintLabels();
   }
 
-  // ---------------------------------------------------------------- the city: the other buildings, beside this one
-  // A hit or a label is one number: a floor of this building (0..n), GOD, ME (this building, seen from the city),
-  // or PB + building * 100 + floor (99: the building as a whole).
-  const ME = 900, PB = 1000, CHIP = { none: 'not connected', out: 'request sent', in: 'wants to connect', on: 'connected', paused: 'paused' };
-  let city = null; // { sig, me, list: [building], ground, mats, slab, road, dashes, frame }
-  let mode = 'home', focus = -1, moving = false, ppick = null, tall = false, myVis = 1, shiftNow = 0, cityTimer = 0, acting = false, stepAt = 0;
-  const cam = { x: 0, ty: 0, d: 0 };
-  const titleEl = el.querySelector('.title'), hintEl = el.querySelector('.hint'), cbar = el.querySelector('.cbar');
-  const myCap = document.createElement('button'); myCap.type = 'button'; myCap.className = 'bl me hide'; myCap.dataset.b = 'me'; myCap.innerHTML = '<b></b><small>My building</small>'; el.append(myCap);
-  const hexOf = (c, d) => (c == null || c === '' ? d : new THREE.Color(c).getHex());
-  const junk = (o) => o.traverse((x) => { if (x.geometry) x.geometry.dispose(); if (x.material) x.material.dispose(); });
-  const sigOf = (list) => JSON.stringify(list.map((b) => [b.id, (b.floors || []).map((f) => [f.name, f.colors, f.desks])]));
-  const stateOf = (b) => (b.online ? b.status || 'none' : 'off');
-  function dropCity() {
-    if (!city) return;
-    for (const tw of city.list) { three.scene.remove(tw.root, tw.link); junk(tw.root); junk(tw.link); tw.cap.remove(); for (const f of tw.floors) f.label.remove(); }
-    three.scene.remove(city.ground); junk(city.ground);
-    city = null; focus = -1; ppick = null; myCap.classList.add('hide');
-    if (mode !== 'home') setMode('home');
-  }
-  function buildCity(list, sig) {
-    dropCity();
-    const { scene, mat, makeFloors } = three;
-    if (!three.glowTex) { // a soft pool of light under every building
-      const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d'), rg = g.createRadialGradient(64, 64, 4, 64, 64, 64);
-      rg.addColorStop(0, 'rgba(255,255,255,.9)'); rg.addColorStop(0.45, 'rgba(255,255,255,.28)'); rg.addColorStop(1, 'rgba(255,255,255,0)');
-      g.fillStyle = rg; g.fillRect(0, 0, 128, 128); three.glowTex = new THREE.CanvasTexture(c);
-    }
-    const ground = new THREE.Group(), mats = [], keep = (m) => { mats.push([m, m.opacity]); return m; };
-    const slab = new THREE.Mesh(new THREE.BoxGeometry(1, 0.3, 27), keep(mat(0x121831, { opacity: 0.72, roughness: 1 }))); slab.position.set(0, -1.6, 2.5); ground.add(slab);
-    const road = new THREE.Mesh(new THREE.BoxGeometry(1, 0.04, 4.6), keep(mat(0x1d2547, { roughness: 1 }))); road.position.set(0, -1.43, 11.5); ground.add(road);
-    const dashes = new THREE.InstancedMesh(new THREE.BoxGeometry(1.5, 0.03, 0.14), keep(new THREE.MeshBasicMaterial({ color: 0x8d97b0, transparent: true, opacity: 0.55 })), 64); dashes.position.set(0, -1.4, 11.5); ground.add(dashes);
-    const plinth = (parent, line) => { // what a building stands on: a low round base, a ring in its colour, light on the ground around it
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(6.9, 7.2, 0.5, 56), keep(mat(0x1c2342, { roughness: 0.9 }))); base.position.y = -1.2; parent.add(base);
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(6.95, 0.05, 6, 72), keep(new THREE.MeshBasicMaterial({ color: line, transparent: true, opacity: 0.8 }))); ring.rotation.x = Math.PI / 2; ring.position.y = -0.95; parent.add(ring);
-      const glow = new THREE.Mesh(new THREE.PlaneGeometry(27, 27), keep(new THREE.MeshBasicMaterial({ map: three.glowTex, color: line, transparent: true, opacity: 0.3, depthWrite: false, blending: THREE.AdditiveBlending }))); glow.rotation.x = -Math.PI / 2; glow.position.y = -1.44; parent.add(glow);
-    };
-    const cut = mats.length; plinth(ground, FLOORS[0].line); const myMats = mats.splice(cut);
-    scene.add(ground);
-    const towers = list.map((b, bi) => {
-      const defs = (b.floors || []).slice(0, 8).map((f) => { const c = f.colors || {}; return { name: f.name || `Floor ${f.port || ''}`, port: String(f.port ?? ''), door: f.door, floor: hexOf(c.floor, 0xead7b4), wall: hexOf(c.wall, 0xf3efe6), line: hexOf(c.line, 0x5b6ee1), dark: !!c.dark, desks: Math.max(0, Math.min(8, f.desks ?? f.people ?? 4)) }; });
-      if (!defs.length) defs.push({ name: 'No floors yet', port: '', door: 0, floor: 0x3a4158, wall: 0x4a5270, line: 0x8d97b0, desks: 0 });
-      const root = new THREE.Group(), g = new THREE.Group(); root.add(g);
-      const floors = makeFloors(defs, g, false);
-      plinth(root, defs[0].line);
-      const baseHit = new THREE.Mesh(new THREE.CylinderGeometry(7.1, 7.1, 1.4, 16), new THREE.MeshBasicMaterial({ visible: false })); baseHit.position.y = -0.8; baseHit.userData = { b: bi, i: 99 }; root.add(baseHit); // the base counts as the building
-      scene.add(root);
-      const cap = document.createElement('button'); cap.type = 'button'; cap.className = 'bl hide'; cap.dataset.b = bi; cap.innerHTML = '<b></b><small></small><i></i>'; el.append(cap);
-      floors.forEach((f, i) => {
-        f.hit.userData.b = bi;
-        const lb = document.createElement('button'); lb.type = 'button'; lb.className = 'fl pf hide'; lb.dataset.b = bi; lb.dataset.i = i;
-        lb.style.setProperty('--c', `#${f.line.toString(16).padStart(6, '0')}`); lb.innerHTML = '<b></b><small></small><small class="w"></small>'; el.append(lb); f.label = lb;
-      });
-      // the link to this building: an arc from roof to roof, with two beads that travel it while the agents are connected
-      const link = new THREE.Group(), lm = new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0 });
-      const line = new THREE.Line(new THREE.BufferGeometry(), lm), bm = new THREE.MeshBasicMaterial({ color: 0xc8f1ff, transparent: true, opacity: 0 });
-      const beads = [0, 0.5].map(() => { const s = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 8), bm); link.add(s); return s; });
-      link.add(line); link.visible = false; scene.add(link);
-      return { b, bi, root, g, floors, baseHit, cap, link, line, lm, bm, beads, curve: null, x: 0, n: defs.length, top: (defs.length - 1) * GAP, mid: ((defs.length - 1) * GAP) / 2 + 0.5, vis: 0, linkA: 0, born: (performance.now() - t0) / 1000 };
-    });
-    city = { sig, me: {}, list: towers, ground, mats, myMats, slab, road, dashes, frame: [0, 0, 60] };
-    layout();
-  }
-  function layout() { // where every building stands, and what the camera needs to see them all
-    if (!city || !three) return;
-    const S = tall ? 15.5 : 24, myTop = (FLOORS.length - 1) * GAP;
-    let min = 0, max = 0, top = myTop + 6.5;
-    city.list.forEach((tw, k) => {
-      tw.x = (k % 2 ? -1 : 1) * (Math.floor(k / 2) + 1) * S; tw.root.position.x = tw.x; min = Math.min(min, tw.x); max = Math.max(max, tw.x); top = Math.max(top, tw.top + 3);
-      const sg = Math.sign(tw.x), a = new THREE.Vector3(sg * 3.4, myTop + 1.7, 0), c = new THREE.Vector3(tw.x - sg * 3.4, tw.top + 1.7, 0);
-      tw.curve = new THREE.QuadraticBezierCurve3(a, new THREE.Vector3(tw.x / 2, Math.max(a.y, c.y) + 3 + Math.abs(tw.x) * 0.22, 0), c);
-      tw.line.geometry.setFromPoints(tw.curve.getPoints(36));
-    });
-    const span = max - min + 26, mid = (min + max) / 2, m4 = new THREE.Matrix4();
-    city.slab.scale.x = span; city.slab.position.x = mid; city.road.scale.x = span; city.road.position.x = mid;
-    const n = Math.min(64, Math.floor((span - 2) / 3.4)); city.dashes.count = n;
-    for (let i = 0; i < n; i++) { m4.makeTranslation(mid + (i - (n - 1) / 2) * 3.4, 0, 0); city.dashes.setMatrixAt(i, m4); }
-    city.dashes.instanceMatrix.needsUpdate = true;
-    const v = THREE.MathUtils.degToRad(three.camera.fov) / 2, h = Math.atan(Math.tan(v) * three.camera.aspect);
-    city.frame = [mid, top * 0.36, Math.max(((top / 2 + 5) / Math.tan(v)) * 1.3, ((max - min) / 2 + 8.5) / Math.tan(h) / 0.92)];
-  }
-  function peerFrame(tw, zoom) { // the camera for one other building: as this one is framed, at its own height
-    const v = THREE.MathUtils.degToRad(three.camera.fov) / 2, h = Math.atan(Math.tan(v) * three.camera.aspect);
-    return [tw.x, tw.mid + (tall ? -1.6 : 0.6), Math.max(((tw.mid + 4) / Math.tan(v)) * 1.42, 6.7 / Math.tan(h) / (tall ? 0.6 : 0.8), 40) * zoom];
-  }
-  function setMode(m, b = -1) {
-    mode = m; focus = m === 'peer' ? b : -1; moving = true; hot = -1; stepAt = performance.now();
-    el.dataset.mode = m; paintCity();
-  }
-  function paintCity() { // every word of the city: title, hint, the building labels and their chips, the action below
-    const tw = mode === 'peer' && city ? city.list[focus] : null, n = city ? city.list.length : 0;
-    titleEl.textContent = !city ? 'Omniloy HQ' : mode === 'city' ? 'The city' : tw ? tw.b.name || 'Building' : city.me.name || 'Omniloy HQ';
-    hintEl.textContent = !city ? HINT
-      : mode === 'home' ? (touch ? 'Tap a floor · drag to turn · pinch in for the city' : 'Click a floor · drag to turn · scroll out for the city')
-      : mode === 'city' ? (touch ? 'Tap a building · drag to turn' : 'Click a building · drag to turn · Esc for your building')
-      : (touch ? 'Tap a floor to go there · drag to turn' : 'Click a floor to go there · drag to turn · Esc for the city');
-    let html = '';
-    if (mode === 'home') html = (city ? `<button type="button" data-act="city">City · ${n} more building${n === 1 ? '' : 's'}</button>` : '') + NEWFLOOR;
-    else if (city && mode === 'city') html = '<button type="button" data-act="home">My building</button>';
-    else if (tw) {
-      const s = tw.b.status || 'none', dis = acting ? ' disabled' : '';
-      html = '<button type="button" data-act="home">My building</button>' + (
-        tw.b.own ? (tw.b.online ? '' : '<button type="button" disabled>Offline</button>') // yours (team-peer own): no connecting, you go in as its owner
-        : s === 'on' ? '<button type="button" class="pri" data-act="settings">Connected · Settings</button>'
-        : s === 'paused' ? '<button type="button" class="pri" data-act="settings">Paused · Settings</button>'
-        : s === 'in' ? `<button type="button" class="pri" data-act="accept"${dis}>Accept</button><button type="button" data-act="decline"${dis}>Decline</button>`
-        : s === 'out' ? '<button type="button" disabled>Request sent</button>'
-        : !tw.b.online ? '<button type="button" disabled>Offline</button>'
-        : `<button type="button" class="pri" data-act="request"${dis}>Connect agents</button>`);
-    }
-    if (cbar.innerHTML !== html) cbar.innerHTML = html;
-    if (!city) return;
-    myCap.querySelector('b').textContent = city.me.name || 'Omniloy HQ';
-    for (const t of city.list) {
-      const st = stateOf(t.b), chip = t.cap.querySelector('i');
-      t.cap.querySelector('b').textContent = t.b.name || 'Building';
-      t.cap.querySelector('small').textContent = [t.b.owner, t.b.machine].filter(Boolean).join(' · ');
-      chip.textContent = st === 'off' ? 'offline' : t.b.own ? 'yours' : CHIP[st] || CHIP.none; chip.className = t.b.own && st !== 'off' ? 'on' : st;
-      t.cap.classList.toggle('off', st === 'off');
-      t.floors.forEach((f, i) => {
-        const d = (t.b.floors || [])[i] || {}, lb = f.label, w = lb.querySelector('small.w');
-        lb.querySelector('b').textContent = f.name;
-        lb.querySelector('small').textContent = d.lead && d.lead.name ? d.lead.name : '';
-        w.textContent = d.people == null ? '' : `${d.people} ${d.people === 1 ? 'person' : 'people'}${d.working ? ` · ${d.working} working` : ''}`;
-        w.classList.toggle('busy', !!d.working);
-      });
-    }
-  }
-  async function pollCity() {
-    const api = office().api; if (!api || !three) return;
-    let d; try { d = await api('/api/buildings'); } catch { return; } // an office without the city: the building alone, as before
-    if (!on || !d) return;
-    const list = (Array.isArray(d.buildings) ? d.buildings : []).filter((b) => b && b.id != null).slice(0, 8);
-    if (!list.length) { dropCity(); paintCity(); return; }
-    const sig = sigOf(list);
-    if (!city || city.sig !== sig) { // a building came, went or changed its floors: build again, and stay on the one in view
-      const was = mode, id = mode === 'peer' && city && city.list[focus] ? city.list[focus].b.id : null;
-      buildCity(list, sig);
-      const at = id == null ? -1 : list.findIndex((b) => b.id === id);
-      if (at >= 0) setMode('peer', at); else if (was !== 'home') setMode('city');
-    } else city.list.forEach((tw, i) => { tw.b = list[i]; });
-    city.me = d.me || {};
-    for (const tw of city.list) tw.floors.forEach((f, i) => { const s = (tw.b.floors || [])[i]; if (s && s.people != null) f.seat(Math.min(8, s.people), s.working ?? null); });
-    paintCity();
-  }
-  async function act(what) { // the one action of the building in view
-    const tw = city && city.list[focus]; if (!tw) return;
-    if (what === 'settings') { const p = office().peers; if (p && p.open) p.open(tw.b.id); else say('Connections are not available here.'); return; }
-    if (acting) return; acting = true; paintCity();
-    try {
-      const r = await office().api(`/api/peers/${what}`, { id: tw.b.id });
-      if (r && r.error) throw new Error(r.error);
-      tw.b.status = what === 'request' ? 'out' : what === 'accept' ? 'on' : 'none';
-      say(what === 'request' ? `Request sent to ${esc(tw.b.name)}.` : what === 'accept' ? `Connected with ${esc(tw.b.name)}.` : 'Declined.');
-    } catch (e) { say(esc(e.message || 'That did not work.')); }
-    acting = false; paintCity(); pollCity();
-  }
+  const hintEl = el.querySelector('.hint'), cbar = el.querySelector('.cbar');
   const say = (html) => { if (office().toast) office().toast(html); };
   // A new floor: the wizard (newfloor.js) asks the questions, shows the builder's preview, builds only on the owner's yes.
-  const NEWFLOOR = window.__GUEST__ ? '' : '<button type="button" data-act="newfloor" title="Add a floor to this building: a few questions, a preview, then you confirm">+ New floor</button>';
+  cbar.innerHTML = '<button type="button" data-act="newfloor" title="Add a floor to this building: a few questions, a preview, then you confirm">+ New floor</button>';
   const newFloor = () => { const w = office().newFloor; if (w) w.open(); else say('The new-floor wizard is not available on this page.'); };
   cbar.addEventListener('click', (e) => { if (e.detail === 0 && e.target.closest('[data-act=newfloor]')) newFloor(); }); // the keyboard (pointer presses are handled below)
   // Turning a floor off or on (the ⏻ on its label). Off asks once more on the same button; the floor this page is on
@@ -433,11 +259,10 @@ body.embed #floors { display: none !important; }`;
       setTimeout(() => { if (power.pending[port]) { delete power.pending[port]; paintLabels(); } }, 90_000); // never stuck on "turning…"
     } catch (err) { delete power.pending[port]; paintLabels(); say(esc(err.message || 'Could not do that.')); }
   }
-  addEventListener('office-peers', () => { if (on) pollCity(); }); // the Connections sheet changed something
 
   // ---------------------------------------------------------------- showing, turning, choosing
   let on = false, armed = true, timer = 0, raf = 0, t0 = 0, last = 0;
-  let yaw = -0.62, yawTo = -0.62, tilt = 0.5, hot = -1, pick = -1, pickAt = 0, dist = 30, W = 1, H = 1, shift = 0, godPx = 70, godTop = 44;
+  let yaw = -0.62, yawTo = -0.62, tilt = 0.5, hot = -1, pick = -1, pickAt = 0, dist = 30, W = 1, H = 1, shift = 0, godPx = 70, godTop = 44, tall = false;
   function size() {
     if (!three) return;
     W = el.clientWidth; H = el.clientHeight;
@@ -446,12 +271,10 @@ body.embed #floors { display: none !important; }`;
     godPx = Math.max(48, Math.min(64, H * 0.075)); godTop = tall ? 48 : 38; // the superadmin: small, under the status bar
     three.camera.aspect = W / H; three.camera.fov = tall ? 34 : 30;
     shift = tall ? Math.round(W * 0.2) : Math.round(W * 0.07); // leave the right side to the labels
-    shiftNow = mode === 'city' ? 0 : shift;
-    three.camera.setViewOffset(W, H, shiftNow, 0, W, H);
+    three.camera.setViewOffset(W, H, shift, 0, W, H);
     three.camera.updateProjectionMatrix();
     const v = THREE.MathUtils.degToRad(three.camera.fov) / 2, h = Math.atan(Math.tan(v) * three.camera.aspect);
     dist = Math.max(((MID + 6.2) / Math.tan(v)) * 1.42, 6.7 / Math.tan(h) / (tall ? 0.6 : 0.8)); // fit the height, and the width beside the labels
-    layout();
   }
   const ease = (x) => 1 + 2.2 * Math.pow(x - 1, 3) + 1.2 * Math.pow(x - 1, 2); // settles with a small overshoot
   const v3 = new THREE.Vector3();
@@ -461,73 +284,41 @@ body.embed #floors { display: none !important; }`;
     const t = (now - t0) / 1000, dt = Math.min(0.05, (now - last) / 1000); last = now;
     const k = (r) => 1 - Math.exp(-dt * r);
     const going = pick >= 0, gt = going ? Math.min(1, (now - pickAt) / 520) : 0, ge = gt * gt * (3 - 2 * gt);
-    const pgt = ppick ? Math.min(1, (now - ppick.at) / 520) : 0, pge = pgt * pgt * (3 - 2 * pgt); // the same, for a floor of another building
     if (!drag && !going) yawTo += Math.sin(t * 0.35) * 0.0009; // a slow sway, so it never sits dead still
     yaw += (yawTo - yaw) * k(9);
     three.tower.rotation.y = yaw;
-    // one building's floors: they drop in one by one, lift under the pointer, part when one is chosen
-    const step = (floors, tt, pk, ke, hotI, mid, vis) => {
-      const gg = pk >= 0;
-      for (const f of floors) {
-        const a = Math.min(1, Math.max(0, (tt - f.i * 0.075) / 0.55)), e = a <= 0 ? 0 : ease(a);
-        const want = gg ? (f.i === pk ? 0.9 : 0) : hotI === f.i ? 0.5 : 0;
-        f.lift += (want - f.lift) * k(12);
-        const apart = gg ? (f.i === pk ? (mid - 0.5 - f.y) * ke : Math.sign(f.i - pk) * 9 * ke) : 0;
-        f.g.position.y = f.y + (1 - e) * (7 + f.i * 1.4) + f.lift * 0.5 + apart + Math.sin(t * 1.1 + f.i * 0.9) * 0.05;
-        const sc = (0.82 + 0.18 * Math.min(1, e)) * (1 + f.lift * 0.06);
-        f.g.scale.setScalar(sc);
-        const alpha = Math.min(1, a * 1.6) * (gg && f.i !== pk ? 1 - ke : 1) * (!gg && hotI >= 0 && hotI !== f.i ? 0.55 : 1);
-        f.alpha += (alpha - f.alpha) * k(14);
-        f.mats.forEach((m, j) => { m.opacity = f.base[j] * f.alpha * vis; });
-        for (const m of f.crowdMats) m.opacity = f.alpha * vis;
-        for (const p of f.people) { const b = p.busy ? Math.abs(Math.sin(t * 2.2 + p.ph)) * 0.07 : 0; p.body.position.y = 0.5 + b; p.head.position.y = 0.88 + b; }
-        if (f.pin) { f.pin.position.y = 0.7 + Math.abs(Math.sin(t * 2.6)) * 0.35; f.pin.rotation.y = t * 1.5; }
-        f.beacon.visible = f.count > 0 && f.alpha > 0.2;
-        if (f.beacon.visible) { const w = (t * 0.8) % 1; f.wave.scale.setScalar(1 + w * 2.6); f.wave.material.opacity = (1 - w) * 0.9 * f.alpha; f.beacon.position.y = 1.0 + Math.sin(t * 3) * 0.08; }
-      }
-    };
-    const alone = tall && mode === 'peer'; // on a phone the building in view stands alone: the others would sit under its labels
-    myVis = city ? myVis + ((alone ? 0 : 1) - myVis) * k(7) : 1;
-    step(three.floors, t, pick, ge, hot >= ME ? -1 : hot, MID, myVis);
-    if (city) {
-      const fade = going ? 1 - ge : 1;
-      for (const tw of city.list) {
-        const sel = mode === 'peer' && focus === tw.bi, mine = sel && hot >= PB && Math.floor((hot - PB) / 100) === tw.bi ? (hot - PB) % 100 : -1;
-        tw.vis += ((tw.b.online ? 1 : 0.3) * ((mode === 'home' && tall) || (alone && !sel) ? 0 : 1) * fade - tw.vis) * k(7); // on a phone the street is too narrow to show them beside this one
-        tw.root.visible = tw.vis > 0.01;
-        tw.g.rotation.y = yaw;
-        if (tw.root.visible) step(tw.floors, t - Math.max(tw.born, 0.3 + tw.bi * 0.18), ppick && ppick.tw === tw ? ppick.i : -1, pge, mine < 99 ? mine : -1, tw.mid, tw.vis);
-        const la = (tw.b.status === 'on' && tw.b.online ? 1 : 0) * (tall && mode !== 'city' ? 0 : 1) * fade * (ppick ? 1 - pge : 1) * Math.min(1, Math.max(0, t - 1));
-        tw.linkA += (la - tw.linkA) * k(5);
-        tw.link.visible = tw.linkA > 0.01;
-        if (tw.link.visible) { tw.lm.opacity = 0.55 * tw.linkA; tw.bm.opacity = tw.linkA; tw.beads.forEach((s, i) => { const u = (t * 0.22 + i * 0.5) % 1; tw.curve.getPoint(i ? 1 - u : u, s.position); s.scale.setScalar(0.75 + Math.sin(u * Math.PI) * 0.6); }); }
-      }
-      const ga = Math.min(1, t * 2) * fade;
-      for (const [m, o] of city.mats) m.opacity = o * ga;
-      for (const [m, o] of city.myMats) m.opacity = o * ga * myVis;
+    // the floors: they drop in one by one, lift under the pointer, part when one is chosen
+    for (const f of three.floors) {
+      const a = Math.min(1, Math.max(0, (t - f.i * 0.075) / 0.55)), e = a <= 0 ? 0 : ease(a);
+      const want = going ? (f.i === pick ? 0.9 : 0) : hot === f.i ? 0.5 : 0;
+      f.lift += (want - f.lift) * k(12);
+      const apart = going ? (f.i === pick ? (MID - 0.5 - f.y) * ge : Math.sign(f.i - pick) * 9 * ge) : 0;
+      f.g.position.y = f.y + (1 - e) * (7 + f.i * 1.4) + f.lift * 0.5 + apart + Math.sin(t * 1.1 + f.i * 0.9) * 0.05;
+      const sc = (0.82 + 0.18 * Math.min(1, e)) * (1 + f.lift * 0.06);
+      f.g.scale.setScalar(sc);
+      const alpha = Math.min(1, a * 1.6) * (going && f.i !== pick ? 1 - ge : 1) * (!going && hot >= 0 && hot !== f.i ? 0.55 : 1);
+      f.alpha += (alpha - f.alpha) * k(14);
+      f.mats.forEach((m, j) => { m.opacity = f.base[j] * f.alpha; });
+      for (const m of f.crowdMats) m.opacity = f.alpha;
+      for (const p of f.people) { const b = p.busy ? Math.abs(Math.sin(t * 2.2 + p.ph)) * 0.07 : 0; p.body.position.y = 0.5 + b; p.head.position.y = 0.88 + b; }
+      if (f.pin) { f.pin.position.y = 0.7 + Math.abs(Math.sin(t * 2.6)) * 0.35; f.pin.rotation.y = t * 1.5; }
+      f.beacon.visible = f.count > 0 && f.alpha > 0.2;
+      if (f.beacon.visible) { const w = (t * 0.8) % 1; f.wave.scale.setScalar(1 + w * 2.6); f.wave.material.opacity = (1 - w) * 0.9 * f.alpha; f.beacon.position.y = 1.0 + Math.sin(t * 3) * 0.08; }
     }
     { // the mark arrives last: it drops in spinning, then turns slowly and breathes
-      const a = Math.min(1, Math.max(0, (t - 0.55) / 0.8)), e = a <= 0 ? 0 : ease(a), fade = (going ? 1 - ge : 1) * myVis;
+      const a = Math.min(1, Math.max(0, (t - 0.55) / 0.8)), e = a <= 0 ? 0 : ease(a), fade = going ? 1 - ge : 1;
       three.sign.position.y = (FLOORS.length - 1) * GAP + 4.3 + (1 - e) * 5 + Math.sin(t * 1.3) * 0.12 + (going ? 9 * ge : 0);
       three.spin.rotation.y = t * 0.9 + (1 - Math.min(1, a)) * 7;
       three.spin.scale.setScalar(Math.max(0.001, e));
       for (const m of three.signMats) m.opacity = Math.min(1, a * 2) * fade;
-      three.sign.visible = three.signMats.length > 0 && myVis > 0.02;
+      three.sign.visible = three.signMats.length > 0;
       const w = (t * 0.5) % 1;
       three.halo.scale.setScalar(0.7 + w * 0.6); three.halo.material.opacity = (1 - w) * 0.8 * Math.min(1, a * 2) * fade;
       three.beam.material.opacity = 0.13 * Math.min(1, a * 2) * fade;
     }
-    let cx = 0, d = dist * (1 - 0.42 * ge) * (1.12 - 0.12 * Math.min(1, t / 0.6)), ty = MID - 0.5 + 4.0 * (1 - ge); // room for the mark on the roof
-    if (city && (mode !== 'home' || moving)) { // away from this building, or on the way back: the camera glides to what the mode frames
-      const to = mode === 'city' ? city.frame : mode === 'peer' && city.list[focus] ? peerFrame(city.list[focus], 1 - 0.42 * pge) : [0, ty, d];
-      cam.x += (to[0] - cam.x) * k(5); cam.ty += (to[1] - cam.ty) * k(5); cam.d += (to[2] - cam.d) * k(5);
-      if (mode === 'home' && Math.abs(to[0] - cam.x) < 0.02 && Math.abs(to[1] - cam.ty) < 0.02 && Math.abs(to[2] - cam.d) < 0.05) moving = false;
-      cx = cam.x; ty = cam.ty; d = cam.d;
-    } else { cam.x = 0; cam.ty = ty; cam.d = d; }
-    const sTo = mode === 'city' ? 0 : shift; // the city sits in the middle of the screen: no labels at its right
-    if (Math.abs(sTo - shiftNow) > 0.5) { shiftNow += (sTo - shiftNow) * k(6); three.camera.setViewOffset(W, H, shiftNow, 0, W, H); }
-    three.camera.position.set(cx, ty + Math.sin(tilt) * d, Math.cos(tilt) * d);
-    three.camera.lookAt(cx, ty, 0);
+    const d = dist * (1 - 0.42 * ge) * (1.12 - 0.12 * Math.min(1, t / 0.6)), ty = MID - 0.5 + 4.0 * (1 - ge); // room for the mark on the roof
+    three.camera.position.set(0, ty + Math.sin(tilt) * d, Math.cos(tilt) * d);
+    three.camera.lookAt(0, ty, 0);
     three.camera.updateMatrixWorld();
     { // the superadmin: drifts into his corner after the mark; the bolt flares while he works
       const g = three.god, a = Math.min(1, Math.max(0, (t - 0.9) / 0.9)), e = a <= 0 ? 0 : ease(a), fade = (going ? 1 - ge : 1) * Math.min(1, a * 1.6), live = !!(deity && deity.live), work = !!(deity && deity.working);
@@ -547,60 +338,37 @@ body.embed #floors { display: none !important; }`;
         for (const m of three.godMats) m.opacity = fade * (live ? 1 : 0.55);
       }
     }
-    three.shadow.material.opacity = 0.32 * (going ? 1 - ge : Math.min(1, t * 2)) * myVis;
+    three.shadow.material.opacity = 0.32 * (going ? 1 - ge : Math.min(1, t * 2));
     three.renderer.render(three.scene, three.camera);
     // labels follow the right-hand corner of their floor
-    const place = (floors, btns, gg, hotI, pk) => {
-      let lastY = 0;
-      floors.forEach((f, i) => {
-        let x = -1e9, y = 0;
-        for (const [cx2, cz] of CORNERS) {
-          v3.set(cx2, 0, cz).applyMatrix4(f.g.matrixWorld).project(three.camera);
-          const sx = (v3.x * 0.5 + 0.5) * W, sy = (-v3.y * 0.5 + 0.5) * H;
-          if (sx > x) { x = sx; y = sy; }
-        }
-        const b = btns[i], bw = b.offsetWidth, bh = b.offsetHeight;
-        const lx = Math.min(x + 12, W - bw - 8);
-        let ly = Math.max(8, Math.min(H - bh - 8, y - bh / 2));
-        if (i > 0 && !gg) ly = Math.min(ly, lastY - bh - 6); // never one on top of another (floors run bottom to top)
-        lastY = ly;
-        b.style.transform = `translate(${lx.toFixed(1)}px, ${ly.toFixed(1)}px)`;
-        b.style.opacity = gg ? '' : String(Math.min(1, f.alpha * 1.2));
-        b.classList.toggle('hot', hotI === i); b.classList.toggle('pick', pk === i);
-      });
-      return lastY;
-    };
-    const lastY = place(three.floors, labels, going, hot, pick);
+    let lastY = 0;
+    three.floors.forEach((f, i) => {
+      let x = -1e9, y = 0;
+      for (const [cx2, cz] of CORNERS) {
+        v3.set(cx2, 0, cz).applyMatrix4(f.g.matrixWorld).project(three.camera);
+        const sx = (v3.x * 0.5 + 0.5) * W, sy = (-v3.y * 0.5 + 0.5) * H;
+        if (sx > x) { x = sx; y = sy; }
+      }
+      const b = labels[i], bw = b.offsetWidth, bh = b.offsetHeight;
+      const lx = Math.min(x + 12, W - bw - 8);
+      let ly = Math.max(8, Math.min(H - bh - 8, y - bh / 2));
+      if (i > 0 && !going) ly = Math.min(ly, lastY - bh - 6); // never one on top of another (floors run bottom to top)
+      lastY = ly;
+      b.style.transform = `translate(${lx.toFixed(1)}px, ${ly.toFixed(1)}px)`;
+      b.style.opacity = going ? '' : String(Math.min(1, f.alpha * 1.2));
+      b.classList.toggle('hot', hot === i); b.classList.toggle('pick', pick === i);
+    });
     if (deity && three.god.visible) {
       const bw = gl.offsetWidth, bh = gl.offsetHeight; // his label sits under him, against the right edge
-      gl.style.transform = `translate(${(W - bw - 8).toFixed(1)}px, ${Math.max(8, Math.min(mode === 'home' ? lastY - bh - 6 : 1e9, godTop + godPx + 8)).toFixed(1)}px)`;
+      gl.style.transform = `translate(${(W - bw - 8).toFixed(1)}px, ${Math.max(8, Math.min(lastY - bh - 6, godTop + godPx + 8)).toFixed(1)}px)`;
       gl.style.opacity = going ? '0' : '1'; gl.classList.toggle('hot', hot === GOD);
     }
-    if (city) { // every building has its name under it; the one in view shows its floors as well
-      const floorY = hintEl.offsetTop - 62;
-      const under = (b, x, show, isHot) => {
-        if (show) { v3.set(x, -1.2, 7.4).project(three.camera); show = Math.abs(v3.x) < 1; } // off the screen: no label pressed against its edge
-        b.classList.toggle('hide', !show); if (!show) return;
-        const bw = b.offsetWidth, bh = b.offsetHeight, sx = (v3.x * 0.5 + 0.5) * W, sy = (-v3.y * 0.5 + 0.5) * H;
-        b.style.transform = `translate(${Math.max(6, Math.min(W - bw - 6, sx - bw / 2)).toFixed(1)}px, ${Math.max(8, Math.min(floorY - bh, sy + 6)).toFixed(1)}px)`;
-        b.classList.toggle('hot', isHot);
-      };
-      under(myCap, 0, mode !== 'home' && !alone, hot === ME);
-      for (const tw of city.list) {
-        const sel = mode === 'peer' && focus === tw.bi, hb = hot >= PB ? Math.floor((hot - PB) / 100) : -1;
-        under(tw.cap, tw.x, !(mode === 'home' && tall) && !(alone && !sel) && t > 0.4, hb === tw.bi && !sel);
-        tw.cap.classList.toggle('sel', sel);
-        for (const f of tw.floors) f.label.classList.toggle('hide', !sel);
-        if (sel) place(tw.floors, tw.floors.map((f) => f.label), !!ppick, hb === tw.bi ? (hot - PB) % 100 : -1, ppick ? ppick.i : -1);
-      }
-    }
     if (going && gt >= 1) arrive();
-    else if (ppick && pgt >= 1) { cancelAnimationFrame(raf); location.href = `${location.protocol}//${location.hostname}:${ppick.door}/`; }
   }
   // ---------------------------------------------------------------- without 3D: the building as a list
   // When the browser has no WebGL (Chrome turns it off after its graphics process crashes), the same floors, people
-  // and ⏻ show as a plain list, and other buildings as rows with a link to each of their floors.
-  let flatEl = null, flatTimer = 0, flatData = { offices: [], buildings: [] };
+  // and ⏻ show as a plain list.
+  let flatEl = null, flatTimer = 0, flatData = { offices: [] };
   function flatShow() {
     if (!flatEl) {
       el.querySelector('canvas').style.display = 'none'; hintEl.textContent = ''; cbar.style.display = 'none';
@@ -610,7 +378,6 @@ body.embed #floors { display: none !important; }`;
         if (e.target.closest('[data-newfloor]')) return newFloor();
         const pw = e.target.closest('[data-act=power]'); if (pw) { e.stopPropagation(); return flatPower(pw.closest('.fl').dataset.port); }
         const row = e.target.closest('.fl'); if (!row) return;
-        if (row.dataset.door) { location.href = `${location.protocol}//${location.hostname}:${row.dataset.door}/`; return; }
         const f = FLOORS.find((x) => x.port === row.dataset.port), o = flatData.offices.find((x) => String(x.port) === row.dataset.port);
         if (o && o.off) return say(`${esc(f.name)} is turned off. Use ⏻ to turn it on.`);
         if (row.dataset.port === here) return back();
@@ -623,7 +390,6 @@ body.embed #floors { display: none !important; }`;
   async function flatPoll() {
     const api = office().api; if (!api || !on) return;
     try { flatData.offices = (await api('/api/attention')).offices || []; } catch {}
-    try { flatData.buildings = (await api('/api/buildings')).buildings || []; } catch {}
     for (const [p, v] of Object.entries(power.pending)) { const o = flatData.offices.find((x) => String(x.port) === p); if (o && (v === 'on') === !o.off && Date.now() - power.at[p] > 4000) delete power.pending[p]; }
     flatPaint();
   }
@@ -633,13 +399,11 @@ body.embed #floors { display: none !important; }`;
     const rows = FLOORS.slice().reverse().map((f) => {
       const o = flatData.offices.find((x) => String(x.port) === f.port) || {}, pend = power.pending[f.port], off = !!o.off;
       const sub = pend ? (pend === 'on' ? 'turning on…' : 'turning off…') : off ? 'turned off · ⏻ to turn on'
-        : [f.port === here ? 'you are here' : '', o.working != null ? `${o.working} of ${o.people} working` : o.people != null ? `${o.people} people` : ''].filter(Boolean).join(' · ');
+        : [f.port === here ? 'you are here' : '', whereOf(f, o), o.working != null ? `${o.working} of ${o.people} working` : o.people != null ? `${o.people} people` : ''].filter(Boolean).join(' · ');
       const btn = power.ask === f.port ? '<i class="pw ask" data-act="power">Turn off?</i>' : `<i class="pw${pend ? ' wait' : ''}" data-act="power" title="${off ? 'Turn on' : 'Turn off'}">⏻</i>`;
-      return `<button type="button" class="fl${off ? ' off' : ''}${f.port === here ? ' here' : ''}" data-port="${f.port}" style="--c:${hex(f.line)}"><b>${esc(f.name)}</b>${o.count && !off ? `<em>${o.count}</em>` : '<i class="go">›</i>'}${btn}<small class="w${o.working ? ' busy' : ''}">${esc(sub)}</small></button>`;
+      return `<button type="button" class="fl${off ? ' off' : ''}${f.port === here ? ' here' : ''}${o.unreachable ? ' away' : ''}" data-port="${f.port}" style="--c:${hex(f.line)}"${o.unreachable ? ` title="${esc(`${f.name} runs on ${f.machine} and cannot be reached: ${o.unreachable}`)}"` : ''}><b>${esc(f.name)}</b>${o.count && !off ? `<em>${o.count}</em>` : '<i class="go">›</i>'}${btn}<small class="w${o.working ? ' busy' : ''}">${esc(sub)}</small></button>`;
     }).join('');
-    const others = flatData.buildings.map((b) => `<h3>${esc(b.name || 'Building')}${b.online ? '' : ' · offline'}</h3><div class="grid">${(b.floors || []).map((f) =>
-      `<button type="button" class="fl${b.online && f.door ? '' : ' off'}" ${b.online && f.door ? `data-door="${esc(f.door)}"` : ''} style="--c:#5b6ee1"><b>${esc(f.name || 'Floor')}</b><i class="go">›</i><small class="w${f.working ? ' busy' : ''}">${esc(!b.online ? 'offline' : !f.door ? 'no door yet' : f.working != null ? `${f.working} of ${f.people} working` : f.people != null ? `${f.people} people` : '')}</small></button>`).join('')}</div>`).join('');
-    flatEl.innerHTML = `<div class="note">3D is turned off in this browser, so the building shows as a list. Restart the browser to get the 3D view back. <button type="button" class="close" data-close>Close</button> <button type="button" class="close" data-newfloor>+ New floor</button></div><div class="grid">${rows}</div>${others}`;
+    flatEl.innerHTML = `<div class="note">3D is turned off in this browser, so the building shows as a list. Restart the browser to get the 3D view back. <button type="button" class="close" data-close>Close</button> <button type="button" class="close" data-newfloor>+ New floor</button></div><div class="grid">${rows}</div>`;
   }
   async function flatPower(port) {
     const i = FLOORS.findIndex((f) => f.port === port), o = flatData.offices.find((x) => String(x.port) === port); if (i < 0 || power.pending[port]) return;
@@ -656,18 +420,15 @@ body.embed #floors { display: none !important; }`;
 
   function show(v) {
     if (v === on) return; on = v;
-    clearInterval(timer); clearInterval(cityTimer);
+    clearInterval(timer);
     const w = office().world;
     if (v) {
       if (flatEl || !three) { if (!flatEl) { try { build(); } catch (e) { console.warn('Floors without 3D:', e.message); } } if (!three) { flatShow(); return; } }
       pick = -1; hot = -1; yaw = yawTo = -0.62 - 0.5; yawTo = -0.62; for (const f of three.floors) { f.alpha = 0; f.lift = 0; }
-      mode = 'home'; focus = -1; moving = false; ppick = null; el.dataset.mode = 'home';
-      if (city) for (const tw of city.list) { tw.born = 0; tw.vis = 0; tw.linkA = 0; for (const f of tw.floors) { f.alpha = 0; f.lift = 0; } }
-      el.classList.remove('going'); el.classList.add('on'); size(); paintCity();
+      el.classList.remove('going'); el.classList.add('on'); size();
       requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('in')));
       t0 = last = performance.now(); cancelAnimationFrame(raf); raf = requestAnimationFrame(frame);
       counts(); timer = setInterval(counts, 5000);
-      pollCity(); cityTimer = setInterval(pollCity, 10000);
       if (w && w.setPaused) w.setPaused(true); // the room is hidden behind this: stop drawing it
     } else {
       el.classList.remove('in'); clearInterval(flatTimer);
@@ -678,17 +439,7 @@ body.embed #floors { display: none !important; }`;
   function back() { armed = false; show(false); if (office().focus) office().focus(null); } // into this room again
   function choose(i) {
     if (i === GOD && pick < 0) { hot = -1; if (office().chat) office().chat.open(); return; }
-    if (pick >= 0 || ppick || i < 0) return;
-    if (i >= PB) { // another building: the first tap goes to it, the next one on a floor goes in
-      const b = Math.floor((i - PB) / 100), fi = (i - PB) % 100, tw = city && city.list[b]; if (!tw) return;
-      if (mode !== 'peer' || focus !== b) return setMode('peer', b);
-      if (fi >= 99) return;
-      if (!tw.b.online) return say(`${esc(tw.b.name)} is offline.`);
-      const door = ((tw.b.floors || [])[fi] || {}).door;
-      if (!door) return say('That floor has no door yet.');
-      ppick = { tw, i: fi, door, at: performance.now() }; el.classList.add('going'); return;
-    }
-    if (mode !== 'home') return setMode('home'); // this building, seen from the city
+    if (pick >= 0 || i < 0) return;
     if (three.floors[i] && three.floors[i].off) { say(`${esc(FLOORS[i].name)} is turned off. Use ⏻ on its label to turn it on.`); return; }
     pick = i; pickAt = performance.now(); el.classList.add('going');
   }
@@ -702,26 +453,11 @@ body.embed #floors { display: none !important; }`;
     if (!three) return -1;
     const r = el.getBoundingClientRect();
     three.ray.setFromCamera(new THREE.Vector2(((x - r.left) / W) * 2 - 1, -((y - r.top) / H) * 2 + 1), three.camera);
-    const hits = [...(deity ? [three.godHit] : []), ...(myVis > 0.05 ? three.floors.map((f) => f.hit) : [])];
-    if (city) for (const tw of city.list) if (tw.vis > 0.05) { hits.push(tw.baseHit); for (const f of tw.floors) hits.push(f.hit); }
-    const h = three.ray.intersectObjects(hits, false)[0]; if (!h) return -1;
-    const u = h.object.userData;
-    if (u.b == null) return u.i === GOD || mode === 'home' ? u.i : ME;
-    return PB + u.b * 100 + (mode === 'peer' && focus === u.b ? u.i : 99);
+    const h = three.ray.intersectObjects([...(deity ? [three.godHit] : []), ...three.floors.map((f) => f.hit)], false)[0];
+    return h ? h.object.userData.i : -1;
   }
   const ptrs = new Map(); let drag = false, down = null, pinch0 = 0, downIdx = -1, downAct = null;
-  const labelOf = (e) => {
-    const c = e.target.closest && e.target.closest('.bl'); if (c) return c === myCap ? ME : PB + Number(c.dataset.b) * 100 + 99;
-    const b = e.target.closest && e.target.closest('.fl');
-    return b === gl ? GOD : !b ? -1 : b.classList.contains('pf') ? PB + Number(b.dataset.b) * 100 + Number(b.dataset.i) : labels.indexOf(b);
-  };
-  // one step between the three views: out (room < building < city) or in
-  function zoomStep(out) {
-    if (pick >= 0 || ppick) return;
-    if (!city) { if (!out) back(); return; }
-    if (performance.now() - stepAt < 450) return;
-    if (out) { if (mode !== 'city') setMode('city'); } else if (mode === 'city') setMode('home'); else if (mode === 'home') back();
-  }
+  const labelOf = (e) => { const b = e.target.closest && e.target.closest('.fl'); return b === gl ? GOD : !b ? -1 : labels.indexOf(b); };
   el.addEventListener('pointerdown', (e) => {
     if (flatEl) return; // the list (no 3D) is plain buttons and scrolls
     ptrs.set(e.pointerId, [e.clientX, e.clientY]);
@@ -733,7 +469,7 @@ body.embed #floors { display: none !important; }`;
     if (flatEl) return;
     if (!ptrs.has(e.pointerId)) { if (!touch && pick < 0) { const i = labelOf(e); hot = e.target.closest && e.target.closest('.cbar button') ? -1 : i >= 0 || i === GOD ? i : floorAt(e.clientX, e.clientY); el.style.cursor = hot >= 0 || hot === GOD ? 'pointer' : 'grab'; } return; }
     ptrs.set(e.pointerId, [e.clientX, e.clientY]);
-    if (ptrs.size === 2) { const [a, b] = [...ptrs.values()], dp = Math.hypot(a[0] - b[0], a[1] - b[1]) - pinch0; if (pick < 0 && (dp > 46 || (city && dp < -46))) { ptrs.clear(); zoomStep(dp < 0); } return; }
+    if (ptrs.size === 2) { const [a, b] = [...ptrs.values()], dp = Math.hypot(a[0] - b[0], a[1] - b[1]) - pinch0; if (pick < 0 && dp > 46) { ptrs.clear(); back(); } return; }
     if (!down || pick >= 0) return;
     const dx = e.clientX - down[0], dy = e.clientY - down[1];
     if (!drag && Math.hypot(dx, dy) > 9) { drag = true; hot = -1; }
@@ -743,7 +479,7 @@ body.embed #floors { display: none !important; }`;
     if (flatEl || !ptrs.has(e.pointerId)) return;
     ptrs.delete(e.pointerId);
     if (e.type === 'pointerup' && !drag && down && ptrs.size === 0) {
-      if (downAct) { const a = downAct.dataset.act; if (!downAct.disabled && downAct.isConnected) { if (a === 'power') { const lb = downAct.closest('.fl'); if (lb) togglePower(lb.dataset.port); } else if (a === 'newfloor') newFloor(); else if (a === 'city') setMode('city'); else if (a === 'home') setMode('home'); else act(a); } }
+      if (downAct) { const a = downAct.dataset.act; if (!downAct.disabled && downAct.isConnected) { if (a === 'power') { const lb = downAct.closest('.fl'); if (lb) togglePower(lb.dataset.port); } else if (a === 'newfloor') newFloor(); } }
       else choose(downIdx); // the floor (or label) the press started on
     }
     if (ptrs.size === 0) { down = null; drag = false; downAct = null; if (touch && pick < 0) hot = -1; }
@@ -753,11 +489,9 @@ body.embed #floors { display: none !important; }`;
   el.addEventListener('wheel', (e) => {
     if (flatEl) return;
     e.preventDefault();
-    if (!city) { wheel = e.deltaY < 0 ? wheel + 1 : 0; if (wheel >= 3 && pick < 0) { wheel = 0; back(); } return; }
-    const dir = e.deltaY < 0 ? 1 : -1; wheel = Math.sign(wheel) === dir ? wheel + dir : dir; // three notches the same way make one step
-    if (Math.abs(wheel) >= 3) { wheel = 0; zoomStep(dir < 0); }
+    wheel = e.deltaY < 0 ? wheel + 1 : 0; if (wheel >= 3 && pick < 0) { wheel = 0; back(); }
   }, { passive: false });
-  addEventListener('keydown', (e) => { if (e.key === 'Escape' && on && pick < 0 && !ppick && !(office().newFloor && office().newFloor.isOpen())) { if (flatEl) back(); else if (mode === 'peer') setMode('city'); else if (mode === 'city') setMode('home'); else back(); } });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && on && pick < 0 && !(office().newFloor && office().newFloor.isOpen())) back(); });
   addEventListener('resize', () => { if (on) size(); });
 
   // The room says how far out the camera is; at the limit the building takes over.
@@ -769,40 +503,33 @@ body.embed #floors { display: none !important; }`;
     if (!on && armed && z >= 0.985 && !busy()) show(true);
     else if (on && pick < 0 && busy()) { armed = false; show(false); }
   }, 180);
-  // Asked for by hand (the Floors or Buildings button): whatever is open over the room closes first, or the rule above would shut this again at once.
+  // Asked for by hand (the Floors button): whatever is open over the room closes first, or the rule above would shut this again at once.
   const clear = () => { const o = office(), root = document.documentElement; if (document.querySelector('#panel.open') && o.select) o.select(null); const x = document.querySelector('#inbox.show [data-close]'); if (x) x.click(); if (document.querySelector('#cards.show') && o.closeCard) o.closeCard(); root.classList.remove('reqs-open'); document.querySelectorAll('.psheet.on').forEach((s) => s.classList.remove('on')); };
   // Sent here from a floor that is turned off (floor-off.mjs): open the building, say which floor is off.
-  const offHash = /^#(?:floors(?:-off=(\d+))?|city)$/.exec(location.hash), toCity = location.hash === '#city'; // #city: the Buildings view (from a building of yours elsewhere: back.js)
+  const offHash = /^#floors(?:-off=(\d+))?$/.exec(location.hash);
   if (offHash) {
     const go = (n = 0) => {
       const o = office(); if (!o.ready || !o.api) { if (n < 75) setTimeout(() => go(n + 1), 200); return; }
       history.replaceState(null, '', location.pathname + location.search);
       show(true);
-      if (toCity) { let n = 0; const c = () => { if (window.office.floors.view('city') !== 'city' && n++ < 20) setTimeout(c, 250); }; c(); }
       const f = FLOORS.find((x) => x.port === offHash[1]);
       if (f) setTimeout(() => say(`${esc(f.name)} is turned off. Join another floor, or turn it on with ⏻.`), 600);
     };
     go();
   }
-  window.office && (window.office.floors = { show: () => { if (!on) clear(); show(true); }, hide: back, refresh: pollCity, view: (m, id) => { if (m && city) { const b = city.list.findIndex((t) => t.b.id === id); setMode(m === 'peer' && b < 0 ? 'city' : m, b); } return mode; } }); // for tests, and for the Connections sheet
+  window.office && (window.office.floors = { show: () => { if (!on) clear(); show(true); }, hide: back }); // for the Floors button, the phone's tab and tests
 }
 
 // ---------------------------------------------------------------- the top bar on a computer
-// Floors and Buildings are one click away in the bar; Voice, Connections and the superadmin's chat live under More,
-// as on the phone. (The other files add their own buttons to the bar; they are moved as they appear.)
+// Floors is one click away in the bar; Voice and the superadmin's chat live under More, as on the phone.
+// (The other files add their own buttons to the bar; they are moved as they appear.)
 (() => {
-  const root = document.documentElement;
-  if (root.classList.contains('phone') || window.__GUEST__) return;
+  if (document.documentElement.classList.contains('phone')) return;
   const tools = document.querySelector('.tools'), more = document.getElementById('more'), moreBtn = document.getElementById('btn-more');
   if (!tools || !more || !moreBtn) return;
-  const fl = () => (window.office || {}).floors;
-  const add = (id, text, title, fn) => { const b = document.createElement('button'); b.type = 'button'; b.id = id; b.textContent = text; b.title = title; b.onclick = fn; tools.insertBefore(b, moreBtn); return b; };
-  add('btn-floors', 'Floors', 'The whole building: every floor and who is working', () => { const f = fl(); if (f) { f.show(); f.view('home'); } });
-  const city = add('btn-city', 'Buildings', 'The other buildings (other computers that run an office)', () => { const f = fl(); if (!f) return; f.show(); let n = 0; const go = () => { if (f.view('city') !== 'city' && n++ < 12) setTimeout(go, 250); }; go(); });
-  city.hidden = true;
-  const ORDER = ['btn-chat', 'btn-voice', 'btn-peers'];
+  const b = document.createElement('button'); b.type = 'button'; b.id = 'btn-floors'; b.textContent = 'Floors'; b.title = 'The whole building: every floor and who is working';
+  b.onclick = () => { const f = (window.office || {}).floors; if (f) f.show(); }; tools.insertBefore(b, moreBtn);
+  const ORDER = ['btn-chat', 'btn-voice'];
   const move = () => { for (const id of [...ORDER].reverse()) { const b = document.getElementById(id); if (b && b.parentNode === tools) more.insertBefore(b, more.firstElementChild); } };
   move(); new MutationObserver(move).observe(tools, { childList: true });
-  const look = async (n = 0) => { const o = window.office || {}; if (!o.api) { if (n < 40) setTimeout(() => look(n + 1), 400); return; } try { const d = await o.api('/api/buildings'); city.hidden = !((d.buildings || []).length); } catch { if (n < 6) setTimeout(() => look(n + 1), 5000); } }; // a busy computer answers late: ask again a few times
-  look(); setInterval(look, 60000);
 })();

@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""team-worker: start one fresh worker for one job of a jobs floor (docs/jobs.md). team-starter calls it for every
+ready job; by hand it is for trying one job, or for seeing what a worker would be told.
+
+  team-worker start <job id> [--floor DIR] [--dry]
+        claim the job (ready -> running, attempts + 1), record the run in `runs`, and start a new session for it in a
+        terminal named j<id>-<floor key>. --dry prints the command and the first message and starts nothing.
+
+The floor is found as team-jobs finds it (--floor, TEAM_DIR, the floor folder this runs in). Only a `ready` job gets
+a worker, and never while a terminal with its name is still open.
+
+What the worker gets:
+  - The runtime, model and level of the job's own columns, else the floor's (`jobs.defaults`, or `jobs.check` for a
+    check) in team.json. The command line is team-start's for that runtime (`runtimes`, the account's environment,
+    each CLI's own model and level flags), with three differences: a worker has no persona, so `--agent NAME` is left
+    out; every session is new; and the terminal is not kept (`hc run` without --keep), so that when the program is
+    lost the terminal ends and the starter puts the job back, instead of a shell that looks like a worker.
+  - The house rules, <floor>/RULES.md. Claude Code takes them as `--append-system-prompt`, so they hold for the whole
+    session and are not a message the worker can scroll away from; any other CLI gets them at the top of its first
+    message. No rules file, no worker.
+  - A first message built from the job: goal, why, done when, its notes, questions and answers, child jobs, the
+    limits and how much of them is used, how fast or thorough to be, where the board is and the few SQL statements a
+    worker needs. A check gets the judged job's goal, claims, pull request and notes, and what the board's merge rule
+    for that repo says. The text is <floor>/worker.md or check.md when the floor has its own, else the repo's
+    teams/jobs/worker.md and check.md; {name} in it is filled in from the job.
+  - Claude Code sessions get a session id chosen here (`--session-id`), written in `runs.session`: the starter reads
+    what the session spends from its transcript. A CLI that takes no first message on its command line gets it typed
+    in through the outbox once it is up.
+The office sees the worker through the floor's temps.json (one entry with "worker": true, written before the session
+starts so there is never a paid session nobody tracks).
+
+Exit codes: 0 started (or --dry printed), 1 refused or failed; then the job is `ready` again and the run says why."""
+import json, os, re, shlex, subprocess, sys, time, uuid
+sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import teamlib as L
+J = L.tool("team-jobs"); Problem = J.Problem
+HOME = L.HOME; HC = L.HC
+OWNER = "__OWNER__"; TOKEN = "__" + "OWNER__"   # the installer writes the owner's name in OWNER; TOKEN stays the placeholder
+NOTES_MAX = 6000    # characters of earlier notes a first message carries (the newest; the rest is one SELECT away)
+WORD = re.compile(r"(?!-)[A-Za-z0-9._:/@+-]{1,100}")   # a model or a level, as team-start takes them
+PLAIN = re.compile(r"[A-Za-z0-9._:/@#?=&%+~-]*")       # what may sit inside '...' in the SQL the message shows
+
+def sh(*a, **k):
+    try: return subprocess.run(a, capture_output=True, text=True, **k)
+    except Exception as e: return subprocess.CompletedProcess(a, 1, "", str(e))
+
+# ---------------------------------------------------------------- terminals
+def worker_name(job_id, key): return f"j{int(job_id)}-{key}"
+def job_of(name, key):
+    """The job id in a worker's terminal name on the floor with this key, or None when the name is not one."""
+    m = re.fullmatch(rf"j(\d+)-{re.escape(key)}", str(name or ""))
+    return int(m.group(1)) if m else None
+def terminals():
+    """{name: terminal} of every named terminal Herdr knows, finished ones too; None when Herdr cannot be asked (then
+    nothing is known, which is not the same as nothing running)."""
+    r = sh(HC, "ls", "--all", "--json", timeout=20)
+    try: return {t["name"]: t for t in json.loads(r.stdout)["terminals"] if t.get("name")}
+    except Exception: return None
+def live(t): return bool(t) and t.get("state") == "live"
+def status(t):
+    """What the program in the terminal says it is doing: working, blocked, idle, done, error, or '' when it never said."""
+    s = (t or {}).get("status")
+    return str((s.get("state") if isinstance(s, dict) else s) or "")
+
+# ---------------------------------------------------------------- the floor's files
+def repo_file(rel):
+    """A file of the agent-office repo: the one this tool runs from, else the one the installer recorded."""
+    here = os.path.dirname(os.path.realpath(__file__)); cands = [os.path.dirname(here)]
+    try: cands.append(open(f"{here}/.agent-office-repo").read().strip())
+    except Exception: pass
+    try: cands.append(json.load(open(f"{HOME}/.omniloy-office/install.json"))["repo"])
+    except Exception: pass
+    return next((f"{c}/{rel}" for c in cands if c and os.path.isfile(f"{c}/{rel}")), None)
+def floor_text(d, name):
+    """(path, text) of a file every worker of this floor gets: the floor's own, else the repo's teams/jobs one."""
+    f = f"{d}/{name}" if os.path.isfile(f"{d}/{name}") else repo_file(f"teams/jobs/{name}")
+    if not f: raise Problem(f"{L.short(d)} has no {name} and the agent-office repo was not found: copy teams/jobs/{name} there")
+    text = open(f, encoding="utf-8").read().replace(TOKEN, OWNER).strip()
+    if not text: raise Problem(f"{L.short(f)} is empty")
+    return f, text
+
+# ---------------------------------------------------------------- the first message
+def cut(s, n): s = " ".join(str(s or "").split()); return s if len(s) <= n else s[:n - 1] + "…"
+def when(s): return str(s or "")[5:16].replace("T", " ")
+def claims(text):
+    lines = [l.strip().lstrip("-*• ").strip() for l in str(text or "").splitlines()]
+    return "\n".join(f"- {l}" for l in lines if l) or "- (no claims were written: say in a note what you took as done)"
+def embed(v): v = str(v or ""); return v if PLAIN.fullmatch(v) else ""
+def history(db, job, subject):
+    """What the board already holds for this job, as text; '' for a job nobody has worked on."""
+    out = []
+    def notes(j, title):
+        rows = db.execute("SELECT * FROM notes WHERE job = ? ORDER BY id DESC", (j["id"],)).fetchall()
+        keep, size = [], 0
+        for r in rows:
+            line = f'[{when(r["at"])} {r["by"] or "?"}] {str(r["text"]).strip()}'
+            if keep and size + len(line) > NOTES_MAX: break
+            keep.append(line); size += len(line)
+        if not keep: return
+        out.append(title + (f" (the newest {len(keep)} of {len(rows)}; the rest: SELECT at, by, text FROM notes WHERE job = {j['id']})" if len(keep) < len(rows) else "") + ":")
+        out.extend(reversed(keep))
+    def asked(j, title):
+        rows = db.execute("SELECT * FROM questions WHERE job = ? ORDER BY id", (j["id"],)).fetchall()
+        if not rows: return
+        out.append(title + ":")
+        for q in rows:
+            ans = f'answered by {q["answered_by"] or "?"}: {str(q["answer"]).strip()}' if q["answer"] is not None else "not answered yet"
+            out.append(f'[{when(q["at"])} {q["kind"]}] {str(q["text"]).strip()} -> {ans}')
+    if job["kind"] == "check":
+        verdicts = db.execute("SELECT * FROM finished WHERE job = ? ORDER BY id", (subject["id"],)).fetchall()
+        if verdicts:
+            out.append("Earlier verdicts on this job:")
+            out.extend(f'[{when(v["at"])}] {v["verdict"]}: {str(v["summary"]).strip()}' for v in verdicts)
+        notes(subject, "The worker's notes"); asked(subject, "Questions on the job and their answers")
+        notes(job, "Notes of an earlier check on this round"); asked(job, "Your own questions and their answers")
+    else:
+        if job["attempts"] or job["rounds"]:
+            out.append(f'A worker was started on this job {job["attempts"]} time(s) before you' + (f', and the check has sent it back {job["rounds"]} time(s)' if job["rounds"] else "") + ".")
+        asked(job, "Questions and their answers"); notes(job, "Notes")
+        kids = db.execute("SELECT * FROM jobs WHERE parent = ? AND kind != 'check' ORDER BY id", (job["id"],)).fetchall()
+        if kids:
+            out.append("The pieces this job was split into (their notes: SELECT at, by, text FROM notes WHERE job = <id>):")
+            out.extend(f'#{k["id"]} "{k["label"]}" {k["state"]}' + (f': {str(k["result"]).strip()}' if k["result"] else "") + (f' ({k["pr"]})' if k["pr"] else "") for k in kids)
+    return ("On the board for this job already:\n" + "\n".join(out)) if out else ""
+def message(d, t, db, job, name, claude=True):
+    """The first message of the worker `name` on `job` (a row of jobs)."""
+    cfg = J.settings(t); check = job["kind"] == "check"
+    subject = db.execute("SELECT * FROM jobs WHERE id = ?", (job["parent"],)).fetchone() if check else job
+    if subject is None: raise Problem(f'job {job["id"]} is a check with no job to judge (its parent)')
+    rules_at, _ = floor_text(d, "RULES.md"); _, tpl = floor_text(d, "check.md" if check else "worker.md")
+    lt, lm = J.limits(job, cfg)
+    lim = (f"{J.span(lt)} of work" if lt > 0 else "no limit on time") + " and " + (f"{J.usd(lm)}" if lm > 0 else "no limit on spending") + " for the whole job"
+    lim += f'; so far it has used {J.span(job["spent_s"])} and {J.usd(job["spent_usd"])}.'
+    if lt > 0 or lm > 0:
+        lim += (f" You are told at half, at 80% and at the limit. Five minutes after the limit this session is stopped and {OWNER} is asked whether to go on, "
+                "so if the job will not fit, split it or say so early.")
+    if not claude and lm > 0: lim += " On this runtime what a session spends cannot be read, so only the time limit is enforced."
+    pace = {"quick": "quick. Take the fastest sound route and leave polish out.",
+            "thorough": "thorough. Take the time to get it right and to see each claim hold by running the real thing."}.get(job["pace"], str(job["pace"]))
+    facts = [f"Repo: {subject['repo']}" if subject["repo"] else "", f"Card: {subject['card']}" if subject["card"] else "",
+             f"Pull request: {subject['pr']}" if subject["pr"] else ""]
+    risky = merge = ""
+    if not check and job["risky"]:
+        planned = db.execute("SELECT 1 FROM questions WHERE job = ? AND kind = 'plan' AND answer IS NOT NULL", (job["id"],)).fetchone()
+        risky = (f"This job is marked risky. Your plan was put to {OWNER} and the answer is below: work within it, and ask again before going beyond it." if planned else
+                 f"This job is marked risky: it touches something that is hard to undo. Before you change anything, write your plan as a question "
+                 f"for {OWNER} (the question statement below, with the kind 'plan') and end. The job runs again when the answer is on the board.")
+    if check:
+        rule = db.execute("SELECT * FROM rules WHERE key = ?", (f"merge:{subject['repo']}",)).fetchone() if subject["repo"] else None
+        if rule is not None and rule["value"] == "verified":
+            merge = (f"Merging: the board's rule for {subject['repo']} is `verified`" + (f' ({OWNER}\'s word: "{cut(rule["said"], 200)}")' if rule["said"] else "")
+                     + ", so a passed check stands in for the approval. When every claim holds, merge the pull request yourself and then write the pass. "
+                       "If it cannot be merged, that is a finding and the verdict is fail.")
+        else: merge = f"Merging: a pass goes to {OWNER}, who approves and merges. You do not merge."
+    vals = {"id": job["id"], "judged": subject["id"], "label": subject["label"], "floor": t.get("name") or os.path.basename(d), "worker": name,
+            "rules": L.short(rules_at), "goal": str(subject["goal"]).strip(), "why": str(subject["why"]).strip() or "(no reason was written)",
+            "done_when": claims(subject["done_when"]), "facts": "\n".join(x for x in facts if x), "risky": risky, "merge": merge, "pace": pace,
+            "limits": lim, "history": history(db, job, subject), "db": L.short(J.path(d)),
+            "repo": embed(subject["repo"]), "card": embed(subject["card"]), "pr": embed(subject["pr"])}
+    text = re.sub(r"\{(\w+)\}", lambda m: str(vals[m.group(1)]) if m.group(1) in vals else m.group(0), tpl)   # one pass: a goal with {id} in it stays as written
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+# ---------------------------------------------------------------- the command line
+def no_agent(argv):
+    """The runtime's command without its persona (`--agent NAME`): a worker has none."""
+    out, skip = [], False
+    for x in argv:
+        if skip: skip = False; continue
+        if x == "--agent": skip = True; continue
+        if x.startswith("--agent="): continue
+        out.append(x)
+    return out
+def launch(d, t, job, name, first_of, rules=None):
+    """How this job's worker is started: {runtime, model, argv, env, session, typein, labels}. first_of(claude) gives
+    the first message. Starts nothing."""
+    cfg = J.settings(t); base = cfg["check" if job["kind"] == "check" else "defaults"]; rts = t.get("runtimes") or {}
+    rtk = job["runtime"] or base.get("runtime") or "claude"
+    if rtk not in rts: raise Problem(f'job {job["id"]}: this floor has no runtime {rtk!r}; its runtimes are: {", ".join(rts) or "none"} (team.json `runtimes`)')
+    rt = rts[rtk]; TS = L.tool("team-start")
+    kind = "check" if job["kind"] == "check" else "work"; rules = rules or {}   # `rules` rows of the board: model:work, model:check, effort:work, effort:check
+    model, effort = job["model"] or rules.get(f"model:{kind}") or base.get("model") or "", job["effort"] or rules.get(f"effort:{kind}") or base.get("effort") or ""
+    for k, v in (("model", model), ("effort", effort)):
+        if v and not WORD.fullmatch(str(v)): raise Problem(f'job {job["id"]}: {k} {v!r}: letters, digits and . _ : / @ + - only')
+    slug = f'job-{job["id"]}'
+    argv = no_agent([s.replace("{slug}", slug).replace("{teamDir}", d) for s in rt["argv"]])
+    argv = TS.with_choice(argv, {"herdrName": name, "slug": slug, "harness": {rtk: {k: v for k, v in (("model", model), ("effort", effort)) if v}}}, rtk, rt, d)
+    if not model and "--model" in argv[1:-1]: model = argv[argv.index("--model", 1) + 1]   # the runtime's own
+    _, rules = floor_text(d, "RULES.md"); claude = not rt.get("promptFromFile"); first = first_of(claude)
+    sid = typein = None
+    if claude:   # Claude Code: the rules ride on the system prompt, the session id is ours (its transcript says what it spends)
+        sid = str(uuid.uuid4()); argv += ["--append-system-prompt", rules, "--session-id", sid, first]
+    else:        # any other CLI: the rules lead its first message, passed the way the runtime says
+        first = f"The house rules of this floor:\n\n{rules}\n\n---\n\n{first}"
+        if rt.get("firstMessage") == "type": typein = first
+        else: argv += [rt["promptFlag"], first] if rt.get("promptFlag") else [first]
+    cenv, argv = L.context_env_argv(t, {}, argv)
+    exe = TS.program(argv[0])
+    if not exe: raise Problem(f'job {job["id"]}: {argv[0]} is not installed (not on PATH, nor in the usual npm, nvm, bun or uv folders)')
+    space = TS.space_of(t); prefix = t.get("tabPrefix", "team-")
+    labels = (["--label", f"herdr.space={space}"] if space else []) + ["--label", f"herdr.tab={prefix}{name}", "--label", f"team.persona={slug}",
+              "--label", f"team.runtime={rtk}", "--label", "team.temp=1", "--label", "team.worker=1", "--label", f'team.job={job["id"]}']
+    return {"runtime": rtk, "model": model, "argv": [exe, *argv[1:]], "env": [f"TEAM_DIR={d}", *TS.env_of(rt), *cenv], "session": sid, "typein": typein,
+            "labels": labels, "rules": rules, "first": first, "tab": f"{prefix}{name}"}
+def hc_run(d, name, plan):
+    """team-start's `hc run`, without --keep: a person's terminal keeps a shell when its program is lost, but a worker's
+    must end with it, or a dead worker would look alive and the job would never be put back."""
+    return [HC, "run", "--bg", "--no-parent", "--name", name, "--cwd", d, *plan["labels"], "--", "env", *plan["env"], *plan["argv"]]
+
+# ---------------------------------------------------------------- temps.json: how the office sees workers
+def entry(job, name, runtime, at):
+    return {"herdrName": name, "slug": f'job-{job["id"]}', "name": job["label"], "role": "worker", "temp": True, "worker": True, "job": job["id"],
+            "kind": job["kind"], "runtime": runtime, "state": "working", "hiredAt": at, "task": cut(job["goal"], 140)}
+def temps_set(d, want):
+    """Make the floor's worker entries exactly `want` ({herdrName: entry}); every other entry (a hired temp) is left as it
+    is, in its place. Same lock and atomic write as team-temp and team-start. False when temps.json cannot be read: it
+    is never replaced then."""
+    with L.Locked(f"{d}/.temps"):
+        try: cur = L.read(f"{d}/temps.json", [])
+        except L.Unreadable as e: print(f"{e}; the worker entries were not updated", file=sys.stderr); return False
+        if not isinstance(cur, list): return False
+        mine = {x.get("herdrName"): x for x in cur if isinstance(x, dict) and x.get("worker") is True}
+        new = [x for x in cur if not (isinstance(x, dict) and x.get("worker") is True)]
+        new += [{**e, "hiredAt": (mine.get(n) or e)["hiredAt"]} for n, e in want.items()]
+        if new != cur: L.save(f"{d}/temps.json", new, indent=2)
+    return True
+def temps_put(d, e):
+    """Add or replace one worker entry, keeping the others."""
+    with L.Locked(f"{d}/.temps"):
+        try: cur = L.read(f"{d}/temps.json", [])
+        except L.Unreadable as x: print(f"{x}; the worker entry was not written", file=sys.stderr); return False
+        if not isinstance(cur, list): return False
+        L.save(f"{d}/temps.json", [x for x in cur if not (isinstance(x, dict) and x.get("worker") is True and x.get("herdrName") == e["herdrName"])] + [e], indent=2)
+    return True
+def temps_drop(d, name):
+    with L.Locked(f"{d}/.temps"):
+        try: cur = L.read(f"{d}/temps.json", [])
+        except L.Unreadable: return False
+        if not isinstance(cur, list): return False
+        new = [x for x in cur if not (isinstance(x, dict) and x.get("worker") is True and x.get("herdrName") == name)]
+        if new != cur: L.save(f"{d}/temps.json", new, indent=2)
+    return True
+
+# ---------------------------------------------------------------- start
+def ready_to_type(t): return live(t) and status(t) in ("idle", "done", "") and time.time() * 1000 - (t.get("created_ms") or 0) > 6000
+def start(d, job_id, dry=False, wait=True, terms=None, say=print):
+    """Claim job `job_id` of the floor in folder `d` and start its worker. Returns {worker, run, runtime, session}.
+    Raises Problem when it cannot; the job is then as it was (ready), and a start that failed is a closed run."""
+    t = J.team(d)
+    if t.get("mode") != "jobs": raise Problem(f'{L.short(d)} is not a jobs floor (its team.json has no "mode": "jobs")')
+    db = J.connect(d); key = J.floor_key(d)
+    job = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    if job is None: raise Problem(f"no job {job_id} on {L.short(J.path(d))}")
+    if job["state"] != "ready": raise Problem(f'job {job_id} is {job["state"]}: only a ready job gets a worker')
+    name = worker_name(job_id, key)
+    if terms is None: terms = terminals()
+    if terms is None: raise Problem("Herdr cannot be asked which terminals exist (hc ls): nothing was started")
+    old = terms.get(name); ours = db.execute("SELECT 1 FROM runs WHERE worker = ?", (name,)).fetchone() is not None
+    if live(old): raise Problem(f"a terminal named {name} is still open" + (": the job's last worker, which the starter closes once it is idle" if ours else ", and it is not one this tool started"))
+    if old and not ours: raise Problem(f"a finished terminal named {name} exists that this tool did not start: remove it (hc rm {name}) or rename it")
+    rules = {r["key"]: str(r["value"]).strip() for r in db.execute("SELECT key, value FROM rules WHERE key LIKE 'model:%' OR key LIKE 'effort:%'")}
+    plan = launch(d, t, job, name, lambda claude: message(d, t, db, job, name, claude), rules)
+    cmd = hc_run(d, name, plan)
+    if dry:
+        shown = [f"<the house rules, {len(plan['rules'])} characters>" if x == plan["rules"] else "<the first message, below>" if x == plan["first"] else x for x in cmd]
+        say(f'job {job_id} "{job["label"]}" ({job["kind"]}) -> {name} on {plan["runtime"]}' + (f', model {plan["model"]}' if plan["model"] else "") + ": nothing started (--dry)")
+        say("command:\n  " + " ".join(shlex.quote(x) for x in shown))
+        say("first message" + (" (typed in once the session is up)" if plan["typein"] else "") + ":\n" + plan["first"])
+        return {"worker": name, "run": None, "runtime": plan["runtime"], "session": plan["session"]}
+    at = J.now()
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        got = db.execute("UPDATE jobs SET state = 'running', worker = ?, attempts = attempts + 1, started_at = COALESCE(started_at, ?) WHERE id = ? AND state = 'ready'", (name, at, job_id)).rowcount
+        run = db.execute("INSERT INTO runs(job, worker, session, runtime, model, started_at) VALUES (?, ?, ?, ?, ?, ?)",
+                         (job_id, name, plan["session"] or "", plan["runtime"], plan["model"], at)).lastrowid if got == 1 else None
+        db.execute("COMMIT")
+    except Exception:
+        db.execute("ROLLBACK"); raise
+    if run is None: raise Problem(f"job {job_id} is no longer ready: someone else took it")
+    temps_put(d, entry(job, name, plan["runtime"], at))   # listed before the paid session starts: never one nobody tracks
+    L.forget(name)                                        # nothing queued for the job's last worker reaches this one
+    if old: sh(HC, "rm", name)                            # our own finished terminal would keep the name
+    r = sh(*cmd, timeout=120)
+    if r.returncode and not live((terminals() or {}).get(name)):
+        why = (r.stderr or r.stdout).strip()[:300] or f"hc exit {r.returncode}"
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("UPDATE jobs SET state = 'ready', worker = '', attempts = attempts - 1 WHERE id = ? AND state = 'running' AND worker = ?", (job_id, name))
+        db.execute("UPDATE runs SET ended_at = ?, ended_why = 'not started' WHERE id = ?", (J.now(), run))
+        db.execute("COMMIT")
+        temps_drop(d, name)
+        raise Problem(f"job {job_id}: its worker did not start ({why}); the job is ready again")
+    if plan["typein"]:   # a CLI that takes no first message on its command line: through the outbox, once it is up
+        L.enqueue(name, plan["typein"], "team-worker")
+        for _ in range(40 if wait else 0):
+            time.sleep(1.5)
+            if ready_to_type((terminals() or {}).get(name)): L.send_queued(name); break
+    if os.access(f"{L.BIN}/herdr-app", os.X_OK):   # the tab carries the job's label, as the office does
+        if wait: time.sleep(1.5)
+        sh(f"{L.BIN}/herdr-app", "do", "tab.rename", json.dumps({"id": plan["tab"], "name": f'{job["label"]} · job {job_id}'}), timeout=20)
+    say(f'job {job_id} "{job["label"]}" ({job["kind"]}): worker {name} started on {plan["runtime"]}' + (f', model {plan["model"]}' if plan["model"] else ""))
+    return {"worker": name, "run": run, "runtime": plan["runtime"], "session": plan["session"]}
+
+def main(a):
+    if not a or a[0] in ("-h", "--help", "help"): print(__doc__); return 0
+    if a[0] != "start": raise Problem(f"team-worker {a[0]}: not a command (start; --help says more)")
+    given, dry, pos, rest, i = None, False, [], a[1:], 0
+    while i < len(rest):
+        if rest[i] == "--floor":
+            if i + 1 >= len(rest): raise Problem("--floor needs a folder")
+            given = rest[i + 1]; i += 2
+        elif rest[i] == "--dry": dry = True; i += 1
+        elif rest[i].startswith("--"): raise Problem(f"team-worker start takes no {rest[i]} (--help)")
+        else: pos.append(rest[i]); i += 1
+    if len(pos) != 1 or not pos[0].lstrip("#").isdigit(): raise Problem("usage: team-worker start <job id> [--floor DIR] [--dry]")
+    start(J.floor_dir(given), int(pos[0].lstrip("#")), dry=dry)
+    return 0
+
+if __name__ == "__main__":
+    try: sys.exit(main(sys.argv[1:]))
+    except Problem as e: print(f"team-worker: {e}", file=sys.stderr); sys.exit(1)

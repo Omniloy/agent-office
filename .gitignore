@@ -9,3 +9,4 @@ __pycache__/
 
 # agents' own working copies (Claude Code worktrees)
 .claude/worktrees/
+.token-*
