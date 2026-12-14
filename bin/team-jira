@@ -182,22 +182,41 @@ elif c == "board":
     #   team-jira board ID                      {"id", "name", "type", "columns": [{"name", "statuses": [{"name", "category"}]}]}:
     #                                           the board's columns in its own order, each with the statuses mapped to it
     #                                           (category: new | indeterminate | done). Two requests.
-    #   team-jira board ID cards '<JQL>' [max]  the cards of the board that match, in the JQL's order: a first line
+    #                                           Also "me" (the account this tool signs in as) and "review" (the ids of
+    #                                           the fields that name a reviewer: a user field with "review" in its name),
+    #                                           when Jira gives them: what `cards --mine` takes.
+    #   team-jira board ID cards '<JQL>' [max] [--mine ACCOUNT [--review FIELD,FIELD]]
+    #                                           the cards of the board that match, in the JQL's order: a first line
     #                                           "total<TAB>N" (every match, not only the ones printed), then one line per
-    #                                           card as `search` prints it
+    #                                           card as `search` prints it. With --mine a column comes before the summary:
+    #                                           `assignee` when the card is assigned to that account, `reviewer` when one
+    #                                           of the review fields names it, else empty.
     if len(a) < 2: sys.exit("usage: team-jira board PROJECT | team-jira board ID | team-jira board ID cards '<JQL>' [max]")
     if not a[1].isdigit():
         r = req("GET", f"/rest/agile/1.0/board?projectKeyOrId={urllib.parse.quote(a[1])}&maxResults=50")
         print(json.dumps({"boards": [{"id": b.get("id"), "name": b.get("name", ""), "type": b.get("type", "")} for b in r.get("values", [])]}, ensure_ascii=False))
     elif len(a) > 2:
-        if a[2] != "cards" or len(a) < 4: sys.exit("usage: team-jira board ID cards '<JQL>' [max]")
+        flag = {}
+        for k in ("--mine", "--review"):
+            if k in a:
+                i = a.index(k); flag[k] = a[i + 1] if i + 1 < len(a) else ""; del a[i:i + 2]
+        if a[2] != "cards" or len(a) < 4: sys.exit("usage: team-jira board ID cards '<JQL>' [max] [--mine ACCOUNT [--review FIELD,FIELD]]")
+        mine = flag.get("--mine") or ""; review = [x for x in (flag.get("--review") or "").split(",") if _re.fullmatch(r"customfield_\d+", x)] if mine else []
+        def role(f):   # what the signed-in person is to this card
+            if not mine: return None
+            if ((f.get("assignee") or {}).get("accountId") or "") == mine: return "assignee"
+            for k in review:
+                v = f.get(k); v = v if isinstance(v, list) else [v]
+                if any(isinstance(u, dict) and u.get("accountId") == mine for u in v): return "reviewer"
+            return ""
         want = int(a[4]) if len(a) > 4 else 50; got = 0; total = None; lines = []
         while got < want:
-            q = urllib.parse.urlencode({"jql": a[3], "fields": "summary,status,issuetype,labels", "startAt": got, "maxResults": min(100, want - got)})
+            q = urllib.parse.urlencode({"jql": a[3], "fields": ",".join(["summary,status,issuetype,labels"] + (["assignee"] + review if mine else [])), "startAt": got, "maxResults": min(100, want - got)})
             r = req("GET", f"/rest/agile/1.0/board/{a[1]}/issue?{q}"); page = r.get("issues", [])
             if total is None and isinstance(r.get("total"), int): total = r["total"]
             for i in page:
-                f = i["fields"]; lines.append(f'{i["key"]}\t{f["status"]["name"]}\t{f["issuetype"]["name"]}\t{",".join(f.get("labels") or [])}\t{(f.get("summary") or "").replace(chr(9), " ")}')
+                f = i["fields"]; r = role(f)
+                lines.append(f'{i["key"]}\t{f["status"]["name"]}\t{f["issuetype"]["name"]}\t{",".join(f.get("labels") or [])}\t' + ("" if r is None else r + "\t") + (f.get("summary") or "").replace(chr(9), " "))
             got += len(page)
             if not page or (total is not None and got >= total): break
         print(f"total\t{total if total is not None else len(lines)}")
@@ -207,5 +226,11 @@ elif c == "board":
         names = {str(s.get("id")): (s.get("name", ""), ((s.get("statusCategory") or {}).get("key") or "")) for s in req("GET", "/rest/api/3/status")}
         cols = [{"name": col.get("name", ""), "statuses": [{"name": names[str(st.get("id"))][0], "category": names[str(st.get("id"))][1]} for st in col.get("statuses") or [] if str(st.get("id")) in names]}
                 for col in (b.get("columnConfig") or {}).get("columns") or []]
-        print(json.dumps({"id": b.get("id"), "name": b.get("name", ""), "type": b.get("type", ""), "columns": cols}, ensure_ascii=False))
+        who = {}   # who signs in here and which fields name a reviewer: the wall puts that person's cards first. Without them the board still shows.
+        try:
+            who["me"] = str(req("GET", "/rest/api/3/myself").get("accountId") or "")
+            who["review"] = [f["id"] for f in req("GET", "/rest/api/3/field") if "review" in str(f.get("name") or "").lower() and str(f.get("id") or "").startswith("customfield_")
+                             and ((f.get("schema") or {}).get("type") == "user" or ((f.get("schema") or {}).get("type") == "array" and (f.get("schema") or {}).get("items") == "user"))]
+        except (SystemExit, Exception): who = {}
+        print(json.dumps({"id": b.get("id"), "name": b.get("name", ""), "type": b.get("type", ""), "columns": cols, **who}, ensure_ascii=False))
 else: print(__doc__); sys.exit(1)

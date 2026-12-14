@@ -6,7 +6,9 @@
 //   GET /api/wall?project=&view=   { mode, board, choices, columns, at, stale, error }
 //     board    { project, name, key, source: jira | local | jobs, view, views: [{id, label}], title }
 //     choices  [{ project, name, key, source }]: the boards this floor can put on the wall
-//     columns  [{ name, group, statuses, done, total, cards: [{ key, title, status, type, url, job, tone }] }]
+//     columns  [{ name, group, statuses, done, total, cards: [{ key, title, status, type, url, job, tone, mine }] }]
+//              mine: what the person who signs in to Jira here is to the card: assignee | reviewer | ''. In every
+//              column their cards come first, then the ones they review, then the rest in the board's order.
 //              job: the label of the job a worker has on that card now; tone: working | waiting | approval
 //     at       when the cards were last read (ms); stale: that read is the last good one, a newer one failed
 //     error    '' or one plain line saying why the board could not be read
@@ -42,6 +44,9 @@ const low = (s) => String(s || '').trim().toLowerCase();
 
 // One board as columns for the wall, from its pieces: `cols` [{name, statuses: [{name, category}]}] in the board's
 // order, `open` the cards not finished, `done` Map(column index -> {total, cards}) for the finished ones.
+const MINE = { assignee: 0, reviewer: 1 };
+// The reader's own cards first, then the ones they review, then the rest; inside each, the order the board gave.
+export const mineFirst = (cards) => cards.map((c, i) => [c, i]).sort((a, b) => (MINE[a[0].mine] ?? 2) - (MINE[b[0].mine] ?? 2) || a[1] - b[1]).map((x) => x[0]);
 export function assemble(cols, open, done = new Map()) {
   const out = [];
   cols.forEach((col, i) => {
@@ -53,26 +58,28 @@ export function assemble(cols, open, done = new Map()) {
       for (const c of open) { const l = by.get(low(c.status)); if (l) l.push(c); }
       const order = openSt.map((s, at) => ({ s, at })).sort((a, b) => (RANK.has(low(a.s.name)) ? RANK.get(low(a.s.name)) : 1000 + a.at) - (RANK.has(low(b.s.name)) ? RANK.get(low(b.s.name)) : 1000 + b.at)).map((x) => x.s);
       const used = order.filter((s) => by.get(low(s.name)).length);
-      if (openSt.length === 1 || !used.length || (used.length === 1 && low(used[0].name) === low(col.name))) out.push({ name: col.name, group: '', statuses: openSt.map((s) => s.name), done: false, total: used.reduce((n, s) => n + by.get(low(s.name)).length, 0), cards: used.flatMap((s) => by.get(low(s.name))) });
-      else for (const s of used) out.push({ name: s.name, group: col.name, statuses: [s.name], done: false, total: by.get(low(s.name)).length, cards: by.get(low(s.name)) });
+      if (openSt.length === 1 || !used.length || (used.length === 1 && low(used[0].name) === low(col.name))) out.push({ name: col.name, group: '', statuses: openSt.map((s) => s.name), done: false, total: used.reduce((n, s) => n + by.get(low(s.name)).length, 0), cards: mineFirst(used.flatMap((s) => by.get(low(s.name)))) });
+      else for (const s of used) out.push({ name: s.name, group: col.name, statuses: [s.name], done: false, total: by.get(low(s.name)).length, cards: mineFirst(by.get(low(s.name))) });
     }
     if (doneSt.length) {
       const d = done.get(i) || { total: 0, cards: [] };
       const name = openSt.length ? doneSt.slice(0, 2).map((s) => s.name).join(' / ') + (doneSt.length > 2 ? '…' : '') : col.name;
-      out.push({ name, group: openSt.length ? col.name : '', statuses: doneSt.map((s) => s.name), done: true, total: Math.max(d.total || 0, d.cards.length), cards: d.cards });
+      out.push({ name, group: openSt.length ? col.name : '', statuses: doneSt.map((s) => s.name), done: true, total: Math.max(d.total || 0, d.cards.length), cards: mineFirst(d.cards) });
     }
   });
   return out;
 }
 
 // `team-jira board ID cards` and `team-jira search` print a card per line: key, status, type, labels, summary.
-function cardLines(stdout) {
+// Asked with `--mine`, a column comes before the summary: assignee | reviewer | '' (what the signed-in person is to it).
+function cardLines(stdout, withMine = false) {
   let total = null; const cards = [];
   for (const line of String(stdout || '').split('\n')) {
     const [key, status, type, , ...rest] = line.split('\t');
     if (key === 'total' && /^\d+$/.test(status || '')) { total = Number(status); continue; }
     if (!KEY.test(key || '')) continue;
-    cards.push({ key, status: status || '', type: type || '', title: rest.join(' ') });
+    const mine = withMine && rest.length > 1 ? rest.shift() : '';
+    cards.push({ key, status: status || '', type: type || '', title: rest.join(' '), mine: mine === 'assignee' || mine === 'reviewer' ? mine : '' });
   }
   return { total: total == null ? cards.length : total, cards };
 }
@@ -108,20 +115,23 @@ export function createWall({ teamDir, jiraTool, boardTool, run, urlOf = () => ''
       const r = await run(jiraTool, ['board', String(id)], { timeout: 25000, env });
       let d = null; if (r.ok) { try { d = JSON.parse(r.stdout); } catch { /* not the tool's answer */ } }
       const cols = d ? columnsOf(d) : [];
-      if (cols.some((c) => c.statuses.length)) { b.cols = { name: oneLine(d.name), columns: cols }; b.colsAt = now(); }
+      if (cols.some((c) => c.statuses.length)) {
+        const me = /^[\w:-]{1,128}$/.test(String(d.me || '')) ? String(d.me) : '', review = (Array.isArray(d.review) ? d.review : []).filter((f) => /^customfield_\d+$/.test(String(f))).slice(0, 8);
+        b.cols = { name: oneLine(d.name), columns: cols, mine: me ? ['--mine', me, ...(review.length ? ['--review', review.join(',')] : [])] : [] }; b.colsAt = now();
+      }
       else if (!b.cols) throw new Error(r.ok ? 'Jira gave no columns for this board.' : `Jira could not be read: ${why(r, 'team-jira board failed')}`);
       else b.colsAt = now() - COLUMNS_TTL + 10 * RETRY; // the columns it had still serve: asked again in ten minutes
     }
-    const cols = b.cols.columns;
-    const ro = await run(jiraTool, ['board', String(id), 'cards', 'statusCategory != Done ORDER BY Rank ASC', String(OPEN_MAX)], { timeout: 40000, env });
+    const cols = b.cols.columns, mine = b.cols.mine || [];
+    const ro = await run(jiraTool, ['board', String(id), 'cards', 'statusCategory != Done ORDER BY Rank ASC', String(OPEN_MAX), ...mine], { timeout: 40000, env });
     if (!ro.ok) throw new Error(`Jira could not be read: ${why(ro, 'team-jira board cards failed')}`);
-    const open = cardLines(ro.stdout), done = new Map();
+    const open = cardLines(ro.stdout, mine.length > 0), done = new Map();
     await Promise.all(cols.map(async (col, i) => {
       const names = col.statuses.filter((s) => s.category === 'done').map((s) => `"${s.name.replace(/["\\]/g, '')}"`);
       if (!names.length) return;
-      const rd = await run(jiraTool, ['board', String(id), 'cards', `status in (${names.join(', ')}) ORDER BY statusCategoryChangedDate DESC`, String(DONE_SHOWN)], { timeout: 25000, env });
+      const rd = await run(jiraTool, ['board', String(id), 'cards', `status in (${names.join(', ')}) ORDER BY statusCategoryChangedDate DESC`, String(DONE_SHOWN), ...mine], { timeout: 25000, env });
       if (!rd.ok) throw new Error(`Jira could not be read: ${why(rd, 'team-jira board cards failed')}`);
-      done.set(i, cardLines(rd.stdout));
+      done.set(i, cardLines(rd.stdout, mine.length > 0));
     }));
     return { name: b.cols.name, columns: assemble(cols, open.cards, done), clipped: Math.max(0, open.total - open.cards.length) };
   });

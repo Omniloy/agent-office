@@ -48,6 +48,8 @@ step "team-worker: one fresh worker per job, its first message, the claim, the l
 step "team-starter: a job's whole life, checks, limits, ceilings, dry, the lead's daily restart" python3 -W ignore bin/tests/team-starter.test.py
 step "jobs mode in the older tools: no watchdog messages, workers are not temps" python3 -W ignore bin/tests/team-jobs-mode.test.py
 step "a jobs floor in the office: the board's API and owner-only writes, workers under their job's label, people or computers" python3 -W ignore bin/tests/office-jobs.test.py
+step "team-jira board: who reads it, which fields name a reviewer, whose each card is" python3 -W ignore bin/tests/team-jira-board.test.py
+step "office-floor on: people who left the floor while it was off are not started again" python3 -W ignore bin/tests/office-floor-left.test.py
 step "Slack drafts: Send hands the exact text to one agent, refused when nobody is free, sent and unsend, a second Send refused" python3 -W ignore bin/tests/team-draft-slack.test.py
 step "the drafts API: a Slack send answers who it was handed to" bash -c "cd offices/team-office && node --no-warnings drafts-api.test.mjs"
 step "the wall of a jobs floor: the tracked board by status (Jira board columns, local board, jobs), nobody's column, one Jira read for many polls, the reason when it fails, classic unchanged" python3 -W ignore bin/tests/office-wall.test.py

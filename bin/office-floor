@@ -8,6 +8,7 @@
   on   The floor's server starts again (office-restart, same page token), and every person who was working when it
        was turned off is resumed in their own conversation with a note saying the floor was shut down.
        Runs and scripts that were stopped are not started again (the list is printed).
+       Nor is anyone who left the floor while it was off (removed with team-person, or the floor moved to jobs).
 While off, a stand-in (~/.omniloy-office/team-office/floor-off.mjs, a few MB) answers on the port and sends whoever
 opens the floor to the building view of a running floor. `office-floor stand-ins` starts missing ones (office-up does).
 State: ~/.omniloy-team/floors-off.json. While a floor is off, office-up (the login job) and `office-restart all`
@@ -108,6 +109,10 @@ def people_names(team):
     try: names |= {x["herdrName"] for x in json.load(open(f"{team}/temps.json"))}
     except Exception: pass
     return names
+def left(parked, names):
+    """The parked people who are no longer on the floor (`names`: its people and temps now): they left while it was
+    off (team-person remove, a floor moved to jobs), so turning it on does not bring them back."""
+    return [p["name"] for p in parked if p.get("person") and p["name"] not in names]
 def on_floor(port, T):
     team, names = team_of(port), people_names(team_of(port))
     return [x for x in T if x.get("state") == "live" and x.get("name") and x["name"] not in NEVER
@@ -185,9 +190,10 @@ def turn_on(port):
     if team_people:  # everyone on the team: resumed in their newest conversation, in their Herdr space and tab
         r = sh("/usr/bin/python3", f"{BIN}/office-up", "--team", team_of(port), "--revive", ",".join(team_people), "--note", NOTE)
         print(r.stdout.strip() or r.stderr.strip())
+    gone = left(rec["parked"], people_names(team_of(port)))
     for p in rec["parked"]:
         n = p["name"]
-        if n in tabs: continue
+        if n in tabs or n in gone: continue
         if not p["person"] or not p["argv"]: skipped.append(n); continue
         if n in T: print(f"{n}: already running"); continue
         argv = chosen_now(port, n, p, list(p["argv"]))
@@ -204,6 +210,7 @@ def turn_on(port):
         if r.returncode == 0 and tabs.get(n) and p["labels"].get("herdr.tab"):
             time.sleep(1); sh(f"{BIN}/herdr-app", "do", "tab.rename", json.dumps({"id": p["labels"]["herdr.tab"], "name": tabs[n]}))
     if skipped: print("Not started again (runs and scripts): " + ", ".join(skipped))
+    if gone: print("Not started again (no longer on this floor: they left while it was off): " + ", ".join(gone))
     print(f"{FLOORS[port][0]} ({port}): on.")
 
 a = sys.argv[1:]
