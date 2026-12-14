@@ -264,4 +264,15 @@ class Installer(unittest.TestCase):
         for word in ("peer-link.mjs\"]", "team-peer\",", "guest listener", "as another building"): self.assertNotIn(word, src, word)
 
 
+class Portable(unittest.TestCase):
+    def test_no_tool_names_lsof_by_its_macos_path_alone(self):
+        """A room's machine may be Linux, where lsof is /usr/bin/lsof: a tool that runs there finds it on PATH."""
+        bad = []
+        for f in sorted(os.listdir(f"{ROOT}/bin")):
+            p = f"{ROOT}/bin/{f}"
+            if not os.path.isfile(p): continue
+            for i, line in enumerate(open(p, encoding="utf-8", errors="replace"), 1):
+                if "/usr/sbin/lsof" in line and "os.path.exists" not in line and "shutil.which" not in line: bad.append(f"{f}:{i}")
+        self.assertEqual(bad, [])
+
 if __name__ == "__main__": unittest.main(verbosity=1)

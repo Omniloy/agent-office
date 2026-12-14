@@ -67,7 +67,7 @@ def chosen_now(port, n, parked, argv):
     except Exception as e:
         print(f"{n}: saved model not applied ({str(e)[:120]})"); return argv
 def listener(port):
-    out = sh("/usr/sbin/lsof", "-nP", f"-iTCP@127.0.0.1:{port}", "-sTCP:LISTEN", "-Fp").stdout.split("\n")[0]
+    out = sh(("/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else "lsof"), "-nP", f"-iTCP@127.0.0.1:{port}", "-sTCP:LISTEN", "-Fp").stdout.split("\n")[0]
     return int(out[1:]) if out.startswith("p") else None
 def real(port):  # a real office answers /health with ok: true (the stand-in of an off floor says ok: false)
     try:
