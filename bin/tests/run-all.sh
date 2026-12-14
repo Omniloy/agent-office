@@ -42,6 +42,8 @@ step "team-activity: the command as typed out of the runtime's wrapper shell, a 
 step "watchdog settings popup API: values, defaults and limits; only known fields within limits; on/off and the stuck-work check per office" bash bin/tests/watchdog-config.test.sh
 step "watchdog stuck-work check: verified and left open, free hands, circular and stalled waits, cards nobody holds; one digest to the lead, each item once a day, capped" python3 -W ignore bin/tests/team-watch-stuck.test.py
 step "a person's chat: whose each message is (the owner, a teammate, a program, no name), and the earlier parts the page asks for" python3 -W ignore bin/tests/office-chat.test.py
+step "team-card pass: the hand-over is typed in now, or waits in the new holder's outbox (on a menu, not running) and is typed in later; pass says which; dropped once the card has moved on" python3 bin/tests/team-card-pass.test.py
+step "team-memory check: over the limit gets one reminder naming the limit and the target (the floor's own where set), one saved copy, the state saved, no crash" python3 bin/tests/team-memory.test.py
 if [ "${MSTACK_LIVE_CODEX:-}" = 1 ]; then
   step "T13 Codex seat in a non-git folder" bash -c 'd=$(mktemp -d); codex exec -s read-only --skip-git-repo-check -C "$d" "Reply with the single word OK." < /dev/null > "$d/out" 2>/dev/null && grep -q OK "$d/out"'
 fi
