@@ -11,6 +11,7 @@ step "T4 team-evidence" python3 bin/tests/team-evidence.test.py
 step "T5 team-verify" python3 bin/tests/team-verify.test.py
 step "T6 team-board gate" bash bin/tests/team-board-gate.test.sh
 step "T6b team-board comment: 'text' or --file PATH, anything else refused" bash bin/tests/team-board-comment.test.sh
+step "team-names: Herdr names with a number or in a path, ordinary words left alone, the office's own paths in a command" python3 -W ignore bin/tests/team-names.test.py
 step "T7 team-lanes" bash bin/tests/team-lanes.test.sh
 step "T8 team-routine" python3 bin/tests/team-routine.test.py
 step "T9 smells" node --test "$S/mx-gardener/scripts/smells/smells.test.mjs"

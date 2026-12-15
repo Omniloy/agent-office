@@ -285,14 +285,14 @@ def own_conversation(cmd, d, p, temp):
     return best[1]
 
 def resume_id(cmd, d, p, temp, term):
-    """What to resume: the conversation they were running (when it is on this account), what team-start or omniloy-team
-    last started for them, else the newest one that is theirs."""
+    """What to resume: sessions.json (what team-start last started for them, or the id the SessionStart hook recorded
+    when that conversation continued), then the conversation their terminal was started with, else the newest one that is theirs."""
     cands = []
-    a = (term or {}).get("argv") or []
+    s = (L.read_quiet(f"{d}/sessions.json", {}) or {}).get(p["herdrName"]) or {}
+    if s.get("id"): cands.append(s["id"])   # first: the SessionStart hook (team-skills) keeps it current on resume and compact
+    a = (term or {}).get("argv") or []      # the id the terminal was started with goes stale once the session continues
     for flag in ("--resume", "--session-id"):
         if flag in a and a.index(flag) + 1 < len(a): cands.append(a[a.index(flag) + 1])
-    s = (L.read_quiet(f"{d}/sessions.json", {}) or {}).get(p["herdrName"]) or {}
-    if s.get("id"): cands.append(s["id"])
     for sid in cands:
         if os.path.exists(L.session_file(cmd, d, sid)): return sid
     return own_conversation(cmd, d, p, temp)

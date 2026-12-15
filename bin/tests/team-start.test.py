@@ -132,6 +132,13 @@ class Start(unittest.TestCase):
         a = self.terms()["daniel"]["argv"]; sid = a[a.index("--session-id") + 1]
         self.assertEqual(json.load(open(f"{self.D}/sessions.json"))["daniel"]["id"], sid, "remembered for the next start")
 
+    def test_a_continued_conversation_wins_over_the_one_the_terminal_started_with(self):
+        P = f"{self.H}/.claude/projects/" + "".join(c if c.isalnum() else "-" for c in self.D); os.makedirs(P)
+        for sid in ("aaaa", "cccc"): open(f"{P}/{sid}.jsonl", "w").write('{"agentSetting":"daniel-dev","x":"Start your shift"}\n')
+        json.dump({"daniel": {"state": "live", "address": "t-daniel", "agent": "claude-code", "argv": ["claude", "--resume", "aaaa"]}}, open(f"{self.H}/terms.json", "w"))
+        json.dump({"daniel": {"id": "cccc", "runtime": "claude"}}, open(f"{self.D}/sessions.json", "w"))
+        self.run_("daniel", "--restart"); a = self.terms()["daniel"]["argv"]; self.assertEqual(a[a.index("--resume") + 1], "cccc")
+
     def test_a_floor_that_is_not_in_the_registry_is_found_through_its_own_folder(self):
         # a floor being tried by hand: its office page and its starter say which floor they act for (TEAM_DIR)
         d = f"{self.H}/.omniloy-tryout"; os.makedirs(d); t = json.load(open(f"{self.D}/team.json"))

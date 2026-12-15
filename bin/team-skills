@@ -517,10 +517,31 @@ def focus_floor_of(hook):
             except Exception: continue
     return None
 
+def record_session(h, d):
+    """A continued conversation (resume, compact, another account) gets a new id: write it in sessions.json under this
+    terminal's Herdr name, so team-start resumes this one and not an old one. Only when the session runs that person's
+    persona (agent_type), so a nested `claude -p` in the same terminal changes nothing."""
+    sid, agent, term = h.get("session_id"), str(h.get("agent_type") or ""), os.environ.get("HC_TERMINAL_ID")
+    if not (sid and agent and term and d): return
+    import subprocess, fcntl
+    r = subprocess.run([os.environ.get("TEAM_HC", L.HC), "ls", "--json"], capture_output=True, text=True, timeout=5)
+    who = next((x.get("name") for x in json.loads(r.stdout).get("terminals", []) if x.get("address") == term), None)
+    t = L.read_quiet(f"{d}/team.json", {}) or {}
+    p = next((p for p in list(t.get("personas") or []) + L.temps_of(d) if who and p.get("herdrName") == who), None)
+    if not p or agent not in (p.get("agentSlug"), p.get("slug")): return
+    with open(f"{d}/.sessions.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        s = L.read_quiet(f"{d}/sessions.json", {}) or {}
+        if (s.get(who) or {}).get("id") == sid: return
+        s[who] = {"id": sid, "runtime": (s.get(who) or {}).get("runtime") or p.get("runtime") or "claude", "at": L.now()}
+        L.save(f"{d}/sessions.json", s)
+
 def focus_hook():
     try:
         h = json.load(sys.stdin)
         d = focus_floor_of(h); text = focus_note(d) if d else ""
+        try: record_session(h, d)
+        except Exception: pass   # never in the way of the session
         if text: print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}))
     except Exception: pass
     sys.exit(0)
