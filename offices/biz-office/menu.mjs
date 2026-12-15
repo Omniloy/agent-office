@@ -13,9 +13,21 @@ export function terminalId(t) {
 // proceed?" in a row (a git push, then a gh pr create) are two different menus.
 export function menuInstance(t, menu) {
   // A stop card (stop.mjs) brings its own `sig`: its context holds a countdown and its options the accounts' use.
-  const terminal = terminalId(t), key = `${terminal}|${t && t.turn || ''}|${t && t.status_ms || ''}|${menu.sig ? `stop:${menu.sig}` : `${menu.question}\n${(menu.context || []).join('\n')}\n${menu.options.join('\n')}`}`;
-  return { ...menu, id: `m${hash(key)}`, terminalId: terminal };
+  const terminal = terminalId(t), key = `${terminal}|${t && t.turn || ''}|${t && t.status_ms || ''}|${menu.sig ? `stop:${menu.sig}` : `${menu.question}\n${(menu.context || []).join('\n')}\n${menu.command || ''}\n${menu.options.join('\n')}`}`;
+  const { left, ...rest } = menu, id = `m${hash(key)}`;
+  return { ...rest, id, terminalId: terminal, ...(left === undefined ? {} : closing(id, left)) };
 }
+
+// A prompt on a timer closes itself (takeTimer). When it does is worked out once per menu, so that what the page gets
+// does not change at every look; again only when the timer was set back.
+const closes = new Map(); // menu id -> ms
+function closing(id, left) {
+  const at = Date.now() + left * 1000;
+  if (!closes.has(id) || Math.abs(closes.get(id) - at) > 3000) { if (closes.size > 200) closes.clear(); closes.set(id, at); }
+  return { expiresAt: closes.get(id), expires: `Si no contestas antes de las ${new Date(closes.get(id)).toTimeString().slice(0, 8)}, se cierra solo y la acción queda bloqueada.` };
+}
+// Too late to press a key: the prompt may close first, and the key would land on whatever comes next.
+export const closingNow = (menu) => !!(menu && menu.expiresAt) && menu.expiresAt - Date.now() < 2500;
 
 // Secrets never leave the screen: the context goes to the office page, the phone's lock screen and requests.json.
 const SECRET_NAME = String.raw`(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|client[_-]?secret|token|auth(?:orization)?|pass(?:word|wd)?|pwd|private[_-]?key|session|cookie|credentials?)`;
@@ -78,6 +90,23 @@ function menuContext(lines, first) {
   return { context: body.slice(0, 14), command: command && /command/i.test(head) ? command : '', file };
 }
 
+// "⚠ Claude Code will automatically block this request in 0:47, to avoid holding up an unattended session": the seconds
+// left, and the sentence (it may wrap) taken off the lines. Its number changes every second while the question stays the
+// same: left in, each look at the screen was a new question, announced again, and an answer to it came too late.
+// Only between the options and the rule above them: the command in its box is never touched.
+function takeTimer(lines, first) {
+  for (let i = first - 1; i >= 0 && i >= first - 14; i--) {
+    if (/^\s*[─━╌┄]{3,}\s*$/.test(lines[i])) return undefined;
+    if (!/^\W*Claude (Code )?will automatically\b/i.test(lines[i])) continue;
+    let end = i + 1; while (end < first && end < i + 4 && lines[end].trim() && !/\?\s*$/.test(lines[end])) end++;
+    const m = /\bin (?:(\d+):(\d{2})\b|(\d+) ?(s|m)(?:ec|in)?)/i.exec(lines.slice(i, end).map((l) => l.trim()).join(' '));
+    if (!m) return undefined;
+    for (let k = i; k < end; k++) lines[k] = '';
+    return m[1] !== undefined ? Number(m[1]) * 60 + Number(m[2]) : Number(m[3]) * (m[4].toLowerCase() === 'm' ? 60 : 1);
+  }
+  return undefined;
+}
+
 // The agent's own last words above its question ("⏺ I fixed … before I push I need your OK"), from the screen:
 // the nearest message bullet that is not a tool call, with its wrapped lines.
 function screenSaid(lines, first) {
@@ -130,6 +159,7 @@ export function parseMenu(screen) {
   // Without one, only a menu footer and nothing else below makes it one.
   if (!cursor.test(lines[at]) && (!hasFooter || after.some((line) => line.trim() && !footer.test(line)))) return null;
 
+  const left = takeTimer(lines, first);
   const question = [];
   for (let i = first - 1; i >= 0; i--) {
     const line = lines[i].trim();
@@ -151,6 +181,7 @@ export function parseMenu(screen) {
   const out = { question: maskSecrets(title), options: options.map(maskSecrets), context: ctx.context.filter((l) => l !== title).map(maskSecrets) };
   if (ctx.command) out.command = maskSecrets(ctx.command);
   if (ctx.file) out.file = ctx.file;
+  if (left !== undefined) out.left = left;
   const said = screenSaid(lines, first); if (said) out.said = maskSecrets(said);
   out.title = menuTitle(out);
   return out;

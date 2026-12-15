@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { createHub, OFFICES, OWNER_ENV, withFloors, fromOwner, wrongLength, MESSAGE_BODY } from './hub.mjs';
 import { remoteRoom } from './remote.mjs';
 import { jobsRoute } from './jobs-api.mjs'; // the board of a floor in jobs mode: the same file as the team office's
-import { menuInstance, parseMenu, terminalId } from './menu.mjs';
+import { menuInstance, parseMenu, terminalId, closingNow } from './menu.mjs';
 import { menuOrStop, stopAction } from './stop.mjs';
 import { catalogueCache, readFocus, validateFocus, saveFocus } from './skills.mjs'; // the floor's highlighted skills panel
 import { readLimits, usageRunner } from './usage.mjs'; // the Usage panel
@@ -516,7 +516,7 @@ async function loadRequests() {
   const open = items.filter((x) => x.status === 'open' && mine.has(x.from)); // only this team's people
   const menus = state.agents.filter((a) => a.status === 'blocked' && a.menu).map((a) => ({
     id: `menu:${a.herdrName}`, kind: 'request', from: a.herdrName, name: shortName(a.name || a.herdrName, a), role: a.role || '', color: a.color || '#888',
-    title: a.menu.question, body: a.statusMsg && a.statusMsg !== a.menu.question ? a.statusMsg : '', /* what it asks for, e.g. "approve Bash: git push" */ options: a.menu.options, menuId: a.menu.id, terminalId: a.menu.terminalId, notifyId: `menu:${a.herdrName}:${a.menu.id}`, created: new Date(a.statusSince || Date.now()).toISOString(), menu: true,
+    title: a.menu.question, body: [a.statusMsg && a.statusMsg !== a.menu.question ? a.statusMsg : '', a.menu.expires].filter(Boolean).join('\n'), /* what it asks for, e.g. "approve Bash: git push" */ options: a.menu.options, menuId: a.menu.id, terminalId: a.menu.terminalId, notifyId: `menu:${a.herdrName}:${a.menu.id}`, created: new Date(a.statusSince || Date.now()).toISOString(), menu: true,
   }));
   return {
     site: team.jira && team.jira.site,
@@ -554,6 +554,7 @@ async function answerMenu(body) {
   try {
     const live = await liveMenu(name), menu = live.menu;
     if (!live.ok || !menu || menu.question !== question || (!menu.actions && JSON.stringify(menu.options) !== JSON.stringify(options)) || menu.id !== String(body.menuId || '') || live.terminalId !== String(body.terminalId || '')) return { code: 409, body: { error: 'The question changed; open Live screen.' } };
+    if (closingNow(menu)) return { code: 409, body: { error: 'That question is closing by itself right now: nothing was pressed. If it is asked again, answer the new one.', stale: true } };
     const label = String(body.text || '').trim(), m = /^(?:([1-9])\.\s)/.exec(label), digit = m && m[1];
     if (menu.actions) { // a stop with nothing to answer (stop.mjs): an action, picked by number, no key pressed
       const action = digit && menu.actions[Number(digit) - 1];

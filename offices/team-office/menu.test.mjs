@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import assert from 'node:assert/strict';
-import { parseMenu as parseFull, menuInstance, maskSecrets } from './menu.mjs';
+import { parseMenu as parseFull, menuInstance, maskSecrets, closingNow } from './menu.mjs';
 // The older checks look at the question and the options only; the context has its own checks at the end.
 const parseMenu = (screen) => { const m = parseFull(screen); return m && { question: m.question, options: m.options }; };
 
@@ -196,3 +196,34 @@ assert.equal(maskSecrets('git push origin fix/SOC-123:release/2.4'), 'git push o
 assert.equal(maskSecrets('ghp_A1b2C3d4E5f6G7h8I9j0'), '••••');
 assert.equal(maskSecrets('mysql -u root -pS3cret!'), 'mysql -u root -p••••');
 console.log('secrets are masked: ok');
+
+// ---- a prompt on a timer (auto mode asks after several blocked actions): the seconds left are not part of the question
+const business = await import('../biz-office/menu.mjs');
+const timed = (left, cmd = 'rm -rf build/cache', wrap = false, gap = true) => [
+  '⏺ Deleting the old build cache.', '', RULE, ' Bash command', ' Run shell command', DASH, ` │ ${cmd}`, DASH,
+  ' │ Auto mode needs your confirmation for this command.', ' │ 3 consecutive actions were blocked. Please review the transcript before continuing.', ' │', ' │ Latest blocked action: [Destructive or Unwanted Actions]', '',
+  ...(wrap ? [' ⚠ Claude Code will automatically block this request in', ` ${left}, to avoid holding up an unattended`, '   session'] : [` ⚠ Claude Code will automatically block this request in ${left}, to avoid holding up an unattended session`]), ...(gap ? [''] : []),
+  ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No', '', ' Esc to cancel · Tab to amend'].join('\n');
+for (const [app, M] of [['team', { parseMenu: parseFull, menuInstance, closingNow }], ['business', business]]) {
+  for (const [wrap, gap] of [[false, true], [false, false], [true, true], [true, false]]) {
+    const a = M.menuInstance(term, M.parseMenu(timed('1:47', undefined, wrap, gap))), b = M.menuInstance(term, M.parseMenu(timed('0:46', undefined, wrap, gap)));
+    assert.equal(a.id, b.id, `${app}: the same prompt with another time left is the same question`);
+    assert.equal(a.question, 'Do you want to proceed?'); assert.equal(a.title, '¿Ejecutar `rm -rf build/cache`?');
+    assert.deepEqual(a.context, b.context); assert.ok(!/unattended|session|\d:\d\d/.test(a.context.join(' ')), a.context.join(' | '));
+    assert.ok(a.context.includes('3 consecutive actions were blocked. Please review the transcript before continuing.'), 'the rest of the box is kept');
+    assert.ok(!('left' in b) && /se cierra solo/.test(b.expires));
+  }
+  const seen = M.menuInstance({ ...term, address: `t-${app}` }, M.parseMenu(timed('0:47')));
+  assert.notEqual(seen.id, M.menuInstance({ ...term, address: `t-${app}` }, M.parseMenu(timed('0:47', 'rm -rf src'))).id, 'another command is another question');
+  assert.notEqual(seen.id, M.menuInstance({ ...term, address: `t-${app}`, status_ms: 2000 }, M.parseMenu(timed('1:50'))).id, 'asked again after it closed: a new question');
+  assert.deepEqual(M.menuInstance({ ...term, address: `t-${app}` }, M.parseMenu(timed('0:47'))), seen, 'what the page gets does not change at every look');
+  assert.equal(M.closingNow(seen), false); assert.equal(M.closingNow(M.menuInstance({ ...term, address: `u-${app}` }, M.parseMenu(timed('0:01')))), true);
+  // the same words inside the command are part of what is approved
+  const said = (t) => M.menuInstance(term, M.parseMenu(timed('0:30', `echo "Claude Code will automatically block this request in ${t}, to"`))).id;
+  assert.notEqual(said('0:10'), said('0:20'));
+  // two long commands that only differ after the lines the card shows
+  const long = (end) => M.menuInstance(term, M.parseMenu([RULE, ' Bash command', DASH, ...Array.from({ length: 18 }, (_, i) => ` echo ${i}`), ` ${end}`, DASH, ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No'].join('\n'))).id;
+  assert.notEqual(long('ls'), long('rm -rf src'));
+  const plain = M.menuInstance(term, M.parseMenu(claudeBash('git push', 'Push'))); assert.ok(!('expires' in plain) && !('expiresAt' in plain));
+}
+console.log('a prompt on a timer stays one question: ok');

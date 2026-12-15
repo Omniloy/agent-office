@@ -14,7 +14,7 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createHub, OFFICES, OWNER_ENV, withFloors, fromOwner, wrongLength, MESSAGE_BODY } from './hub.mjs';
 import { remoteRoom } from './remote.mjs';
-import { menuInstance, parseMenu, terminalId, maskSecrets } from './menu.mjs';
+import { menuInstance, parseMenu, terminalId, maskSecrets, closingNow } from './menu.mjs';
 import { menuOrStop, stopAction } from './stop.mjs';
 import { catalogueCache, readFocus, validateFocus, saveFocus } from './skills.mjs';
 import { stepOf, verifyOf } from './steps.mjs';
@@ -1006,7 +1006,7 @@ const saidOf = (a) => {
 function menuItem(p, m, { said = '', created = 0, floor = '' } = {}) {
   return { id: `menu:${p.herdrName}`, kind: 'request', from: p.herdrName, name: shortName(p.name || p.herdrName, p), role: p.role || '', color: p.color || '#888',
     title: m.title || m.question, question: m.question, context: m.context || [], said, body: '', options: m.options, menuId: m.id, terminalId: m.terminalId,
-    notifyId: `menu:${p.herdrName}:${m.id}`, created: new Date(created || Date.now()).toISOString(), menu: true, floor, ...(m.stop ? { stop: true } : {}) };
+    notifyId: `menu:${p.herdrName}:${m.id}`, created: new Date(created || Date.now()).toISOString(), menu: true, floor, ...(m.stop ? { stop: true } : {}), ...(m.expires ? { expires: m.expires } : {}) };
 }
 const personaByName = async (name) => (await loadTeam()).personas.find((p) => p.herdrName === name);
 
@@ -1056,6 +1056,7 @@ async function answerMenu(body) {
   try {
     const live = await liveMenu(name), menu = live.menu;
     if (!live.ok || !menu || menu.id !== String(body.menuId || '') || live.terminalId !== String(body.terminalId || '')) return { code: 409, body: { error: 'That question is no longer on the screen (already answered, or it changed).', stale: true } };
+    if (closingNow(menu)) return { code: 409, body: { error: 'That question is closing by itself right now: nothing was pressed. If it is asked again, answer the new one.', stale: true } };
     const label = String(body.text || '').trim(), m = /^(?:([1-9])\.\s)/.exec(label), digit = m && m[1];
     if (menu.actions) return await answerStop(name, menu, digit, body); // a stop with nothing to answer: an action, no key
     if (!digit || !menu.options.includes(label)) return { code: 400, body: { error: 'That option is no longer on screen.' } };
