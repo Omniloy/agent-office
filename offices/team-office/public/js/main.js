@@ -569,6 +569,7 @@ function menuBody(x) {
   const ctx = x.context || [], shown = ctx.slice(0, 6);
   return (x.question && x.question !== x.title ? `<div class="mq">${esc(x.question)}</div>` : '')
     + (shown.length ? `<pre class="menuctx">${esc(shown.join('\n'))}${ctx.length > 6 ? `\n<i>… ${ctx.length - 6} líneas más en Live screen</i>` : ''}</pre>` : '')
+    + (x.expires ? `<div class="mhint">${esc(x.expires)}</div>` : '')
     + (x.said ? `<div class="msaid"><b>${esc(x.name || '')}:</b> ${esc(x.said)}</div>` : '');
 }
 async function answerMenuItem(x, label, extra = {}) {
