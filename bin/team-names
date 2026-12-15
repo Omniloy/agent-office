@@ -43,6 +43,20 @@ def people():
             for n in {name, first}:
                 if len(n) >= 3 and flat(n).lower() != own: out[flat(n)] = n
     return out
+def handles():
+    """The base of every Herdr name: a temp's adds a number to it (name5). The owner is left out."""
+    out = set()
+    for f in glob.glob(f"{HOME}/.omniloy-*/team.json"):
+        try: t = json.load(open(f, encoding="utf-8"))
+        except Exception: continue
+        ps = list(t.get("personas") or [])
+        try: ps += json.load(open(os.path.dirname(f) + "/temps.json", encoding="utf-8"))
+        except Exception: pass
+        own = flat(str((t.get("owner") or {}).get("name") or "")).lower().split()[:1]
+        for p in ps:
+            h = re.sub(r"\d+$", "", flat(str(p.get("herdrName") or "")).lower())
+            if len(h) >= 3 and h not in own: out.add(h)
+    return out
 def reals():
     try: return json.load(open(REAL, encoding="utf-8"))
     except Exception: return []
@@ -56,6 +70,11 @@ def find(text):
     for n in sorted(names, key=len, reverse=True):
         if re.search(r"(?<![\w@/.])" + re.escape(n) + r"(?![\w@])", t):
             if not any(n in flat(h) for h in hits): hits.append(names[n])
+    # Herdr names, any case: with a number (name5), or as one folder of a path (/name/). A bare lower-case one is left
+    # alone: several are ordinary words.
+    for h in sorted(handles(), key=len, reverse=True):
+        for m in re.finditer(r"(?i)(?<![\w])" + re.escape(h) + r"\d+(?![\w])|(?<=/)" + re.escape(h) + r"(?=/)", t):
+            if m.group(0) not in hits: hits.append(m.group(0))
     return hits
 ADVICE = ('Outside the office nobody on the team is named: write what was done, in the first person or with no subject, and send it again. '
           'If a name belongs to a real person, register the exact words once and repeat: team-names real "Name Surname" --why "who they are".')
@@ -88,6 +107,8 @@ def outgoing(tool, inp):
             if os.path.isfile(f) and os.path.getsize(f) < 2_000_000:
                 try: extra.append(open(f, encoding="utf-8", errors="replace").read())
                 except Exception: pass
+        # the office's own paths in the command line (cd into someone's folder, git -C) leave nothing behind
+        c = re.sub(r"(?:~|\$HOME|/(?:Users|home)/[^/\s]+)/\.omniloy-[\w-]+(?:/[^\s'\";&|)]*)?", " ", c)
         return "this command (a commit, a pull request or an issue)", "\n".join([c] + extra)
     if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit") or re.search(r"filesystem__(write_file|edit_file|append_file)$", tool):
         path = inp.get("file_path") or inp.get("path") or inp.get("notebook_path") or ""

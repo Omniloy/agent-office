@@ -82,7 +82,17 @@ def _labels(ls):
     bad = [l for l in ls if _re.match(r"[+-]?(agent-|temp$)", l) and not l.startswith("-")]
     if bad: sys.exit(f"refused: {bad} would show an agent on the card. Who holds a card is kept in team-card, not in Jira labels.")
     return ls
+# comment text may come as --file PATH or --body TEXT; never post a bare flag
+if c == "comment" and len(a) > 3 and a[2] in ("--file", "--body"):
+    a = a[:2] + [open(os.path.expanduser(a[3])).read() if a[2] == "--file" else a[3]] + a[4:]
+if c == "comment" and len(a) > 2 and a[2].strip().startswith("--"):
+    sys.exit("refused: the comment text starts with '--'. Usage: team-jira comment KEY \"text\" | --file PATH | --body TEXT")
 if c == "comment" and len(a) > 2: _clean(a[2])
+# create: description may come as --description-file PATH; never store a bare flag or a path as a label
+if c == "create" and len(a) > 5 and a[4] in ("--description-file", "--file"):
+    a = a[:4] + [open(os.path.expanduser(a[5])).read()] + a[6:]
+if c == "create" and len(a) > 4 and a[4].strip().startswith("--"):
+    sys.exit("refused: the description starts with '--'. Usage: team-jira create PROJ TYPE SUMMARY \"description\"|--description-file PATH [labels] [parent]")
 if c == "create" and len(a) > 5: _labels(a[5].split(","))
 if c == "label": _labels(a[2:])
 # Nothing in Jira names the team (team-names keeps the list of names).

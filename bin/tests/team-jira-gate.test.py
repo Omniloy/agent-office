@@ -26,7 +26,7 @@ class J(BaseHTTPRequestHandler):
         self.send({"fields": {"issuetype": {"name": TYPES[key]}, "labels": []}})
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0); body = json.loads(self.rfile.read(n) or b"{}")
-        CALLS.append((self.path, body)); self.send({"id": "1"})
+        CALLS.append((self.path, body)); self.send({"id": "1", "key": "DEV-1"})
 srv = ThreadingHTTPServer(("127.0.0.1", 0), J); threading.Thread(target=srv.serve_forever, daemon=True).start()
 FAKE = f"{H}/fakebin"; os.makedirs(FAKE)
 # team-evidence stand-in: `check` exits $FAKE_EVIDENCE_EXIT with one problem; `attach`'s board calls are logged
@@ -88,6 +88,14 @@ class T(unittest.TestCase):
         write(f"{FAKE}/team-board", '#!/bin/sh\necho "board $@" >> "$TEAM_DIR/board-calls.log"\n'); os.chmod(f"{FAKE}/team-board", 0o755)
         r = subprocess.run(ev + ["attach", "DEV-1"], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stderr); self.assertIn("board attach DEV-1", read(f"{TD}/board-calls.log"))
+    def test_a_flag_is_never_posted_as_the_text(self):
+        f = f"{H}/text.md"; write(f, "From a file.")
+        for a in (("comment", "DEV-1", "--file", f), ("comment", "DEV-1", "--body", "From a file."), ("create", "DEV", "Task", "A summary", "--description-file", f)):
+            CALLS.clear(); r = jira(*a); self.assertEqual(r.returncode, 0, r.stderr); self.assertIn("From a file.", json.dumps(CALLS)); self.assertNotIn("--", json.dumps(CALLS))
+        CALLS.clear()
+        for a in (("comment", "DEV-1", "--text"), ("create", "DEV", "Task", "A summary", "--desc")):
+            r = jira(*a); self.assertNotEqual(r.returncode, 0); self.assertIn("refused", r.stderr)
+        self.assertEqual(CALLS, [])
     def test_tools_find_the_team_folder_they_run_in(self):
         # no TEAM_DIR: team-evidence and team-lanes take the .omniloy-* folder they run in (Dev here), not misc's
         env = {k: v for k, v in os.environ.items() if k != "TEAM_DIR"}; env.update(HOME=H, PATH=f"{FAKE}:{os.environ['PATH']}")

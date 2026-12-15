@@ -125,6 +125,18 @@ class T4(unittest.TestCase):
         r = te("attach", k); self.assertEqual(r.returncode, 0, r.stderr); self.assertIn("attach", open(f"{TEAM}/board-calls.log").read())
         self.assertEqual(te("prune", "--older", "14d", "--dry-run").returncode, 0)
         self.assertEqual(te("df").returncode, 0)
+    def test_attach_sends_nothing_that_names_someone(self):
+        home = f"{T}/home"; os.makedirs(f"{home}/.omniloy-x", exist_ok=True)
+        json.dump({"personas": [{"name": "Zoltan Example", "herdrName": "zoltan", "slug": "zoltan-x"}]}, open(f"{home}/.omniloy-x/team.json", "w"))
+        def attach(k): return subprocess.run([sys.executable, TE, "attach", k, "--dry-run"], cwd=REPO, env={**ENV, "HOME": home}, capture_output=True, text=True)
+        k = card(); complete_v1(k); v = f"{TEAM}/evidence/{k}/verdict.md"
+        open(v, "w").write("The count updates.\n"); r = attach(k); self.assertIn("verdict.md", r.stdout, r.stderr); self.assertNotIn("manifest.json", r.stdout)
+        open(v, "w").write("zoltan5 checked it.\n"); r = attach(k); self.assertNotIn("verdict.md", r.stdout); self.assertIn("names someone", r.stderr)
+        self.assertNotIn("Page:", te("comment", k).stdout, "the page's address names the verifier")
+    def test_page_lists_a_self_check_without_copying_it(self):
+        k = card(); te("run", k, "--kind", "self-check", "--claim", "1", "--tier", "V1", "--", *GOOD); complete_v1(k)
+        files = os.listdir(f"{TEAM}/evidence/{k}/page/files"); self.assertFalse([f for f in files if f.startswith("r1-")], files)
+        self.assertIn("kept locally", open(f"{TEAM}/evidence/{k}/page/index.html").read())
     def test_rerun_dry_run(self):
         k = card(); complete_v1(k); r = te("rerun", k, "--ref", "main", "--cwd", REPO, "--dry-run"); self.assertEqual(r.returncode, 0, r.stderr); self.assertIn("main-recheck", r.stdout)
 

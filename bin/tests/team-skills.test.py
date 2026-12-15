@@ -205,5 +205,17 @@ class Skills(unittest.TestCase):
         self.assertIn("OFF", self.run_(SKILLS, "status").stdout)
         self.assertEqual(self.js()["who"], "daniel", "a person's name still lists their skills")
 
+    def test_the_session_hook_remembers_a_continued_conversation(self):
+        """Resume and compact give a conversation a new id; the hook keeps sessions.json on it, for that person only."""
+        json.dump({"daniel": {"state": "live", "address": "t-daniel", "argv": []}}, open(f"{self.H}/terms.json", "w"))
+        def hook(sid, agent, term="t-daniel"):
+            r = subprocess.run([sys.executable, SKILLS, "hook"], input=json.dumps({"agent_type": agent, "session_id": sid}), capture_output=True, text=True, timeout=60,
+                               env={**self.env, "TEAM_DIR": self.D, "HC_TERMINAL_ID": term, "TEAM_HC": f"{self.H}/.local/bin/hc"})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            f = f"{self.D}/sessions.json"; return (json.load(open(f)) if os.path.exists(f) else {}).get("daniel", {}).get("id")
+        self.assertEqual(hook("s1", "daniel-dev"), "s1"); self.assertEqual(hook("s2", "daniel-dev"), "s2", "the newest one")
+        self.assertEqual(hook("s3", "lucia-product"), "s2", "another persona in that terminal changes nothing")
+        self.assertEqual(hook("s4", ""), "s2", "nor a nested claude with no persona"); self.assertEqual(hook("s5", "daniel-dev", "t-none"), "s2", "nor a terminal Herdr does not know")
+
 if __name__ == "__main__":
     unittest.main()

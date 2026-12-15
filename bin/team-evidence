@@ -16,7 +16,7 @@ result you will cite runs through `team-evidence run`, which records what ran, w
   team-evidence check KEY [--json]             the gate rules; exit 0, or 2 with each missing item and the command that fixes it
   team-evidence comment KEY                    the verdict comment, ready for `team-board comment KEY "..."`
   team-evidence page KEY --from <herdrName> [--dry-run]   build page/index.html and publish it on :4340 (team-artifact)
-  team-evidence attach KEY [--dry-run]         team-board (or team-jira) attach: manifest.json, verdict.md, mp4s (zips over 20 MB are linked)
+  team-evidence attach KEY [--dry-run]         team-board (or team-jira) attach: verdict.md (if it names nobody), mp4s (zips over 20 MB are linked)
   team-evidence rerun KEY --ref main [--cwd DIR] [--dry-run]   replay the recorded treatment commands as kind main-recheck
   team-evidence prune --older 14d [--dry-run]  delete raw traces and webm of cards in a done status; keep manifests, verdicts, attached files
   team-evidence df                             free disk; exit 3 below verification.diskAlarmGiB
@@ -338,7 +338,7 @@ def comment_text(m):
     if m.get("prs"): L.append("PRs: " + ", ".join(f"{p['url'].rsplit('/', 1)[-1] if '/pull/' in p['url'] else p['url']} {p['verdict']}" for p in m["prs"]))
     for s in m["skips"]: L.append(f"Not covered: {s['path']} ({s['blockedBy']}); covered {s['closest']} instead.")
     if m.get("note"): L.append(m["note"])
-    if m.get("page"): L.append(f"Page: {m['page']}")
+    # no Page line: the page is on this computer only, and its address names the verifier
     return "\n".join(L)
 def c_comment(a): print(comment_text(load(a.key)))
 def c_show(a):
@@ -348,13 +348,18 @@ def c_page(a):
     if os.path.isdir(pg): shutil.rmtree(pg)
     os.makedirs(f"{pg}/files", exist_ok=True)
     def esc(s): return html.escape(str(s))
-    rows = []
+    rows = []; budget = [55_000_000]  # team-artifact refuses pages over 60 MB
     for r in m["runs"]:
         if r.get("status") != "done": continue
         media = []
-        for f in r.get("files", []):
+        if r["kind"] == "self-check" and r.get("files"):  # never counted by the gate: list, don't copy
+            media.append(f'<span class="mut">self-check: {len(r["files"])} file(s) kept locally in {esc(d)}/runs/{esc(r["id"])}</span>')
+        for f in ([] if r["kind"] == "self-check" else r.get("files", [])):
             src = f"{d}/{f}"; name = f"{r['id']}-{os.path.basename(f)}"
-            if f.endswith((".mp4", ".png", ".jpg", ".gif", ".mmd", ".md", ".json", ".txt", ".out")) and os.path.getsize(src) < 50_000_000:
+            if f.endswith((".mp4", ".png", ".jpg", ".gif", ".mmd", ".md", ".json", ".txt", ".out")) and os.path.getsize(src) > budget[0]:
+                media.append(f'<span class="mut">not copied (page size budget): <code>{esc(src)}</code></span>')
+            elif f.endswith((".mp4", ".png", ".jpg", ".gif", ".mmd", ".md", ".json", ".txt", ".out")):
+                budget[0] -= os.path.getsize(src)
                 shutil.copy2(src, f"{pg}/files/{name}")
                 if f.endswith(".mp4"): media.append(f'<video controls preload="metadata" src="files/{esc(name)}"></video>')
                 elif f.endswith((".png", ".jpg", ".gif")): media.append(f'<img alt="{esc(name)}" src="files/{esc(name)}">')
@@ -392,11 +397,16 @@ video,img{{max-width:100%;margin-top:6px;border:1px solid var(--line)}} code,pre
     if a.dry_run: print(f"would publish {pg} as {url}"); return
     r = subprocess.run(["team-artifact", "new", pg, "--from", a.__dict__["from"], "--title", f"{a.key} evidence", "--slug", slug], capture_output=True, text=True)
     if r.returncode: die(f"team-artifact failed: {r.stderr.strip() or r.stdout.strip()}", 70)
-    link = re.search(r"https?://\S+?/", r.stdout + " ")
+    link = re.search(r"https?://\S+/", r.stdout + " ")
     with Manifest(a.key, write=True) as mm: mm["page"] = link.group(0).rstrip(")]") if link else url
     print(mm["page"])
 def c_attach(a):
-    m = load(a.key); d = card_dir(a.key); files = [f"{d}/manifest.json"] + ([f"{d}/verdict.md"] if os.path.exists(f"{d}/verdict.md") else [])
+    # manifest.json stays local: it names the author and verifier. verdict.md goes only when it names nobody.
+    m = load(a.key); d = card_dir(a.key); files = []
+    if os.path.exists(f"{d}/verdict.md"):
+        chk = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.realpath(__file__)), "team-names"), "check", "--text", open(f"{d}/verdict.md").read()], capture_output=True, text=True)
+        if chk.returncode == 0: files.append(f"{d}/verdict.md")
+        else: print(f"verdict.md not attached, it names someone: {chk.stderr.strip()}", file=sys.stderr)
     links = []
     for r in m["runs"]:
         for f in r.get("files", []):
