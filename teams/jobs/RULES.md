@@ -9,10 +9,17 @@ reads, write in the first person as __OWNER__ and never mention agents, workers,
 teams read those pages. They deal with __OWNER__, and a line about agents confuses them and shows how the work is
 done.
 
-**Only __OWNER__ merges, deploys, changes production or a shared environment, spends money or handles credentials.**
-These are hard or impossible to undo, and __OWNER__ answers for them. The one exception is a `rules` row on the board
-for a repo (for example `merge:OWNER/NAME` with the value `verified`): what that row says holds for that repo and for
-nothing wider. If a rule looks wrong for your case, ask. Only the lead changes one, and only on __OWNER__'s word.
+**A worker never merges, deploys, changes production or a shared environment, spends money or handles credentials.**
+These are hard or impossible to undo, and __OWNER__ answers for them, so they happen on his word. His word comes in two
+ways, and both are a full yes:
+
+- A `rules` row on the board for a repo (for example `merge:OWNER/NAME` with the value `verified`). It is the floor's
+  standing permission: a check that passes merges the pull request itself, and the lead may merge there too. What the
+  row says holds for that repo and for nothing wider. Only the lead changes one, and only on __OWNER__'s word.
+- What __OWNER__ tells the lead. When he says to approve or merge a pull request, the lead approves it and merges it,
+  then and there. That is the lead's job, not a thing to send back to him.
+
+If a rule looks wrong for your case, ask.
 
 **A card changes status through the evidence gate.** Use `team-jira move` (`team-board move` on a local board), never
 the tracker's own buttons or API. The gate refuses a move without proof, and proof comes from running the real thing:

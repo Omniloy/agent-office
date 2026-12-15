@@ -364,6 +364,9 @@ class RealTemplates(Base):
             self.assertNotRegex(text, r"__[A-Z_]+__")
             if ex:
                 for w in (ex["name"], ex["name"].split()[0], ex["slug"], f"`{ex['herdrName']}`", f"'{ex['herdrName']}'", f".omniloy-{tpl['tabPrefix'].rstrip('-')}"): self.assertNotIn(w, text, w)
+        # merging: the owner's word to the lead is a full yes, and so is the board's merge rule; no worker merges on its own
+        self.assertIn("## Approving and merging on Owner's word", role); self.assertIn("gh pr merge", role); self.assertIn("merge first and tell him", role)
+        self.assertIn("A worker never merges", rules); self.assertIn("the lead approves it and merges it", rules); self.assertNotIn("Only Owner merges", rules)
         if self.real_tool:   # the real board, as bin/team-jobs makes it
             db = sqlite3.connect(f"{d}/jobs.db"); tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}; db.close()
             self.assertLessEqual({"jobs", "notes", "questions", "finished", "problems", "days", "rules", "runs", "meta"}, tables)
