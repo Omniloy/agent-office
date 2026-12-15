@@ -23,6 +23,8 @@ The board is one SQLite file, {db}. `team-jobs sql "..."` runs SQL on it: now() 
   team-jobs sql "INSERT INTO finished(job, at, verdict, summary, pr, commit_sha, evidence) VALUES ({judged}, now(), :1, :2, '{pr}', :3, :4); UPDATE jobs SET state = 'done', result = :2 WHERE id = {id}" "pass or fail" "the summary" "the commit you judged" "the evidence"
 - A note on your own job, for something a later check would otherwise have to find out again:
   team-jobs sql "INSERT INTO notes(job, at, by, text) VALUES ({id}, now(), '{worker}', :1)" "the note"
+- A wait, when the change cannot be judged until another job of this board has ended (the API it documents is not merged yet, say). That is not a fail and not a question: write a note on your own job saying what you wait for, then make your own job wait. A fresh check judges once that job has ended. Never wait for the job you judge.
+  team-jobs sql "INSERT OR IGNORE INTO needs(job, needs, at, by) VALUES ({id}, :1, now(), '{worker}'); UPDATE jobs SET state = 'waiting' WHERE id = {id}" "the number of the job to wait for"
 - A question for __OWNER__, only when you cannot judge without the answer. Ask and end; a fresh check carries on when the answer is on the board.
   team-jobs sql "INSERT INTO questions(job, at, by, kind, text, options) VALUES ({id}, now(), '{worker}', 'question', :1, 'One choice|Another choice'); UPDATE jobs SET state = 'waiting' WHERE id = {id}" "the question"
 

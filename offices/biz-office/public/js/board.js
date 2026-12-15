@@ -1,6 +1,7 @@
 // The Board of a floor in jobs mode (docs/jobs.md): what waits for you, what is running against its limits, what is
 // ready, what waits on other jobs, what finished today and what went wrong, read from the floor's jobs.db through
-// /api/jobs (jobs-api.mjs). From here the owner answers a question, adds a job, cancels one and marks a problem as seen;
+// /api/jobs (jobs-api.mjs). From here the owner answers a question (or closes it without an answer: nobody is told and
+// its job is parked as a draft), adds a job, cancels one and marks a problem as seen;
 // everything else on the board is moved by the starter and the workers. Only a jobs floor has it: the room's state says
 // which the floor is (team.mode), and a floor of roles keeps its top bar and its phone tabs as they were.
 if (!new URLSearchParams(location.search).has('embed')) start();
@@ -115,7 +116,7 @@ body.embed #jobs { display: none !important; }`;
     if (!b.questions.length) none('Nothing waits for you.');
     for (const q of b.questions) {
       const opts = [...(q.kind === 'approval' ? ['<button type="button" class="pri" data-answer="approve">Approve</button>'] : []), ...q.options.filter((o) => !(q.kind === 'approval' && o.trim().toLowerCase() === 'approve')).map((o) => `<button type="button" data-answer="${esc(o)}">${esc(o)}</button>`)].join(''); // the approval question's own "approve" option is the Approve button
-      parts.push(`<div class="q" data-q="${q.id}" data-kind="${esc(q.kind)}"><div class="t"><b>${esc(q.label || 'The floor')}</b><span class="k">${KIND[q.kind] || 'asks you'}</span><span class="sp"></span>${prLink(q.pr)}<span class="k">${hm(q.at)}</span></div>
+      parts.push(`<div class="q" data-q="${q.id}" data-kind="${esc(q.kind)}"><div class="t"><b>${esc(q.label || 'The floor')}</b><span class="k">${KIND[q.kind] || 'asks you'}</span><span class="sp"></span>${prLink(q.pr)}<span class="k">${hm(q.at)}</span><button type="button" class="quiet" data-close-q title="Close it without answering: nobody is told, and its job is parked as a draft">Close</button></div>
         <p>${rich(q.text)}</p>${opts ? `<div class="opts">${opts}</div>` : ''}
         <div class="ans"><input type="text" data-q="${q.id}" maxlength="4000" placeholder="${q.kind === 'approval' ? 'Or say what to change: it goes back to be reworked' : 'Your answer'}" aria-label="Your answer to ${esc(q.label || 'the floor')}"><button type="button" data-send>Answer</button></div></div>`);
     }
@@ -167,7 +168,8 @@ body.embed #jobs { display: none !important; }`;
   list.addEventListener('click', async (e) => {
     const t = e.target.closest('button'); if (!t) return;
     const q = t.closest('.q');
-    if (t.dataset.answer !== undefined && q) { t.disabled = true; await act('/api/jobs/answer', { question: Number(q.dataset.q), answer: t.dataset.answer }, answered(q, t.dataset.answer)); }
+    if (t.hasAttribute('data-close-q') && q) { t.disabled = true; await act('/api/jobs/close', { question: Number(q.dataset.q) }, 'Closed without an answer. Nobody was told; its job is parked as a draft.'); }
+    else if (t.dataset.answer !== undefined && q) { t.disabled = true; await act('/api/jobs/answer', { question: Number(q.dataset.q), answer: t.dataset.answer }, answered(q, t.dataset.answer)); }
     else if (t.hasAttribute('data-send') && q) { const i = $('input', q), v = i.value.trim(); if (!v) return i.focus(); t.disabled = true; if (await act('/api/jobs/answer', { question: Number(q.dataset.q), answer: v }, answered(q, v))) i.value = ''; }
     else if (t.dataset.cancelJob) { const id = Number(t.dataset.cancelJob); if (sure !== id) { sure = id; sig = ''; paint(); setTimeout(() => { if (sure === id) { sure = 0; sig = ''; paint(); } }, 6000); return; } sure = 0; await act('/api/jobs/cancel', { job: id }, 'Cancelled. Its worker, if it has one, is stopped in a moment.'); }
     else if (t.dataset.seen) await act('/api/jobs/problem-seen', { problem: Number(t.dataset.seen) });

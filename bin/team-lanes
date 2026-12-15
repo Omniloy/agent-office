@@ -18,6 +18,11 @@ path (the same formula the kit control CLIs use). Agent checkouts never live in 
   team-lanes remove --slug SLUG [--force] [--dry-run]
         removes only lanes it created with exactly that slug (work/lanes/lanes.json); refuses a lane with uncommitted
         changes unless --force; evidence is never touched
+  team-lanes sweep --cards KEY[,KEY...] [--json] [--dry-run]
+        removes the lanes of those cards (slug KEY-<role>) in which nothing would be lost: no uncommitted or untracked
+        file, and the commit it stands on is on a remote branch. Every other lane of those cards is left and listed
+        with the reason. The starter of a jobs floor calls it for a card once no job on it is open, so finished cards
+        do not fill laneCap. Prints {removed: [path], left: [{path, slug, why}]} with --json.
 
 Limits (team.json "verification"): N defaults to 1 and may go up to maxLanes (4) alone; above that it needs --force-n
 and never passes laneCap (8) lanes alive at once. Refused when free disk is under diskAlarmGiB (20).
@@ -115,7 +120,9 @@ def c_create(a):
     out = {"ok": True, "lanes": [{k: l[k] for k in ("path", "base", "sha", "port", "profileDir")} for l in lanes]}
     print(json.dumps(out) if a.json else "\n".join(f"{l['path']}  port {l['port']}  {l['sha'][:12]}" for l in lanes))
 def c_list(a):
-    with Store() as d: ls = d["lanes"]
+    if not os.path.exists(STORE): ls = []   # a floor that never made a lane: nothing is created just to look
+    else:
+        with Store() as d: ls = d["lanes"]
     if a.json: print(json.dumps({"lanes": ls})); return
     if not ls: print("no lanes"); return
     for l in ls: print(f"{l['slug']}\t{l['path']}\tport {l['port']}\t{l['repo']}@{l['sha'][:12]}")
@@ -136,6 +143,37 @@ def c_remove(a):
         if not a.dry_run:
             d["lanes"] = [l for l in d["lanes"] if l["slug"] != a.slug]
             for c in {l["clone"] for l in mine}: git("worktree", "prune", cwd=c)
+
+def c_sweep(a):
+    cards = [c for c in a.cards.split(",") if c.strip()]
+    if not cards or not all(re.fullmatch(r"[A-Za-z0-9_.-]+", c) for c in cards): die("--cards takes card keys separated by commas")
+    out = {"removed": [], "left": []}
+    if not os.path.exists(STORE): print(json.dumps(out) if a.json else "no lanes"); return
+    with Store(not a.dry_run) as d:
+        mine = [l for l in d["lanes"] if any(l["slug"] == c or l["slug"].startswith(c + "-") for c in cards)]
+        gone = []
+        for l in mine:
+            why = None
+            if not under(l["path"], LD): why = f"it is outside {LD}"
+            elif os.path.isdir(l["path"]):
+                c, st, _ = git("status", "--porcelain", cwd=l["path"])
+                c2, on, _ = git("branch", "-r", "--contains", "HEAD", cwd=l["path"])
+                if c: why = "git could not read it"
+                elif st: why = f"it has {len(st.splitlines())} file(s) changed or not in git"
+                elif c2 or not on: why = "it stands on a commit that is on no remote branch (not pushed)"
+            if why: out["left"].append({"path": l["path"], "slug": l["slug"], "why": why}); continue
+            if not a.dry_run:
+                c, o, e = git("worktree", "remove", "--force", l["path"], cwd=l["clone"])
+                if c and os.path.exists(l["path"]): out["left"].append({"path": l["path"], "slug": l["slug"], "why": f"git worktree remove failed: {e[:160]}"}); continue
+                shutil.rmtree(l["profileDir"], ignore_errors=True)
+            out["removed"].append(l["path"]); gone.append(l["path"])
+        if not a.dry_run and gone:
+            d["lanes"] = [l for l in d["lanes"] if l["path"] not in gone]
+            for c in {l["clone"] for l in mine if l["path"] in gone}: git("worktree", "prune", cwd=c)
+    if a.json: print(json.dumps(out)); return
+    for p in out["removed"]: print("would remove" if a.dry_run else "removed", p)
+    for x in out["left"]: print(f"left {x['path']}: {x['why']}")
+    if not out["removed"] and not out["left"]: print("no lanes for " + ", ".join(cards))
 
 def c_audit(a):
     """Every worktree of the clones under <team>/work/ that is not a lane: code checkouts live only in lanes."""
@@ -182,7 +220,8 @@ def main():
     p = sp.add_parser("list"); p.add_argument("--json", action="store_true")
     p = sp.add_parser("audit"); p.add_argument("--json", action="store_true"); p.add_argument("--findings", action="store_true")
     p = sp.add_parser("remove"); p.add_argument("--slug", required=True); p.add_argument("--force", action="store_true"); p.add_argument("--dry-run", action="store_true")
+    p = sp.add_parser("sweep"); p.add_argument("--cards", required=True); p.add_argument("--json", action="store_true"); p.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
-    {"create": c_create, "list": c_list, "audit": c_audit, "remove": c_remove}[a.c](a)
+    {"create": c_create, "list": c_list, "audit": c_audit, "remove": c_remove, "sweep": c_sweep}[a.c](a)
 
 if __name__ == "__main__": main()

@@ -85,7 +85,7 @@ CREATE TABLE notes     (id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES 
 CREATE TABLE questions (id INTEGER PRIMARY KEY, job INTEGER REFERENCES jobs(id), at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '',
                         kind TEXT NOT NULL DEFAULT 'question',  -- question | plan | approval | limit
                         text TEXT NOT NULL, options TEXT NOT NULL DEFAULT '',   -- choices separated by |
-                        answer TEXT, answered_at TEXT, answered_by TEXT);
+                        answer TEXT, answered_at TEXT, answered_by TEXT);   -- answer '': closed by __OWNER__ without an answer
 CREATE TABLE finished  (id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES jobs(id), at TEXT NOT NULL,
                         verdict TEXT NOT NULL,                  -- pass | fail
                         summary TEXT NOT NULL DEFAULT '', pr TEXT NOT NULL DEFAULT '', commit_sha TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '');
@@ -96,6 +96,9 @@ CREATE TABLE runs      (id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES 
                         runtime TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', started_at TEXT NOT NULL, ended_at TEXT,
                         ended_why TEXT NOT NULL DEFAULT '', spent_usd REAL NOT NULL DEFAULT 0);
 CREATE TABLE meta      (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE needs     (job INTEGER NOT NULL REFERENCES jobs(id), needs INTEGER NOT NULL REFERENCES jobs(id),   -- `job` gets no worker until job `needs` has ended
+                        at TEXT NOT NULL DEFAULT '', by TEXT NOT NULL DEFAULT '', met_at TEXT,                  -- met_at: set by the starter when it has
+                        PRIMARY KEY (job, needs));
 ```
 
 `finished.job` is the job that was judged (the parent of the check job), not the check job itself.
@@ -126,7 +129,8 @@ else is SQL, by the lead and by workers, with `team-jobs sql` or `sqlite3 "$(tea
 | `checking` | (a `check` job is inserted, `ready`) | the starter | no open check job exists for it |
 | `checking` | `approval` | the starter | the check wrote `finished.verdict = 'pass'`; an `approval` question is opened |
 | `checking` | `ready` | the starter | the check wrote `fail`; `rounds` + 1 and the findings are a note (third fail: `waiting` + a question) |
-| `waiting` | `ready` | the starter | every question of the job is answered and every child job has ended |
+| `waiting` | `ready` | the starter | every question of the job is answered, every child job has ended and every job it waits for (`needs`) has ended |
+| `waiting`, `approval` | `draft` | the starter | __OWNER__ closed the job's question without answering it (`answer = ''`): parked, with a note, and nobody is told |
 | `approval` | `done` | the starter | the approval question is answered `approve` (anything else: back to `ready` with the answer as a note) |
 | any open state | `cancelled` | __OWNER__ or the lead | the worker, if any, is stopped |
 
@@ -134,6 +138,12 @@ else is SQL, by the lead and by workers, with `team-jobs sql` or `sqlite3 "$(tea
   own label, goal and `done_when`), writes a note saying how the pieces fit, sets its job `waiting` and ends. The
   starter runs the children side by side. When all have ended, the parent is `ready` again and a fresh worker gathers
   the results. Any child may split again.
+- **Waiting for another job.** A row in `needs` (`job`, `needs`) says that a job cannot go on until another job of
+  the board has ended: the docs of an API that is not merged yet. The lead writes it with the jobs, a worker that
+  finds out writes it and sets its job `waiting`, a check that cannot judge yet writes it for its own job. The starter
+  starts no worker and no check on a job with an unmet row, sets `met_at` once the other job has ended (`done`,
+  `failed` or `cancelled`) and leaves a note saying how. Two jobs that wait for each other: the wait is dropped and
+  said in `problems`.
 - **The check** gets the judged job's `goal`, `done_when`, `pr`, `repo` and notes, runs the real thing, inserts one
   `finished` row and sets its own job `done`. It never fixes what it judges.
 - **Risky jobs** (`risky = 1`): the first worker writes its plan as a `plan` question and ends. The job runs again
@@ -188,6 +198,24 @@ when it sets one, `dailyBudgetUsd`.
   for the skills used to be named in the last note. The check judges with the same skills, so work that skipped them
   comes back. A floor without skills gets no such paragraph. A floor's own `worker.md` puts it where it writes
   `{skills}`; one written before the word existed gets it after its first paragraph.
+- **Questions reach __OWNER__ as requests.** Every open question of the board is also a request to him in the
+  shared store (`team-ask`, in the lead's name), so For you on every floor, the phone and the Herdr panel show it.
+  The two stay in step: an answer given in For you is written on the question within one pass; a question answered on
+  the Board answers its request; a request closed there without an answer closes the question, and a question closed
+  on the Board closes its request.
+- **Closing without an answer.** __OWNER__ can close a question (the Board) or any request (For you) without
+  answering: no message is typed to anyone. A closed question has `answer = ''`; its job becomes a `draft` with a
+  note, so nothing starts on it until someone sets it `ready`.
+- **The lead is told.** Workers report to nobody, so at the end of a pass the starter types one message into the
+  lead's terminal with what happened: each worker that ended and where that leaves its job (`failed` with its reason,
+  `waiting` with what for), a worker that disappeared, was stopped at its time limit, sits on a prompt or went silent,
+  each verdict, each new question. Only a lead that is running is told; the board holds the rest.
+- **Lanes are tidied.** Once no job of a card is open, the starter removes that card's lanes (`team-lanes sweep`),
+  each card once, and only lanes in which nothing would be lost: no changed or untracked file, and standing on a
+  commit that is on a remote branch. A lane it leaves is said in `problems` with the reason.
+- **A worker's PATH** is the session's own with, after it, the folders only __OWNER__'s login shell has
+  (`teamlib.user_path`, asked once every six hours), so a tool a version manager installs (yarn under nvm) is found
+  by workers and by the commit hooks they run. A runtime's own `env` in `team.json` still wins.
 - **A new floor's folder is trusted once by __OWNER__.** Claude Code asks "do you trust this folder?" on the first
   session in a folder, per account. The starter never answers a question on a worker's screen: until __OWNER__ has
   answered it once (start any session there and say yes), every worker stops at it.
@@ -198,7 +226,8 @@ The watchdog (`team-watch`) sends no nudges, check-ins or stuck-work lists to a 
 
 The lead is the floor's persona named in `team.json` `lead`, started with `team-start` as before, from
 `teams/jobs/agents/lead.md`. It writes jobs, answers __OWNER__ from the board and changes `rules` on __OWNER__'s word.
-It does not assign, approve plans or start workers.
+It does not assign, approve plans or start workers. The starter tells it what happens on the board (see "The lead is
+told"), so it can look into a job that failed or keeps coming back before __OWNER__ has to.
 
 Once a day at `leadRestartAt`, when the lead is idle, the starter asks it to write the day's summary into `days` and
 then restarts it with a new conversation that begins with that summary. Every day's summary stays in `days`, so the
@@ -213,8 +242,9 @@ room has the clients wall). The board's server side is one file, `jobs-api.mjs`,
 - Workers appear in the room while they run, shown with their job label, and leave it when their job ends. The lead
   keeps its name, has the first desk and stands out; the other standing agents keep their names, roles and desks after
   it; the workers come after them.
-- A **Board** tab (jobs floors only) shows: waiting for the owner, running (time against its limit, and what it has spent), ready,
-  finished today, problems. Its button carries the number of questions waiting for the owner. While it is there, the
+- A **Board** tab (jobs floors only) shows: waiting for the owner (each with a Close button beside the answers),
+  running (time against its limit, and what it has spent), ready, waiting on other jobs (its pieces, or the jobs a
+  `needs` row names), finished today, problems. Its button carries the number of questions waiting for the owner. While it is there, the
   button that zooms to the wall is called Cards (team office) or Wall (business office).
 - The wall board in the room (team office; its zoomed view is the Cards button) shows the board the floor tracks **by
   status**, not by person: one column per column of the real board, in the board's order and under its names, each
@@ -244,8 +274,10 @@ room has the clients wall). The board's server side is one file, `jobs-api.mjs`,
     the office server's memory.
   - `GET /api/wall?project=&view=` gives it (`offices/team-office/wall-api.mjs`).
 - API, on the floor's office server: `GET /api/jobs` (the board), `POST /api/jobs/answer {question, answer}`,
+  `POST /api/jobs/close {question}` (closed without an answer: `answer = ''`),
   `POST /api/jobs/add {label, goal, why, done_when, repo, risky}`, `POST /api/jobs/cancel {job}`,
-  `POST /api/jobs/problem-seen {problem}`; `GET`/`POST /api/shape` reads and sets the shape of the floor or of one
+  `POST /api/jobs/problem-seen {problem}`; `POST /api/requests/cancel {id}` closes a request of For you without a
+  message (`team-ask cancel`); `GET`/`POST /api/shape` reads and sets the shape of the floor or of one
   persona (team office only, see Shape). Writes are __OWNER__'s only. (`GET /api/jobs?name=` is the team office's
   older per-person commands list and stays; the business office has no such list.)
 - An answer, a new job and a cancel take effect at once: after the write the office asks the starter for one pass over

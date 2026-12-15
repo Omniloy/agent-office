@@ -16,6 +16,13 @@
   - temps.json gains and loses the worker entry; a hired temp's entry is never touched
   - the starter never ends a terminal it did not start, whatever the board says
   - the lead is asked for the day's summary and restarted with it once a day, only when idle, never when not running
+  - the lead is told, once a pass, of each worker that ended and how, a worker that disappeared, went silent or sits
+    on a prompt, each verdict and each new question; a lead that is not running is told nothing
+  - an open question is also a request in For you (team-ask's store): an answer there reaches the board, an answer on
+    the board answers the request, and one closed without an answer parks its job as a draft and tells nobody
+  - a job with a `needs` row gets no worker and no check until the job it waits for has ended; two that wait for each
+    other are untied
+  - the lanes of a card with no open job are removed, each card once, only when nothing would be lost
 Nothing live is touched: HOME and hc are fakes in a temporary folder."""
 import json, os, signal, sqlite3, subprocess, sys, time, unittest
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -395,6 +402,148 @@ class Starter(JF.Jobs):
         self.once(); self.assertEqual(len(self.lead_runs()), 1)
         self.team["jobs"]["leadRestartAt"] = "23:30"; self.save_team(); self.tick(86400); self.term("lea", "idle", 900); self.once()
         self.assertEqual(len(self.typed("lea")), 1, "not yet that time today")
+
+    # ---------------------------------------------------------------- the lead hears what happens
+    def news(self): return [t for t in self.typed("lea") if t.startswith("Board news from the starter")]
+    def test_the_lead_is_told_when_a_worker_ends_and_how(self):
+        i = self.add(); self.once()
+        self.sql("UPDATE jobs SET state = 'failed', result = 'The sign-in service has no test account' WHERE id = :1", i); self.rest(i); self.once()
+        self.assertEqual(self.typed("lea"), [], "a lead that is not running is told nothing, and nothing is queued for it")
+        self.assertFalse(os.path.exists(f"{self.H}/.omniloy-team/outbox/lea.jsonl"))
+        self.term("lea", "idle", 300)
+        k = self.add("export dates"); self.once(); self.assertEqual(self.news(), [], "a start is not news")
+        self.sql("UPDATE jobs SET state = 'failed', result = 'The export has no date to show' WHERE id = :1", k); self.rest(k); self.once()
+        n, = self.news(); self.assertIn('- job 2 "export dates": its worker has ended and the job is failed: The export has no date to show', n); self.assertIn("Nothing to answer", n)
+        # a worker that disappears, and a verdict
+        g = self.add("gone twice"); self.once(); self.tick(60); self.gone(self.name(g)); self.once()
+        self.assertIn('job 3 "gone twice": its worker disappeared while the job was still running (its terminal closed; time 1 in a row). A new worker starts on it.', self.news()[-1])
+        c = self.to_check(g); self.assertIn('job 3 "gone twice": its worker has ended and the job is checking: a check judges it next', self.news()[-1])
+        self.verdict(g, c, "fail", "The blank page still shows"); last = self.news()[-1]
+        self.assertIn('job 3 "gone twice" failed its check (round 1); it is ready again with the findings as a note. The finding: The blank page still shows', last)
+        self.assertNotIn("check gone", last, "a check that left its verdict is told once, by the verdict")
+        # one message a pass, however much happened
+        a, b = self.add("one"), self.add("two"); self.once(); before = len(self.news())
+        for x in (a, b): self.sql("UPDATE jobs SET state = 'done', result = 'listed' WHERE id = :1", x); self.rest(x, 60)
+        self.tick(60); self.once(); self.assertEqual(len(self.news()), before + 1); self.assertEqual(self.news()[-1].count("its worker has ended and the job is done: listed"), 2)
+
+    def test_a_worker_that_goes_silent_or_sits_on_a_prompt_is_said_to_the_lead(self):
+        self.term("lea", "idle", 300); i = self.add(); self.once()
+        self.tick(700); self.term(self.name(i), "idle", 650); self.once()
+        self.assertIn("stopped 10 min ago without saying on the board where the job stands; it was reminded once", self.news()[-1]); n = len(self.news())
+        self.tick(60); self.term(self.name(i), "idle", 710); self.once(); self.assertEqual(len(self.news()), n, "said once")
+        k = self.add("needs login"); self.once(); self.tick(700); self.term(self.name(k), "blocked", 650); self.once()
+        self.assertIn("has had a question on its screen for 10 min and nobody answers there", self.news()[-1])
+
+    # ---------------------------------------------------------------- questions reach the owner as requests
+    def ask_on(self, job, text="Keep the old cookie for a week?", options="Yes|No"):
+        """The worker's own SQL: a question, and its job waits. Then a pass. The question's id."""
+        self.sql("INSERT INTO questions(job, at, by, kind, text, options) VALUES (:1, now(), :2, 'question', :3, :4); UPDATE jobs SET state = 'waiting' WHERE id = :1", job, self.name(job), text, options)
+        self.rest(job); self.once(); return self.questions(job)[-1]["id"]
+    def test_a_question_is_a_request_in_for_you_and_its_answer_there_reaches_the_board(self):
+        self.term("lea", "idle", 300); i = self.add(); self.once(); q = self.ask_on(i)
+        r, = self.requests()
+        self.assertEqual((r["from"], r["to"], r["kind"], r["status"], r["options"]), ("lea", "__OWNER_ID__", "request", "open", ["Yes", "No"]))
+        self.assertEqual(r["title"], "fix login: Keep the old cookie for a week?"); self.assertIn(f"(Question {q} on the Acme board, job 1 \"fix login\". Answering here answers it on the board.)", r["body"])
+        self.assertIn(f'a question for __OWNER__ on job 1 "fix login" (question {q}, in For you as request #{r["id"]}): Keep the old cookie for a week? [Yes | No]', self.news()[-1])
+        self.once(); self.assertEqual(len(self.requests()), 1, "one request per question")
+        # answered in For you: the starter writes it on the question and the job goes on
+        self.ask("answer", str(r["id"]), "Yes", "--as", "__OWNER_ID__", ok=True); self.once()
+        got = self.questions(i)[0]; self.assertEqual((got["answer"], got["answered_by"]), ("Yes", "__OWNER_ID__"))
+        self.assertEqual((self.state(i), self.job(i)["attempts"]), ("running", 2)); self.assertIn("-> answered by __OWNER_ID__: Yes", self.runs_started()["j1-acme"][-1])
+        self.assertEqual(self.sql("SELECT key FROM meta WHERE key LIKE 'starter:q:%'"), [])
+        # answered on the Board: its request is answered too, with the same words
+        q2 = self.ask_on(i, "Which region first?", "North|South"); r2 = self.requests()[-1]; self.assertEqual(r2["status"], "open")
+        self.answer(q2, "South"); self.once(); r2 = [x for x in self.requests() if x["id"] == r2["id"]][0]
+        self.assertEqual((r2["status"], r2["answer"]), ("answered", "South")); self.assertEqual(self.job(i)["attempts"], 3)
+        # an approval has one button; a job that ends takes its open request with it
+        c = self.to_check(i); self.verdict(i, c, "pass"); r3 = self.requests()[-1]
+        self.assertEqual((r3["options"], r3["status"]), (["approve"], "open")); self.assertIn("Answer `approve` to approve", r3["body"])
+        self.sql("UPDATE jobs SET state = 'cancelled' WHERE id = :1", i); self.once()
+        self.assertEqual([x for x in self.requests() if x["id"] == r3["id"]][0]["status"], "cancelled")
+
+    def test_a_question_closed_without_an_answer_parks_the_job_and_nobody_is_told(self):
+        self.term("lea", "idle", 300); i = self.add(); self.once(); q = self.ask_on(i); r, = self.requests(); said = len(self.typed())
+        self.answer(q, ""); out = self.once()   # closed on the Board
+        self.assertIn("a question was closed without an answer; parked as a draft", out); self.assertEqual(self.state(i), "draft")
+        self.assertIn('owner closed a question without answering it ("Keep the old cookie for a week?"): the job is parked as a draft. Set it to ready when it should go on.', self.notes(i))
+        self.assertEqual(self.requests()[0]["status"], "cancelled"); self.assertEqual(len(self.typed()), said, "no message to anyone")
+        self.tick(600); self.once(); self.assertEqual((self.state(i), len(self.calls("run"))), ("draft", 1), "a draft is left alone")
+        self.sql("UPDATE jobs SET state = 'ready' WHERE id = :1", i); self.once(); self.assertEqual(self.job(i)["attempts"], 2)
+        self.assertIn("-> closed by owner without an answer", self.runs_started()["j1-acme"][-1])
+        # closed in For you: the same, the other way round
+        q2 = self.ask_on(i, "Which region first?", "North|South"); r2 = self.requests()[-1]; said = len(self.typed())
+        self.ask("cancel", str(r2["id"]), "--as", "__OWNER_ID__", ok=True); self.once()
+        self.assertEqual(self.questions(i)[-1]["answer"], ""); self.assertEqual(self.state(i), "draft"); self.assertEqual(len(self.typed()), said)
+        # an approval closed: parked, not sent back to be reworked
+        k = self.add("export dates"); self.once(); c = self.to_check(k); self.verdict(k, c, "pass"); qa = self.questions(k)[0]["id"]
+        self.answer(qa, ""); self.once(); self.assertEqual((self.state(k), self.job(k)["attempts"]), ("draft", 1))
+        # a check's own question closed: the job it judges is parked and the check is cancelled
+        m = self.add("third"); self.once(); c = self.to_check(m); qc = self.ask_on(c, "Which browser counts?", "Safari|Chrome")
+        self.answer(qc, ""); self.once(); self.assertEqual((self.state(m), self.state(c)), ("draft", "cancelled"))
+
+    # ---------------------------------------------------------------- a job that waits for another
+    def test_a_job_that_waits_for_another_gets_no_worker_until_that_one_has_ended(self):
+        api = self.add("pdf api"); docs = self.add("pdf docs")
+        self.sql("INSERT INTO needs(job, needs, at, by) VALUES (:1, :2, now(), 'lea')", docs, api)
+        out = self.once(); self.assertIn('job 2 "pdf docs" waits for job 1 "pdf api": no worker until then', out)
+        self.assertEqual((self.state(api), self.state(docs)), ("running", "waiting")); self.assertIn("j1-acme", self.runs_started()); self.assertNotIn("j2-acme", self.runs_started())
+        self.assertIn("#2 pdf docs: waits for #1 pdf api (running)", self.jobs("ls", "--floor", self.D, ok=True).stdout)
+        self.tick(3600); self.once(); self.assertEqual((self.state(docs), self.job(docs)["attempts"]), ("waiting", 0), "however long it takes")
+        self.sql("UPDATE jobs SET state = 'done', result = 'Merged in develop', pr = 'https://example.test/acme/api/pull/9' WHERE id = :1", api); self.rest(api); self.once()
+        self.assertEqual((self.state(docs), self.job(docs)["attempts"]), ("running", 1))
+        note = 'Job 1 "pdf api", which this job waited for, has ended: done. Merged in develop Pull request: https://example.test/acme/api/pull/9'
+        self.assertIn(note, self.notes(docs)); self.assertIn(note, self.runs_started()["j2-acme"][-1], "its worker reads how the other one ended")
+        self.assertTrue(self.sql("SELECT met_at FROM needs")[0]["met_at"])
+        # a worker that finds out half way: it says so and ends; nobody is started on its job meanwhile
+        late = self.add("late api"); self.once()
+        self.sql("INSERT INTO needs(job, needs, at, by) VALUES (:1, :2, now(), 'j2-acme'); UPDATE jobs SET state = 'waiting' WHERE id = :1", docs, late); self.rest(docs); self.once(); self.once()
+        self.assertEqual((self.state(docs), self.job(docs)["attempts"]), ("waiting", 1))
+        self.sql("UPDATE jobs SET state = 'cancelled' WHERE id = :1", late); self.once()
+        self.assertEqual(self.job(docs)["attempts"], 2); self.assertIn('Job 3 "late api", which this job waited for, has ended: cancelled.', self.notes(docs))
+
+    def test_a_check_that_cannot_judge_yet_waits_and_no_other_check_is_added(self):
+        api = self.add("pdf api"); docs = self.add("pdf docs"); self.once()
+        c = self.to_check(docs); self.assertEqual(self.state(c), "running")
+        self.sql("INSERT INTO needs(job, needs, at, by) VALUES (:1, :2, now(), 'j3-acme'); UPDATE jobs SET state = 'waiting' WHERE id = :1", c, api); self.rest(c); self.once(); self.tick(600); self.once()
+        self.assertEqual((self.state(docs), self.state(c), self.job(docs)["rounds"]), ("checking", "waiting", 0), "not a fail, and not a round")
+        self.assertEqual(len(self.sql("SELECT id FROM jobs WHERE kind = 'check'")), 1); self.assertEqual(self.job(c)["attempts"], 1)
+        self.sql("UPDATE jobs SET state = 'done', result = 'Merged' WHERE id = :1", api); self.rest(api); self.once()
+        self.assertEqual((self.state(c), self.job(c)["attempts"]), ("running", 2), "a fresh check judges once the other job has ended")
+        # the judged job itself told to wait: no check starts on it
+        other = self.add("still open"); late = self.add("docs two"); self.once()
+        self.sql("INSERT INTO needs(job, needs, at, by) VALUES (:1, :2, now(), 'lea'); UPDATE jobs SET state = 'checking' WHERE id = :1", late, other); self.rest(late); self.once()
+        self.assertEqual(self.sql("SELECT id FROM jobs WHERE kind = 'check' AND parent = :1", late), [])
+
+    def test_two_jobs_that_wait_for_each_other_are_untied_and_it_is_said(self):
+        self.term("lea", "idle", 300); a = self.add("first", state="draft"); b = self.add("second", state="draft")
+        self.sql("INSERT INTO needs(job, needs, at, by) VALUES (:1, :2, now(), 'lea'), (:2, :1, now(), 'lea'); UPDATE jobs SET state = 'ready'", a, b)
+        out = self.once(); self.assertIn("waited for each other: the wait was dropped", out)
+        self.assertEqual(len(self.sql("SELECT * FROM needs")), 1); self.assertIn("neither could ever go on", self.problems()[0]); self.assertIn("Say which goes first.", self.news()[-1])
+        self.assertEqual(sorted((self.state(a), self.state(b))), ["running", "waiting"])
+        # a check told to wait for the very job it judges
+        k = self.add("third"); self.once(); c = self.to_check(k)
+        self.sql("INSERT INTO needs(job, needs, at, by) VALUES (:1, :2, now(), 'x'); UPDATE jobs SET state = 'waiting' WHERE id = :1", c, k); self.rest(c); self.once()
+        self.assertEqual(self.sql("SELECT * FROM needs WHERE job = :1", c), []); self.assertEqual(self.state(c), "running", "it goes on at once")
+
+    # ---------------------------------------------------------------- lanes of a finished card
+    def test_the_lanes_of_a_card_with_no_open_job_are_removed_when_nothing_would_be_lost(self):
+        git = lambda *a, cwd: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.test", *a], cwd=cwd, capture_output=True, text=True, check=True)
+        src = f"{self.T}/src"; os.makedirs(src); git("init", "-q", "-b", "main", cwd=src); JF.put(f"{src}/a", "1"); git("add", ".", cwd=src); git("commit", "-qm", "a", cwd=src)
+        self.team["verification"] = {"diskAlarmGiB": 0}; self.save_team()
+        def lane(slug):
+            r = self.run_("team-lanes", "create", "--repo", "acme/app", "--base", "main", "--slug", slug, "--source", src, env={"TEAM_DIR": self.D}); self.assertEqual(r.returncode, 0, r.stderr)
+            return f"{self.D}/work/lanes/{slug}-1"
+        clean, verify, dirty, ahead, other, open_ = (lane(s) for s in ("ACM-1-dev", "ACM-1-verify", "ACM-2-dev", "ACM-3-dev", "ACM-12-dev", "ACM-4-dev"))
+        JF.put(f"{dirty}/notes.txt", "half a thought"); JF.put(f"{ahead}/a", "2"); git("commit", "-qam", "not pushed", cwd=ahead)
+        jobs = {k: self.add(f"card {k}", card=f"ACM-{k}") for k in (1, 2, 3, 4)}; self.once()
+        self.assertTrue(all(os.path.isdir(p) for p in (clean, verify, dirty, ahead, open_)), "nothing is touched while its card has an open job")
+        for k in (1, 2, 3): self.sql("UPDATE jobs SET state = 'done', result = 'ok' WHERE id = :1", jobs[k]); self.rest(jobs[k], 60)
+        out = self.once(); self.assertIn("/work/lanes/ACM-1-dev-1: its card has no open job", out); self.assertIn("removed the lane ", out)
+        self.assertEqual([os.path.isdir(p) for p in (clean, verify, dirty, ahead, other, open_)], [False, False, True, True, True, True])
+        with open(f"{dirty}/notes.txt") as f: self.assertEqual(f.read(), "half a thought")
+        left = [p for p in self.problems() if "was left in place" in p]; self.assertEqual(len(left), 2)
+        self.assertTrue(any("ACM-2-dev-1" in p and "1 file(s) changed or not in git" in p for p in left)); self.assertTrue(any("ACM-3-dev-1" in p and "on no remote branch" in p for p in left))
+        self.once(); self.assertEqual(len([p for p in self.problems() if "was left in place" in p]), 2, "each card once")
 
     # ---------------------------------------------------------------- the commands
     def test_only_floors_in_jobs_mode_are_passed(self):

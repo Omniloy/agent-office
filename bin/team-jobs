@@ -24,7 +24,7 @@ sql, in more words:
     new row. --json prints one JSON value: the rows of the last statement that returned any (a list of objects), or
     {"changed": N, "last_id": ID}
   - it waits up to 30 seconds for another writer, so workers can write at the same time
-  - the board's own tables (jobs, notes, questions, finished, problems, days, rules, runs, meta) are never dropped or
+  - the board's own tables (jobs, notes, questions, finished, problems, days, rules, runs, meta, needs) are never dropped or
     altered through this door; add a table of your own instead
 The same file opens with sqlite3 "$(team-jobs path)". The tables, the states of a job and who moves them are in
 docs/jobs.md of the agent-office repo. To see a table's columns here:
@@ -67,7 +67,7 @@ CREATE TABLE notes     (id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES 
 CREATE TABLE questions (id INTEGER PRIMARY KEY, job INTEGER REFERENCES jobs(id), at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '',
                         kind TEXT NOT NULL DEFAULT 'question',  -- question | plan | approval | limit
                         text TEXT NOT NULL, options TEXT NOT NULL DEFAULT '',   -- choices separated by |
-                        answer TEXT, answered_at TEXT, answered_by TEXT);
+                        answer TEXT, answered_at TEXT, answered_by TEXT);   -- answer '': closed by __OWNER__ without an answer
 CREATE TABLE finished  (id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES jobs(id), at TEXT NOT NULL,
                         verdict TEXT NOT NULL,                  -- pass | fail
                         summary TEXT NOT NULL DEFAULT '', pr TEXT NOT NULL DEFAULT '', commit_sha TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '');
@@ -78,8 +78,11 @@ CREATE TABLE runs      (id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES 
                         runtime TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', started_at TEXT NOT NULL, ended_at TEXT,
                         ended_why TEXT NOT NULL DEFAULT '', spent_usd REAL NOT NULL DEFAULT 0);
 CREATE TABLE meta      (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE needs     (job INTEGER NOT NULL REFERENCES jobs(id), needs INTEGER NOT NULL REFERENCES jobs(id),   -- `job` gets no worker until job `needs` has ended
+                        at TEXT NOT NULL DEFAULT '', by TEXT NOT NULL DEFAULT '', met_at TEXT,                  -- met_at: set by the starter when it has
+                        PRIMARY KEY (job, needs));
 """
-TABLES = ("jobs", "notes", "questions", "finished", "problems", "days", "rules", "runs", "meta")
+TABLES = ("jobs", "notes", "questions", "finished", "problems", "days", "rules", "runs", "meta", "needs")
 OPEN = ("draft", "ready", "running", "waiting", "checking", "approval")   # a job that has not ended
 ENDED = ("done", "failed", "cancelled")
 # What a jobs floor gets when its team.json `jobs` block leaves something out (the values docs/jobs.md shows).
@@ -173,6 +176,11 @@ def statements(sql):
             buf = ""
     if buf.strip(" \t\r\n;"): out.append(buf.strip())
     return out
+def upgrade(db):
+    """Add what a board made by an older team-jobs lacks (the `needs` table). Nothing that is there is touched."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'needs'").fetchone(): return False
+    db.execute(next(s for s in statements(SCHEMA) if "CREATE TABLE needs" in s).replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS "))
+    return True
 def init(d):
     """Create the tables that are missing and write the schema version. Returns (the board, whether it is new)."""
     new = not os.path.exists(path(d))
@@ -244,7 +252,12 @@ def glance(d, db):
     section("Running", [f'{name(j["id"])}' + (f' (check of #{j["parent"]})' if j["kind"] == "check" else "") + f': {j["worker"] or "no worker"}, {used(j)}' for j in by("running")])
     section("Being checked", [f'{name(j["id"])}' + (f': {j["pr"]}' if j["pr"] else "") for j in by("checking")])
     section("Ready", [f'{name(j["id"])}' + (f' (check of #{j["parent"]})' if j["kind"] == "check" else "") + f': {cut(j["goal"], 80)}' for j in by("ready")])
-    section("Waiting for its parts", [f'{name(j["id"])}: ' + ", ".join(f'#{c["id"]} {c["state"]}' for c in jobs.values() if c["parent"] == j["id"] and c["state"] not in ENDED)
+    need = {}   # job -> the jobs it waits for that have not ended (`needs`)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'needs'").fetchone():
+        for n in db.execute("SELECT job, needs FROM needs WHERE met_at IS NULL ORDER BY needs"):
+            if n["needs"] in jobs and jobs[n["needs"]]["state"] not in ENDED: need.setdefault(n["job"], []).append(n["needs"])
+    section("Waiting for its parts", [f'{name(j["id"])}: ' + (", ".join([f'#{c["id"]} {c["state"]}' for c in jobs.values() if c["parent"] == j["id"] and c["state"] not in ENDED]
+                                                                        + [f'waits for #{i} {jobs[i]["label"]} ({jobs[i]["state"]})' for i in need.get(j["id"], [])]) or "nothing left: the starter moves it on its next pass")
                                       for j in by("waiting") if j["id"] not in asked])
     section("Finished today", [f'{name(j["id"])}: {j["state"]}' + (f': {cut(j["result"], 90)}' if j["result"] else "")
                                for j in sorted(jobs.values(), key=lambda j: str(j["ended_at"])) if j["state"] in ENDED and str(j["ended_at"] or "")[:10] == today])

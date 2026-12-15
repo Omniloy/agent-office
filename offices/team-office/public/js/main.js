@@ -594,7 +594,8 @@ const menuData = (x) => (x.menu ? ` data-menu-id="${esc(x.menuId)}" data-termina
 // for the person panel (#asks here) and For you (inbox.js), so a fix lands in both.
 //   a terminal menu   its options; the free one ("Type something.") opens a box in the card and sends option + text
 //                     together; a multiple choice one shows its boxes ticked or not; every card has Live screen
-//   a request         its options (one that carries a command is answered when you run it: term.js) and a box
+//   a request         its options (one that carries a command is answered when you run it: term.js), a box, and
+//                     Close: the request is closed without an answer and no message is sent to anyone
 //   a message         Mark as read
 function answerActs(x) {
   if (x.kind !== 'request') return '<div class="acts"><button type="button" data-read>Mark as read</button></div>';
@@ -609,7 +610,7 @@ function answerActs(x) {
   }
   const run = (o, i) => window.termRun && window.termRun.answer && window.termRun.answer(esc(o), i ? '' : 'pri');
   return `${opts.length ? `<div class="acts">${opts.map((o, i) => run(o, i) || `<button type="button" class="${i ? '' : 'pri'}" data-answer="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
-    <div class="acts"><input placeholder="Write an answer…" aria-label="Your answer"><button type="button" data-send>Send</button></div>`;
+    <div class="acts"><input placeholder="Write an answer…" aria-label="Your answer"><button type="button" data-send>Send</button><button type="button" class="quiet" data-close-req title="Close it without answering: no message is sent">Close</button></div>`;
 }
 // What team-ask said about the answer reaching them: the server passes its words on (or a `delivery` field).
 function deliveryOf(r) {
@@ -664,6 +665,10 @@ async function answerClick(e, card, list, leave) {
     return true;
   }
   if (b.hasAttribute('data-read')) { await api('/api/requests/read', { id }); return true; }
+  if (b.hasAttribute('data-close-req')) { // closed without an answer: team-ask cancel tells nobody
+    busy(); try { await api('/api/requests/cancel', { id }); toast('<span>Cerrada sin respuesta: no se ha avisado a nadie.</span>', 'ok', 5000); } finally { done(); }
+    return true;
+  }
   const text = b.dataset.answer ?? (b.hasAttribute('data-send') ? (card.querySelector('.acts:not(.mfree) input') || {}).value?.trim() : null);
   if (!text) return false;
   if (card.dataset.menuId) {

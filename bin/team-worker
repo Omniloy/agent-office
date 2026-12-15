@@ -23,6 +23,8 @@ What the worker gets:
     worker needs. A check gets the judged job's goal, claims, pull request and notes, and what the board's merge rule
     for that repo says. The text is <floor>/worker.md or check.md when the floor has its own, else the repo's
     teams/jobs/worker.md and check.md; {name} in it is filled in from the job.
+  - The PATH of the owner's own terminal after the session's own (teamlib user_path), so a tool a version manager
+    puts on PATH only in his shell (yarn under nvm) is found by the worker and by the hooks it runs.
   - Claude Code sessions get a session id chosen here (`--session-id`), written in `runs.session`: the starter reads
     what the session spends from its transcript. A CLI that takes no first message on its command line gets it typed
     in through the outbox once it is up.
@@ -104,7 +106,7 @@ def history(db, job, subject):
         if not rows: return
         out.append(title + ":")
         for q in rows:
-            ans = f'answered by {q["answered_by"] or "?"}: {str(q["answer"]).strip()}' if q["answer"] is not None else "not answered yet"
+            ans = "not answered yet" if q["answer"] is None else f'closed by {q["answered_by"] or "?"} without an answer' if not str(q["answer"]).strip() else f'answered by {q["answered_by"] or "?"}: {str(q["answer"]).strip()}'
             out.append(f'[{when(q["at"])} {q["kind"]}] {str(q["text"]).strip()} -> {ans}')
     if job["kind"] == "check":
         verdicts = db.execute("SELECT * FROM finished WHERE job = ? ORDER BY id", (subject["id"],)).fetchall()
@@ -215,7 +217,8 @@ def launch(d, t, job, name, first_of, rules=None):
     space = TS.space_of(t); prefix = t.get("tabPrefix", "team-")
     labels = (["--label", f"herdr.space={space}"] if space else []) + ["--label", f"herdr.tab={prefix}{name}", "--label", f"team.persona={slug}",
               "--label", f"team.runtime={rtk}", "--label", "team.temp=1", "--label", "team.worker=1", "--label", f'team.job={job["id"]}']
-    return {"runtime": rtk, "model": model, "argv": [exe, *argv[1:]], "env": [f"TEAM_DIR={d}", *TS.env_of(rt), *cenv], "session": sid, "typein": typein,
+    path = L.user_path()   # what the owner's own terminal finds (yarn under nvm, say); the runtime's own env comes after and wins
+    return {"runtime": rtk, "model": model, "argv": [exe, *argv[1:]], "env": [f"TEAM_DIR={d}", *([f"PATH={path}"] if path else []), *TS.env_of(rt), *cenv], "session": sid, "typein": typein,
             "labels": labels, "rules": rules, "first": first, "tab": f"{prefix}{name}"}
 def hc_run(d, name, plan):
     """team-start's `hc run`, without --keep: a person's terminal keeps a shell when its program is lost, but a worker's

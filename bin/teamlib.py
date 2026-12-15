@@ -428,6 +428,29 @@ def flush(terms=None):
 #   person "context": {"autoCompactWindow": 200000}       -> claude --settings '{"autoCompactWindow":200000}' (flag
 #                                                            settings, for that person only; Claude runtimes only)
 # The floor's project settings (hidden skills, bashOutputMaxChars) are written by `team-context apply`, not here.
+def user_path():
+    """PATH for a session Herdr starts, so it finds what the owner finds in his own terminal: the current PATH with,
+    after it, the folders only his login, interactive shell has (a version manager such as nvm, pyenv or asdf adds its
+    folder there and nowhere else, so `yarn` or `pnpm` installed under it is missing in a worker). '' when there is
+    nothing to add. The shell is asked once and the answer kept for six hours (~/.omniloy-team/userpath.json).
+    TEAM_USER_PATH stands in for the shell's PATH ('' adds nothing)."""
+    have = [d for d in os.environ.get("PATH", "").split(":") if d]
+    if "TEAM_USER_PATH" in os.environ: theirs = os.environ["TEAM_USER_PATH"].split(":")
+    else:
+        f = f"{SHARED}/userpath.json"; c = read_quiet(f, None)
+        if not (isinstance(c, dict) and isinstance(c.get("dirs"), list) and time.time() - float(c.get("at") or 0) < 6 * 3600):
+            mark = "__TEAM_PATH__"; dirs = []
+            try:
+                r = subprocess.run([os.environ.get("SHELL") or "/bin/zsh", "-ilc", f'printf "%s%s%s" {mark} "$PATH" {mark}'], capture_output=True, text=True, timeout=20,
+                                   stdin=subprocess.DEVNULL, start_new_session=True)
+                m = re.search(mark + "(.*?)" + mark, r.stdout, re.S); dirs = m.group(1).split(":") if m else []
+            except Exception: pass
+            c = {"at": time.time(), "dirs": dirs}
+            try: os.makedirs(SHARED, exist_ok=True); save(f, c)
+            except Exception: pass
+        theirs = c["dirs"]
+    more = [d for i, d in enumerate(theirs) if d and d not in have and d not in theirs[:i] and re.fullmatch(r"/[A-Za-z0-9._/@+~-]*", d) and os.path.isdir(d)]
+    return ":".join(have + more) if more else ""
 def context_env_argv(team, persona, argv):
     env, argv = [], list(argv)
     fc, pc = (team or {}).get("context") or {}, (persona or {}).get("context") or {}

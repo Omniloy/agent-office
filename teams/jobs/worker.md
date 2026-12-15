@@ -25,6 +25,8 @@ The board is one SQLite file, {db}. `team-jobs sql "..."` runs SQL on it: now() 
 - A split, when the job is too big for one session: one child job per piece and a note saying how the pieces fit. The children run side by side, and a fresh worker gathers their results on this job.
   team-jobs sql "INSERT INTO jobs(label, goal, why, done_when, parent, repo, card, created_at, created_by) VALUES (:1, :2, :3, :4, {id}, '{repo}', '{card}', now(), '{worker}')" "three words or less" "the goal" "the reason" "claims that can be checked, one per line"
   team-jobs sql "UPDATE jobs SET state = 'waiting' WHERE id = {id}"
+- A wait for another job of this board, when yours cannot go on until that one has ended (its change has to be merged first, say). Write a note saying why, then the wait: no worker is started on this job until that one has ended, and a note then says how it ended. `team-jobs ls` shows the jobs and their numbers.
+  team-jobs sql "INSERT OR IGNORE INTO needs(job, needs, at, by) VALUES ({id}, :1, now(), '{worker}'); UPDATE jobs SET state = 'waiting' WHERE id = {id}" "the number of the job to wait for"
 - The end of a change that will be merged: hand it to the check, which runs it and judges it.
   team-jobs sql "UPDATE jobs SET state = 'checking', pr = :1 WHERE id = {id}" "the pull request URL"
 - The end of a job with nothing to judge (research, a report, one slice of a sweep):

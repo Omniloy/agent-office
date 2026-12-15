@@ -459,7 +459,7 @@ function renderAsks() {
     <div class="atitle">${rich(x.title || '')}</div>${x.body ? `<div class="abody">${md(x.body)}</div>` : ''}
     ${x.kind === 'request'
       ? `${x.options.length ? `<div class="acts">${x.options.map((o, i) => (window.termRun && window.termRun.option(esc(o))) || `<button type="button" class="${i ? '' : 'pri'}" data-answer="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
-         ${x.menu ? '' : '<div class="acts"><input placeholder="Write an answer…"><button type="button" data-send>Send</button></div>'}`
+         ${x.menu ? '' : '<div class="acts"><input placeholder="Write an answer…"><button type="button" data-send>Send</button><button type="button" class="quiet" data-close-req title="Close it without answering: no message is sent">Close</button></div>'}`
       : '<div class="acts"><button type="button" data-read>Mark as read</button></div>'}
   </div>`).join('');
 }
@@ -499,6 +499,7 @@ asksBox.addEventListener('click', async (e) => {
       throw new Error('Open this person’s chat to type the answer.');
     }
     if (b.hasAttribute('data-read')) await api('/api/requests/read', { id });
+    else if (b.hasAttribute('data-close-req')) { await api('/api/requests/cancel', { id }); toast('Closed without an answer: nobody was told.', 'ok', 5000); } // team-ask cancel sends no message
     else if (text) {
       const body = { id, text };
       if (card.dataset.menuQuestion) { body.question = card.dataset.menuQuestion; body.options = JSON.parse(card.dataset.menuOptions || '[]'); body.menuId = card.dataset.menuId; body.terminalId = card.dataset.terminalId; }

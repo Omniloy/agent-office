@@ -705,18 +705,24 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { results });
     }
     if (p === '/api/requests') return json(res, 200, await loadRequests());
-    if (req.method === 'POST' && (p === '/api/requests/answer' || p === '/api/requests/read')) {
+    // /cancel closes a request (or a message) without an answer: `team-ask cancel` tells nobody.
+    if (req.method === 'POST' && (p === '/api/requests/answer' || p === '/api/requests/read' || p === '/api/requests/cancel')) {
       if (!String(req.headers['content-type'] || '').includes('application/json')) return json(res, 415, { error: 'json only' });
       const body = await readBody(req);
       if (p.endsWith('/answer') && String(body.id || '').startsWith('menu:')) {
         const answer = await answerMenu(body);
         return json(res, answer.code, answer.body);
       }
-      const id = String(Number(body.id) || ''), text = String(body.text || '').trim();
+      const id = String(Number(body.id) || ''), text = String(body.text || '').trim(), closing = p.endsWith('/cancel');
+      if (closing && String(body.id || '').startsWith('menu:')) return json(res, 400, { error: 'A question in a terminal cannot be closed from here: answer it, or open its Live screen.' });
       if (!id) return json(res, 400, { error: 'id is required' });
       if (p.endsWith('/answer') && (!text || text.length > 4000)) return json(res, 400, { error: 'answer is empty or too long' });
-      if (!(await loadRequests()).items.some((x) => String(x.id) === id)) return json(res, 404, { error: 'that request is not open for this team' });
-      const r = await run(TEAM_ASK, p.endsWith('/answer') ? ['answer', id, text] : ['read', id], { timeout: 30000 });
+      if (!(await loadRequests()).items.some((x) => String(x.id) === id)) {
+        let was = null; try { was = (JSON.parse(await fs.readFile(REQUESTS_FILE, 'utf8')).items || []).find((x) => String(x.id) === id); } catch { /* no store */ }
+        if (closing && was && was.status !== 'open') return json(res, 409, { error: `#${id} is already ${was.status}.`, closed: true, status: was.status });
+        return json(res, 404, { error: 'that request is not open for this team' });
+      }
+      const r = await run(TEAM_ASK, p.endsWith('/answer') ? ['answer', id, text] : closing ? ['cancel', id] : ['read', id], { timeout: 30000 });
       scheduleRefresh();
       return json(res, r.ok ? 200 : 502, r.ok ? { ok: true, result: oneLine(r.stdout) } : { error: clip(oneLine(r.stderr || r.stdout), 240) });
     }

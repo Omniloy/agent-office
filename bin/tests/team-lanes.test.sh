@@ -63,4 +63,19 @@ mkdir -p "$TEAM_DIR/garden"; printf 'ts\trepo\tpr\tsmell\tfile_line\tclass\tcard
 git -C "$TEAM_DIR/work/x" worktree remove --force "$W"
 "$L" audit >/dev/null 2>&1; [ $? = 0 ] && ok "audit passes again once it is removed" || no "audit after remove"
 "$L" remove --slug MSC-10-dev >/dev/null
+# sweep: the lanes of finished cards go when nothing in them would be lost; the rest stay, with the reason
+for s in MSC-20-dev MSC-20-verify MSC-21-dev MSC-22-dev MSC-200-dev; do "$L" create --repo Omniloy/x --base main --slug $s --source "$R" >/dev/null; done
+echo wip > "$TEAM_DIR/work/lanes/MSC-21-dev-1/new.txt"
+echo 3 > "$TEAM_DIR/work/lanes/MSC-22-dev-1/a"; git -C "$TEAM_DIR/work/lanes/MSC-22-dev-1" -c user.name=t -c user.email=t@t commit -qam "not pushed"
+"$L" sweep --cards MSC-20,MSC-21,MSC-22 --dry-run --json | python3 -c 'import json,sys;d=json.load(sys.stdin);assert len(d["removed"])==2 and len(d["left"])==2, d' && [ -d "$TEAM_DIR/work/lanes/MSC-20-dev-1" ] && ok "sweep --dry-run says what would go and removes nothing" || no "sweep --dry-run"
+OUT=$("$L" sweep --cards MSC-20,MSC-21,MSC-22 --json)
+echo "$OUT" | python3 -c '
+import json,sys; d=json.load(sys.stdin); why={x["slug"]: x["why"] for x in d["left"]}
+assert sorted(p.rsplit("/",1)[1] for p in d["removed"])==["MSC-20-dev-1","MSC-20-verify-1"], d
+assert "changed or not in git" in why["MSC-21-dev"] and "no remote branch" in why["MSC-22-dev"], d' && ok "sweep removes the clean, pushed lanes of those cards and says why it left the others" || no "sweep: $OUT"
+[ ! -e "$TEAM_DIR/work/lanes/MSC-20-dev-1" ] && [ ! -e "$TEAM_DIR/work/lanes/MSC-20-verify-1" ] && grep -q wip "$TEAM_DIR/work/lanes/MSC-21-dev-1/new.txt" && [ -d "$TEAM_DIR/work/lanes/MSC-22-dev-1" ] && ok "a lane with unsaved work is never swept" || no "sweep touched unsaved work"
+[ -d "$TEAM_DIR/work/lanes/MSC-200-dev-1" ] && ok "sweep of MSC-20 leaves MSC-200 alone" || no "sweep took another card's lane"
+"$L" list --json | python3 -c 'import json,sys;l=[x["slug"] for x in json.load(sys.stdin)["lanes"]];assert sorted(l)==["MSC-200-dev","MSC-21-dev","MSC-22-dev"], l' && ok "the swept lanes left the list" || no "sweep list"
+for s in MSC-21-dev MSC-22-dev MSC-200-dev; do "$L" remove --slug $s --force >/dev/null; done
+E="$T/empty"; mkdir -p "$E"; echo '{}' > "$E/team.json"; TEAM_DIR="$E" "$L" list >/dev/null; TEAM_DIR="$E" "$L" sweep --cards X-1 >/dev/null; [ ! -e "$E/work" ] && ok "list and sweep create nothing on a floor with no lanes" || no "list or sweep created a folder"
 echo "$pass passed, $fail failed"; [ "$fail" = 0 ]

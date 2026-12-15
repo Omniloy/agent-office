@@ -9,6 +9,7 @@ Not a test itself. Nothing live is touched: the tools find `hc` under HOME (~/.l
     self.term(name, status, idle)  what Herdr reports for a terminal; self.gone(name): it is no longer there
     self.spend(run, usd)         the session's transcript says it has spent that much (at team-usage's list prices)
     self.runs_started() / self.typed(name) / self.calls(verb)   what the fake Herdr was asked to do
+    self.requests() / self.ask(*a)   the requests For you shows (team-ask's store in the fake HOME), and team-ask itself
   Files in the fake HOME that change the fake Herdr: hc.down (it cannot be asked), hc.norun (nothing starts), hc.nokill
   (nothing ends), hc.status (the status a new terminal reports; "working" without it).
 """
@@ -86,7 +87,8 @@ class Jobs(unittest.TestCase):
         put(f"{H}/.omniloy-team/floors.json", [{"name": "Acme", "port": 4390, "dir": f".omniloy-{self.KEY}"}])
         put(f"{self.D}/RULES.md", RULES)
         self.clock = datetime.datetime.fromisoformat(START)
-        self.env = {**os.environ, "HOME": H, "PYTHONDONTWRITEBYTECODE": "1", "PATH": f"{H}/.local/bin:/usr/bin:/bin"}
+        self.env = {**os.environ, "HOME": H, "PYTHONDONTWRITEBYTECODE": "1", "PATH": f"{H}/.local/bin:/usr/bin:/bin",
+                    "TEAM_USER_PATH": ""}   # the owner's own shell is not asked for its PATH (teamlib.user_path)
         for k in ("TEAM_DIR", "CLAUDE_CONFIG_DIR", "HC_TERMINAL_ID", "AGENT_OFFICE_REPO"): self.env.pop(k, None)
         r = self.jobs("init", "--floor", self.D); self.assertEqual(r.returncode, 0, r.stderr)
     def tearDown(self): shutil.rmtree(self.T, ignore_errors=True)
@@ -146,6 +148,9 @@ class Jobs(unittest.TestCase):
     def typed(self, to=None):
         return [x["text"] for x in lines(f"{self.H}/sent.log") if to is None or x["to"] == to]
     def temps(self): return get(f"{self.D}/temps.json", [])
+    # ---- the requests everyone's For you shows (team-ask's store)
+    def requests(self): return (get(f"{self.H}/.omniloy-team/requests.json", {}) or {}).get("items", [])
+    def ask(self, *a, **k): return self.run_("team-ask", *a, **k)
 
     # ---- transcripts
     def spend(self, run, usd, cfg=None, helper=0.0):
