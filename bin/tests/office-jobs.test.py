@@ -10,6 +10,9 @@ people-or-computers setting and the list of one person's commands, which only th
     against the daily budget, the ceiling
   - answer / add / cancel / problem-seen write the right columns; bad input, a second answer, a label of four words and
     a request without the office's token are refused and change nothing
+  - close shuts a question without an answer (its answer is the empty text), once, and the question leaves the board
+  - a job that waits for another job of the board (a row of `needs`) says which; a board without that table reads as before
+  - a request in For you is closed with `team-ask cancel` (which tells nobody), once; a terminal menu cannot be closed
   - a floor that is not in jobs mode has no board, and a jobs floor without jobs.db says it has none yet
   - a worker (temps.json, `worker`) is in the room's state under its job's label, with no "temp copy" wording, and its
     chat is called by the label; the lead is marked
@@ -31,6 +34,15 @@ ts = [{"name": n, "address": "t%d" % i, "state": "live", "pid": pid, "agent": "c
 if a[:1] == ["ls"]: print(json.dumps({"terminals": ts}))
 elif a[:1] == ["get"]: print(json.dumps(next((t for t in ts if a[1] in (t["name"], t["address"])), {"state": "gone"})))
 else: print("")
+'''
+ASK = r'''#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]; f = os.environ["HOME"] + "/.omniloy-team/requests.json"
+open(os.environ["HOME"] + "/ask.calls", "a").write(json.dumps(a) + "\n")
+if a[:1] != ["cancel"]: sys.exit("the test's team-ask only cancels")
+d = json.load(open(f)); x = next((x for x in d["items"] if str(x["id"]) == a[1]), None)
+if not x or x["status"] != "open": sys.exit("nothing changed")
+x["status"] = "cancelled"; json.dump(d, open(f, "w")); print("ok")
 '''
 NOW = datetime.datetime.now().replace(microsecond=0)
 DAY = (NOW - NOW.replace(hour=0, minute=0, second=0)).total_seconds()
@@ -56,6 +68,8 @@ class Floor(unittest.TestCase):
         os.chmod(f"{H}/.local/bin/hc", 0o755)
         with open(f"{H}/.local/bin/team-starter", "w") as f: f.write('#!/bin/sh\necho "$@" >> "$HOME/starter.calls"\n')   # the pass the office asks for after a write: only noted
         os.chmod(f"{H}/.local/bin/team-starter", 0o755)
+        with open(f"{H}/.local/bin/team-ask", "w") as f: f.write(ASK)   # only `cancel <id>`: the request is closed in the store, and the call is noted
+        os.chmod(f"{H}/.local/bin/team-ask", 0o755)
         with open(f"{H}/.local/bin/team-draft", "w") as f: f.write("#!/bin/sh\n")   # the office's once-a-minute `team-draft sync`: never the machine's own
         os.chmod(f"{H}/.local/bin/team-draft", 0o755)
         cls.OWNER = owner_of(cls.app)
@@ -261,14 +275,70 @@ class JobsFloor(Floor):
 
     def test_06_only_the_owner(self):
         before = self.sql("SELECT (SELECT COUNT(*) FROM jobs), (SELECT group_concat(state) FROM jobs), (SELECT group_concat(coalesce(answer, '-')) FROM questions), (SELECT group_concat(coalesce(seen_at, '-')) FROM problems)")
-        writes = (("/api/jobs/answer", {"question": 3, "answer": "Go"}), ("/api/jobs/add", {"label": "Sneak in", "goal": "x"}), ("/api/jobs/cancel", {"job": 1}), ("/api/jobs/problem-seen", {"problem": 1}))
+        writes = (("/api/jobs/answer", {"question": 3, "answer": "Go"}), ("/api/jobs/close", {"question": 3}), ("/api/jobs/add", {"label": "Sneak in", "goal": "x"}), ("/api/jobs/cancel", {"job": 1}), ("/api/jobs/problem-seen", {"problem": 1}))
         for path, body in writes:
             for token in ("", "wrong"):
                 c, d = self.call(path, body, token=token); self.assertEqual((c, d.get("error")), (401, "bad token"), (path, d))
         self.assertEqual(self.call("/api/jobs", token="")[0], 401)
-        for path in ("/api/jobs/answer", "/api/jobs/add", "/api/jobs/cancel", "/api/jobs/problem-seen"): self.assertEqual(self.call(path)[0], 405)   # a GET writes nothing
+        for path in ("/api/jobs/answer", "/api/jobs/close", "/api/jobs/add", "/api/jobs/cancel", "/api/jobs/problem-seen"): self.assertEqual(self.call(path)[0], 405)   # a GET writes nothing
         self.assertEqual(self.call("/api/jobs/drop", {})[0], 404)
         self.assertEqual(self.sql("SELECT (SELECT COUNT(*) FROM jobs), (SELECT group_concat(state) FROM jobs), (SELECT group_concat(coalesce(answer, '-')) FROM questions), (SELECT group_concat(coalesce(seen_at, '-')) FROM problems)"), before)
+
+    def test_06b_close_a_question_without_an_answer(self):
+        for bad, code in (({}, 400), ({"question": "x"}, 400), ({"question": 999}, 404), ({"question": 5}, 409)):   # 5 was answered before
+            c, d = self.call("/api/jobs/close", bad); self.assertEqual(c, code, (bad, d)); self.assertTrue(d["error"])
+        self.assertEqual(self.sql("SELECT answer FROM questions WHERE id IN (3, 5) ORDER BY id"), [(None,), ("No",)])
+        self.assertIn(3, [q["id"] for q in self.board_now()["questions"]])
+        n = len(self.passes())
+        c, d = self.call("/api/jobs/close", {"question": 3}); self.assertEqual((c, d), (200, {"ok": True, "question": 3, "closed": True}))
+        self.assertEqual(self.passes(more_than=n)[-1], f"once --floor {self.D}")   # the starter parks the job at once
+        (answer, when, by), = self.sql("SELECT answer, answered_at, answered_by FROM questions WHERE id = 3")
+        self.assertEqual((answer, by), ("", self.OWNER), "closed is the empty answer, which no answer can be"); self.assertEqual(when[:10], TODAY)
+        c, d = self.call("/api/jobs/close", {"question": 3}); self.assertEqual(c, 409, d); self.assertIn("already closed", d["error"])   # only once
+        c, d = self.call("/api/jobs/answer", {"question": 3, "answer": "Go"}); self.assertEqual(c, 409, d); self.assertIn("already closed", d["error"])   # and it takes no answer after
+        self.assertEqual(self.sql("SELECT answer FROM questions WHERE id = 3"), [("",)])
+        b = self.board_now(); self.assertNotIn(3, [q["id"] for q in b["questions"]])
+        self.assertEqual(self.sql("SELECT state FROM jobs WHERE id = 10"), [("waiting",)])   # the state is the starter's to move
+        self.assertEqual({j["id"]: j["why"] for j in b["waiting"] if j["id"] == 10}, {10: "soon"})
+
+    def test_06c_a_job_that_waits_for_another_job(self):
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM sqlite_master WHERE name = 'needs'")[0][0] and self.sql("SELECT COUNT(*) FROM needs")[0][0], 0)   # no table, or an empty one: the board reads as before
+        w = {j["id"]: j for j in self.board_now()["waiting"]}; self.assertEqual((w[3]["why"], w[3]["on"], w[12]["why"]), ("jobs", ["Sweep part one"], "check"))
+        db = sqlite3.connect(f"{self.D}/jobs.db")
+        db.execute("CREATE TABLE IF NOT EXISTS needs (job INTEGER NOT NULL, needs INTEGER NOT NULL, at TEXT NOT NULL DEFAULT '', by TEXT NOT NULL DEFAULT '', met_at TEXT, PRIMARY KEY (job, needs))")
+        db.execute("INSERT INTO jobs (id, label, state, goal, created_at) VALUES (40, 'Write the guide', 'waiting', 'x', ?)", (at(3),))
+        rows = [(40, 1, None), (40, 8, None), (40, 12, at(2)), (40, 40, None), (40, 999, None),   # 1 runs; 8 has ended; 12 was met before; itself and a job that is not there do not count
+                (3, 1, None), (12, 1, None)]                                                       # a split job that also waits for another; a job being checked that waits for one
+        db.executemany("INSERT INTO needs (job, needs, at, by, met_at) VALUES (?, ?, ?, 'ada', ?)", [(j, n, at(3), met) for j, n, met in rows]); db.commit(); db.close()
+        try:
+            w = {j["id"]: j for j in self.board_now()["waiting"]}
+            self.assertEqual((w[40]["why"], w[40]["on"]), ("jobs", ["Fix login bug"]))
+            self.assertEqual((w[3]["why"], w[3]["on"]), ("jobs", ["Sweep part one", "Fix login bug"]))
+            self.assertEqual((w[12]["why"], w[12]["on"]), ("jobs", ["Fix login bug"]))
+            db = sqlite3.connect(f"{self.D}/jobs.db"); db.execute("UPDATE needs SET met_at = ? WHERE job = 40", (at(),)); db.commit(); db.close()
+            self.assertEqual({j["id"]: (j["why"], j["on"]) for j in self.board_now()["waiting"] if j["id"] == 40}, {40: ("soon", [])})
+        finally:
+            db = sqlite3.connect(f"{self.D}/jobs.db"); db.execute("DELETE FROM needs"); db.execute("DELETE FROM jobs WHERE id = 40"); db.commit(); db.close()
+
+    def test_06d_close_a_request_without_a_message(self):
+        store = f"{self.H}/.omniloy-team/requests.json"; item = lambda i, status="open", **k: {"id": i, "kind": "request", "from": "ada", "title": f"Question {i}", "body": "", "ticket": "", "options": [], "status": status, "created": at(2), "answer": "", "answeredAt": "", **k}
+        with open(store, "w") as f: json.dump({"next": 10, "items": [item(7), item(8, "answered", answer="Yes", answeredAt=at(1)), item(9, kind="note")]}, f)
+        calls = lambda: [json.loads(l) for l in open(f"{self.H}/ask.calls")] if os.path.exists(f"{self.H}/ask.calls") else []
+        try:
+            self.assertEqual(sorted(x["id"] for x in self.call("/api/requests")[1]["items"] if not str(x["id"]).startswith("menu:")), [7, 9])
+            for bad, code in (({}, 400), ({"id": "menu:ada"}, 400), ({"id": 999}, 404), ({"id": 8}, 409)):   # a terminal menu is not closed from here; 8 was answered
+                c, d = self.call("/api/requests/cancel", bad); self.assertEqual(c, code, (bad, d)); self.assertTrue(d["error"])
+            self.assertEqual(self.call("/api/requests/cancel", {"id": 7}, token="")[0], 401)
+            self.assertEqual(calls(), [], "a refused close asks nothing of team-ask")
+            c, d = self.call("/api/requests/cancel", {"id": 7}); self.assertEqual((c, d.get("ok")), (200, True), d)
+            self.assertEqual(calls(), [["cancel", "7"]], "closed with `team-ask cancel`, which tells nobody: never `answer`")
+            self.assertEqual({x["id"]: x["status"] for x in json.load(open(store))["items"]}, {7: "cancelled", 8: "answered", 9: "open"})
+            self.assertEqual(self.call("/api/requests/cancel", {"id": 7})[0], 409)   # only once
+            self.assertEqual(calls(), [["cancel", "7"]])
+            self.assertEqual(sorted(x["id"] for x in self.call("/api/requests")[1]["items"] if not str(x["id"]).startswith("menu:")), [9])
+        finally:
+            os.remove(store)
+            if os.path.exists(f"{self.H}/ask.calls"): os.remove(f"{self.H}/ask.calls")
 
     def test_07_no_board_yet(self):
         os.rename(f"{self.D}/jobs.db", f"{self.D}/jobs.db.away")
@@ -347,7 +417,11 @@ class JobsFloor(Floor):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/?token=t0k", timeout=10) as r: html = r.read().decode()
         self.assertIn('src="/js/board.js"', html)
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/js/board.js", timeout=10) as r: js = r.read().decode()
-        self.assertIn("/api/jobs", js)
+        self.assertIn("/api/jobs", js); self.assertIn("/api/jobs/close", js)   # a question can be closed without an answer
+        for f in ("main.js", "inbox.js"):
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/js/{f}", timeout=10) as r: page = r.read().decode()
+            if "data-send" in page and "Write an answer" in page: self.assertIn("data-close-req", page, f"{f}: a request card has Close")
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/js/main.js", timeout=10) as r: self.assertIn("/api/requests/cancel", r.read().decode())
         self.assertRegex(js, r"mode === 'jobs'")   # the tab is shown on what the state says the floor is
 
 

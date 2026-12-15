@@ -59,9 +59,9 @@ class Worker(JF.Jobs):
     def test_the_message_is_short_and_plain(self):
         i = self.add(); self.start(i, ok=True); m = self.first(i)
         self.assertLess(len(m), 4500, "a first message, not a manual")
-        shouted = set(re.findall(r"\b[A-Z]{4,}\b", m)) - {"INSERT", "INTO", "VALUES", "UPDATE", "WHERE", "RULES", "OWNER"}   # SQL, the rules file, the owner's placeholder
+        shouted = set(re.findall(r"\b[A-Z]{4,}\b", m)) - {"INSERT", "IGNORE", "INTO", "VALUES", "UPDATE", "WHERE", "RULES", "OWNER"}   # SQL, the rules file, the owner's placeholder
         self.assertEqual(shouted, set(), "no words in capitals")
-        for verb in ("INSERT INTO notes(job", "INSERT INTO questions(job", "INSERT INTO jobs(label", "state = 'checking'", "state = 'done'"): self.assertIn(verb, m)
+        for verb in ("INSERT INTO notes(job", "INSERT INTO questions(job", "INSERT INTO jobs(label", "INSERT OR IGNORE INTO needs(job, needs", "state = 'checking'", "state = 'done'"): self.assertIn(verb, m)
 
     def test_start_claims_records_and_launches(self):
         i = self.add(); self.tick(5)
@@ -81,6 +81,14 @@ class Worker(JF.Jobs):
                                          "runtime": "claude", "state": "working", "hiredAt": "2026-03-02T10:00:05", "task": "Users land on the dashboard after signing in"}])
         r = self.start(i, ok=False); self.assertIn("job 1 is running: only a ready job gets a worker", r.stderr)
         self.assertEqual(len(self.calls("run")), 1); self.assertEqual(self.job(i)["attempts"], 1)
+
+    def test_a_worker_finds_what_the_owners_own_terminal_finds(self):
+        tools = f"{self.T}/nvm/bin"; os.makedirs(tools)   # where a version manager keeps yarn: on PATH in his shell only
+        i = self.add(); self.worker("start", str(i), "--floor", self.D, ok=True, env={"TEAM_USER_PATH": f"/usr/bin:{tools}:{self.T}/no such folder:{tools}"})
+        a = self.runs_started()["j1-acme"]; self.assertEqual(a[:2], ["env", f"TEAM_DIR={self.D}"])
+        self.assertEqual(a[2], f"PATH={self.H}/.local/bin:/usr/bin:/bin:{tools}", "his folders come after the session's own, once each, and only those that exist")
+        k = self.add("second"); self.worker("start", str(k), "--floor", self.D, ok=True, env={"TEAM_USER_PATH": "/usr/bin:/bin"})
+        self.assertFalse(any(x.startswith("PATH=") for x in self.runs_started()["j2-acme"]), "nothing to add: PATH is left alone")
 
     def test_the_jobs_own_runtime_model_and_level_win(self):
         self.team["jobs"]["defaults"].update(model="claude-sonnet-5-5", effort="medium"); self.team["jobs"]["check"].update(runtime="claude-b", model="claude-opus-5-5"); self.save_team()

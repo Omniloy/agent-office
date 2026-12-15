@@ -1359,23 +1359,25 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/requests') return json(res, 200, await loadRequests());
     // Drafts (/api/drafts*) are served by hub.mjs → drafts-api.mjs, the same on every floor.
-    if (req.method === 'POST' && (p === '/api/requests/answer' || p === '/api/requests/read')) {
+    // /cancel closes a request (or a message) without an answer: `team-ask cancel` tells nobody.
+    if (req.method === 'POST' && (p === '/api/requests/answer' || p === '/api/requests/read' || p === '/api/requests/cancel')) {
       if (!String(req.headers['content-type'] || '').includes('application/json')) return json(res, 415, { error: 'json only' });
       const body = await readBody(req);
       if (p.endsWith('/answer') && String(body.id || '').startsWith('menu:')) {
         const answer = await answerMenu(body);
         return json(res, answer.code, answer.body);
       }
-      const id = String(Number(body.id) || ''), text = String(body.text || '').trim(), answering = p.endsWith('/answer');
+      const id = String(Number(body.id) || ''), text = String(body.text || '').trim(), answering = p.endsWith('/answer'), closing = p.endsWith('/cancel');
+      if (closing && String(body.id || '').startsWith('menu:')) return json(res, 400, { error: 'A question in a terminal cannot be closed from here: answer it, or open its Live screen.' });
       if (!id) return json(res, 400, { error: 'id is required' });
       if (answering && (!text || text.length > 4000)) return json(res, 400, { error: 'answer is empty or too long' });
       const stored = async () => ((await readJsonOr(path.join(SHARED, 'requests.json'), {})).items || []).find((x) => String(x.id) === id);
-      if (answering) { // answered twice (phone and desktop, or a retry) would tell the agent twice and overwrite the first answer
+      if (answering || closing) { // answered twice (phone and desktop, or a retry) would tell the agent twice and overwrite the first answer
         const x = await stored();
         if (!x) return json(res, 404, { error: `There is no request #${id} (it may have been archived).` });
         if (x.status !== 'open') return json(res, 409, { error: `#${id} is already ${x.status}${x.answeredBy ? ` by ${x.answeredBy}` : ''}${x.answeredAt ? ` (${String(x.answeredAt).slice(11, 16)})` : ''}.`, closed: true, status: x.status });
       }
-      const r = await run(TEAM_ASK, answering ? ['answer', id, argText(text)] : ['read', id], { timeout: 30000 });
+      const r = await run(TEAM_ASK, answering ? ['answer', id, argText(text)] : closing ? ['cancel', id] : ['read', id], { timeout: 30000 });
       scheduleRefresh();
       if (!r.ok && answering) { // team-ask saves first and then delivers: a slow or refused delivery still left the answer saved
         const x = await stored();

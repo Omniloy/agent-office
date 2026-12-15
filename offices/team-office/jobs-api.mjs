@@ -1,9 +1,12 @@
 // The board of a floor in jobs mode (docs/jobs.md): <floor>/jobs.db, one SQLite file that `team-jobs init` creates and
 // the starter, the lead and the workers write with plain SQL. The office reads it for the Board tab (public/js/board.js)
-// and writes only what the owner does there: an answer, a new job, a cancel, a problem marked as seen. Every other
-// change on the board is the starter's and the workers'.
+// and writes only what the owner does there: an answer, a question closed without one, a new job, a cancel, a problem
+// marked as seen. Every other change on the board is the starter's and the workers'.
 //   GET  /api/jobs                {mode, board}: board is null on a floor that is not in jobs mode, or has no jobs.db yet
 //   POST /api/jobs/answer         {question, answer}      once: a second answer is refused
+//   POST /api/jobs/close          {question}              the question is closed without an answer (its answer is the
+//                                                         empty text): nobody is told, and the starter parks its job
+//                                                         as a draft instead of starting a worker
 //   POST /api/jobs/add            {label, goal, why, done_when, repo, risky}   a `ready` job created by the owner
 //   POST /api/jobs/cancel         {job}                   an open job becomes `cancelled` (the starter stops its worker)
 //   POST /api/jobs/problem-seen   {problem}
@@ -58,14 +61,18 @@ export function readBoard(db, team, now = boardNow()) {
   const drafts = all("SELECT * FROM jobs WHERE state = 'draft' ORDER BY created_at, id LIMIT 200").map(row);
   // why a job waits: `you` (a question of its own is open: it is under "Waiting for you"), `jobs` (the jobs it was split
   // into have not all ended), `check` (its work is being checked), `closing` (the owner approved it: the starter closes
-  // it), `soon` (nothing left to wait for: the starter moves it)
+  // it), `soon` (nothing left to wait for: the starter moves it). `jobs` is also a job that waits for another job of
+  // the board to end (a row of `needs` not yet met: an older board has no such table).
+  const hasNeeds = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'needs'").get();
+  const needed = (id) => (hasNeeds ? all(`SELECT o.label FROM needs n JOIN jobs o ON o.id = n.needs WHERE n.job = ? AND n.met_at IS NULL AND o.id != n.job AND o.state NOT IN (${list(ENDED)}) ORDER BY o.id`, id).map((o) => o.label) : []);
   const waiting = all("SELECT * FROM jobs WHERE state IN ('waiting', 'checking', 'approval') ORDER BY created_at, id LIMIT 200").map((j) => {
     const asked = db.prepare('SELECT COUNT(*) AS n FROM questions WHERE job = ? AND answer IS NULL').get(j.id).n;
-    const on = all(`SELECT label FROM jobs WHERE parent = ? AND kind != 'check' AND state NOT IN (${list(ENDED)}) ORDER BY id`, j.id).map((c) => c.label);
+    const kids = all(`SELECT label FROM jobs WHERE parent = ? AND kind != 'check' AND state NOT IN (${list(ENDED)}) ORDER BY id`, j.id).map((c) => c.label), waitsFor = needed(j.id);
+    const on = [...kids, ...waitsFor.filter((l) => !kids.includes(l))];
     // approved a moment ago, and the starter has not closed it yet: `closing`, so the owner sees their answer was taken
     const last = !asked && j.state === 'approval' ? db.prepare('SELECT answer FROM questions WHERE job = ? AND answer IS NOT NULL ORDER BY answered_at DESC, id DESC LIMIT 1').get(j.id) : null;
     const approved = !!last && String(last.answer).trim().toLowerCase() === 'approve';
-    return { id: j.id, label: j.label, kind: j.kind, goal: j.goal, state: j.state, why: asked ? 'you' : j.state === 'checking' ? 'check' : on.length ? 'jobs' : approved ? 'closing' : 'soon', on, pr: j.pr };
+    return { id: j.id, label: j.label, kind: j.kind, goal: j.goal, state: j.state, why: asked ? 'you' : waitsFor.length ? 'jobs' : j.state === 'checking' ? 'check' : on.length ? 'jobs' : approved ? 'closing' : 'soon', on, pr: j.pr };
   });
   const finished = all(`SELECT j.id, j.label, j.state, j.result, j.pr, j.ended_at, f.verdict, f.summary, f.pr AS fpr FROM jobs j
     LEFT JOIN finished f ON f.id = (SELECT MAX(id) FROM finished WHERE job = j.id)
@@ -106,7 +113,16 @@ function write(db, cmd, b, owner) {
     if (r.changes) return [200, { ok: true, question: id, answer, answered_at: now }];
     const q = db.prepare('SELECT answer, answered_at, answered_by FROM questions WHERE id = ?').get(id);
     if (!q) return [404, { error: `There is no question ${id} on this board.` }];
-    return [409, { error: `Question ${id} is already answered${q.answered_by ? ` by ${q.answered_by}` : ''}${q.answered_at ? ` (${String(q.answered_at).slice(11, 16)})` : ''}.`, closed: true }];
+    return [409, { error: `Question ${id} is already ${q.answer === '' ? 'closed' : 'answered'}${q.answered_by ? ` by ${q.answered_by}` : ''}${q.answered_at ? ` (${String(q.answered_at).slice(11, 16)})` : ''}.`, closed: true }];
+  }
+  if (cmd === 'close') { // closed without an answer: the empty text, which no answer can be (an answer is never empty)
+    const id = idOf(b.question);
+    if (!id) return [400, { error: 'question is the number of the question.' }];
+    const r = db.prepare("UPDATE questions SET answer = '', answered_at = ?, answered_by = ? WHERE id = ? AND answer IS NULL").run(now, owner, id);
+    if (r.changes) return [200, { ok: true, question: id, closed: true }];
+    const q = db.prepare('SELECT answer, answered_at, answered_by FROM questions WHERE id = ?').get(id);
+    if (!q) return [404, { error: `There is no question ${id} on this board.` }];
+    return [409, { error: `Question ${id} is already ${q.answer === '' ? 'closed' : 'answered'}${q.answered_by ? ` by ${q.answered_by}` : ''}${q.answered_at ? ` (${String(q.answered_at).slice(11, 16)})` : ''}.`, closed: true }];
   }
   if (cmd === 'add') {
     const c = cleanJob(b); if (c.error) return [400, { error: c.error }];
@@ -126,9 +142,10 @@ function write(db, cmd, b, owner) {
   return db.prepare('SELECT 1 FROM problems WHERE id = ?').get(id) ? [200, { ok: true, problem: id, already: true }] : [404, { error: `There is no problem ${id} on this board.` }];
 }
 
-const WRITES = new Set(['answer', 'add', 'cancel', 'problem-seen']);
+const WRITES = new Set(['answer', 'close', 'add', 'cancel', 'problem-seen']);
 // team: the floor's team.json (mode, jobs, lead); owner: who the office writes as (answered_by, created_by).
-// poke: called after a write the starter has to act on (an answer, a new job, a cancel), so it takes effect at once.
+// poke: called after a write the starter has to act on (an answer, a closed question, a new job, a cancel), so it
+// takes effect at once.
 export async function jobsRoute(req, res, p, { teamDir, team, owner, poke }) {
   const mode = team && team.mode === 'jobs' ? 'jobs' : '';
   if (p === '/api/jobs') {

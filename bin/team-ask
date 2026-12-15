@@ -12,9 +12,11 @@ Everyone (your Herdr name is <you>):
                                      a request straight to __OWNER__: only when it needs him
   team-ask ls --from <you> [--all]   yours, with answers
   team-ask show <id>                 one item, with its body
-  team-ask cancel <id> --as <you>    take back a request or note you opened
+  team-ask cancel <id> --as <you>    take back a request or note you opened (__OWNER__ closes one left for him the
+                                     same way: it is closed and nobody is told)
 --options: the answer buttons, two or more, separated by | (a comma is part of an answer, never a separator):
   --options "Merge now|Wait for QA, then merge"   The body is shown exactly as written, lists included.
+  One button alone is refused (it is nearly always a list written with commas) unless --single says it is meant.
 Leads (and anyone a teammate asked):
   team-ask inbox --as <you> [--keep] what was left for you: open requests, then notes (the notes are marked read
                                      unless --keep)
@@ -92,7 +94,7 @@ def archived(n):
 def opts(args):
     d, pos, it = {}, [], iter(args)
     for a in it:
-        if a.startswith("--"): d[a[2:]] = True if a in ("--all", "--keep") else next(it, "")
+        if a.startswith("--"): d[a[2:]] = True if a in ("--all", "--keep", "--single") else next(it, "")
         else: pos.append(a)
     return d, pos
 def now(): return datetime.datetime.now().isoformat(timespec="seconds")
@@ -116,13 +118,13 @@ def one_click(d, *texts):
     if _ASKS.search(t) and not _MARKED.search(t): sys.exit("not sent: it asks __OWNER__ to run something but gives him no Run button. " + how)
 OPTS_HELP = 'give two or more answers separated by |, e.g. --options "Merge now|Wait for QA, then merge" (a comma is part of an answer)'
 LISTY = re.compile(r"^\s*(?:[-*•]\s*)?\**\(?(?:[A-Za-z]|\d{1,2})[:.)]\**\s+\S", re.M)
-def choices(raw):
+def choices(raw, single=False):
     """The answer buttons of a request: only what --options says, split on |. The body is never touched."""
     if isinstance(raw, list): out = [str(o) for o in raw]
     elif isinstance(raw, str) and raw.strip(): out = raw.split("|")
     else: return []
     out = [re.sub(r"\*\*|`", "", o).strip() for o in out]; out = [o for o in out if o]
-    if len(out) < 2: sys.exit(f"--options: {OPTS_HELP}")
+    if len(out) < 2 and not (single and out): sys.exit(f"--options: {OPTS_HELP}")
     if len(out) > 8: sys.exit("--options: at most 8 answers; put the detail in --body")
     return out[:8]
 def hint(d, c):
@@ -171,7 +173,7 @@ if c in ("request", "note"):
     elif want in NAMES: sys.exit(f"{want} is on another floor ({NAMES[want]['team']}); ask your lead ({lead}) instead")
     else: sys.exit(f"--to: {want} is nobody here; use a teammate's Herdr name or {OWNER}")
     if to == OWNER: one_click(d, pos[0], d.get("body"), d.get("options"))
-    ch = choices(d.get("options", "")) if c == "request" else []
+    ch = choices(d.get("options", ""), d.get("single")) if c == "request" else []
     hint(d, c)
     body = d.get("body", "") if isinstance(d.get("body"), str) else ""
     with Box() as b:

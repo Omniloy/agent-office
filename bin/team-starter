@@ -34,17 +34,31 @@ floor, in this order:
          note (every third fail: `waiting` and a question). Three checks in a row that end with no verdict: a question.
        - `approval`: the approval question answered `approve` -> `done`; anything else -> `ready` with the answer as a
          note.
-       - `waiting`: every question answered and every child job ended -> `ready`. An answer `Cancel` to a question that
-         offers it cancels the job; any other answer to a limit question gives the job the same limits again.
-       - a `ready` job that still has an open question or an unfinished child goes back to `waiting` (a worker that
-         wrote `waiting` before its question is not started twice); a check whose job is no longer `checking` is
-         cancelled; an ended job gets its `ended_at`.
+       - `waiting`: every question answered, every child job ended and every job it waits for (`needs`) ended ->
+         `ready`. An answer `Cancel` to a question that offers it cancels the job; any other answer to a limit
+         question gives the job the same limits again.
+       - a question __OWNER__ closed without answering (answer ''): the job is a `draft`, with a note, and nobody is
+         told; a check's closed question parks the job it judges.
+       - a `ready` job that still has an open question, an unfinished child or a job it waits for goes back to
+         `waiting` (a worker that wrote `waiting` before its question is not started twice); a check whose job is no
+         longer `checking` is cancelled; an ended job gets its `ended_at`.
+       - `needs` rows (job, needs): the job gets no worker, and no check, until the job it needs has ended; a note on
+         it then says how that one ended. Two jobs that wait for each other: the wait is dropped, said in problems.
   4. A worker is started (team-worker) for each `ready` job, oldest first, while fewer than `ceiling` worker terminals
      are open and, when the floor sets `dailyBudgetUsd`, the workers started today have spent less than it (said once
      a day in `problems` when reached). A job already at its limit gets a limit question instead of a worker. A start that fails three times in
      a row is a question for __OWNER__.
   5. The floor's temps.json gets exactly one "worker": true entry per open worker (other entries are not touched), the
      lead's daily restart is looked at, and queued messages for the floor's workers and lead are typed in.
+  6. Questions reach __OWNER__ as requests: every open question of the board is also a request to him in the shared
+     store (team-ask, in the lead's name), which For you, the phone and the Herdr panel show. His answer there is
+     written on the question; a request he closes there closes the question; a question answered or closed on the
+     Board closes its request.
+  7. Lanes: once no job of a card is open, that card's checkouts (team-lanes) are removed, each card once, and only
+     those in which nothing would be lost.
+  8. The lead is told, in one message per pass, what happened: each worker that ended and where that leaves its job,
+     a worker that disappeared, was stopped at its limit, sits on a prompt or went silent, each verdict, each new
+     question. Only a lead that is running is told.
 
 Limits. A job may use `time_limit_s` of work over all its runs (its own column, else the floor's `jobs.defaults`,
 or `jobs.check` for a check). The worker is told once at half, once at 80% and once at the limit how much time the job
@@ -80,7 +94,8 @@ import teamlib as L
 J = L.tool("team-jobs"); W = L.tool("team-worker"); Problem = J.Problem
 HOME = L.HOME; HC = L.HC; HERE = os.path.dirname(os.path.realpath(__file__))
 LOCK = f"{L.SHARED}/starter.lock"; PASS = f"{L.SHARED}/starter.pass.lock"
-OWNER = "__OWNER__"
+OWNER = "__OWNER__"; OWNER_ID = "__OWNER_ID__"
+ASK = f"{HERE}/team-ask"; LANES = f"{HERE}/team-lanes"; STORE = f"{L.SHARED}/requests.json"   # the requests everyone's For you shows
 EVERY = 30          # seconds between passes
 IDLE_CLOSE = 60     # a worker whose job has moved on is closed after this long idle
 LINGER = 600        # ... and after this long whatever it is doing; also when an idle or stuck worker is spoken about
@@ -97,7 +112,11 @@ class Floor:
         self.cfg = J.settings(t); self.key = J.floor_key(d); self.name = t.get("name") or os.path.basename(d)
         if not dry and not os.path.exists(J.path(d)): J.init(d)[0].close()   # a jobs floor with no board yet: an empty one
         self.db = J.connect(d); self.now = J.clock(); self.at = J.fmt(self.now)
+        if not dry: J.upgrade(self.db)   # a board made before `needs` gets the table
+        self.has_needs = self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'needs'").fetchone() is not None
         self.spent = {}   # run id -> dollars, as read in this pass
+        self.news = []    # what the lead is told at the end of the pass, one line each
+    def tell(self, text): self.news.append(text)
     def say(self, text): self.out(f'{self.name}: {"dry: " if self.dry else ""}{text}')
     def w(self, sql, *args):
         """A change to the board; how many rows it changed. With --dry nothing is written and it counts as done."""
@@ -133,6 +152,25 @@ class Floor:
 
 def cut(s, n): s = " ".join(str(s or "").split()); return s if len(s) <= n else s[:n - 1] + "…"
 def called(j): return f'job {j["id"]} "{j["label"]}"'
+def shut(q): return q["answer"] is not None and not str(q["answer"]).strip()   # closed by the owner without an answer
+def unmet(F, job_id):
+    """The jobs this one waits for (`needs`) that have not ended."""
+    if not F.has_needs: return []
+    return F.all("SELECT j.* FROM needs n JOIN jobs j ON j.id = n.needs WHERE n.job = ? AND n.met_at IS NULL AND j.state NOT IN ('done', 'failed', 'cancelled') ORDER BY j.id", job_id)
+def ended(F, j):
+    """A line for the lead: a worker has ended, and where that leaves its job."""
+    st = j["state"]; more = ""
+    if j["kind"] == "check" and st == "done": return   # its verdict is the news (or that it left none)
+    if st in ("done", "failed"): more = f': {cut(j["result"], 200)}' if j["result"] else (": no reason was written" if st == "failed" else "")
+    elif st == "waiting":
+        q = F.one("SELECT COUNT(*) AS n FROM questions WHERE job = ? AND answer IS NULL", j["id"])["n"]
+        kids = F.one("SELECT COUNT(*) AS n FROM jobs WHERE parent = ? AND kind != 'check' AND state NOT IN ('done', 'failed', 'cancelled')", j["id"])["n"]
+        on = [f'job {o["id"]} "{o["label"]}"' for o in unmet(F, j["id"])]
+        why = [x for x in (f"{q} answer(s) from {OWNER}" if q else "", f"the {kids} piece(s) it was split into" if kids else "", " and ".join(on)) if x]
+        more = " for " + ", ".join(why) if why else ", with nothing to wait for: it goes on at the next pass"
+    elif st == "checking": more = ": a check judges it next"
+    often = [x for x in (f'{j["attempts"]} workers so far' if j["attempts"] >= 3 else "", f'sent back {j["rounds"]} time(s) by its check' if j["rounds"] >= 2 else "") if x]
+    F.tell(f'{called(j)}: its worker has ended and the job is {st}{more}' + (f' ({", ".join(often)})' if often else ""))
 
 # ---------------------------------------------------------------- what a session has spent
 _COST, _FILE = {}, {}   # transcript -> (its files' sizes and times, dollars); (floor, session) -> transcript
@@ -240,6 +278,7 @@ def gone(F, run, j, at=None):
                                        "(a crash, a closed terminal, a restart of the machine). Try once more, or cancel the job?", "Try again|Cancel")
         close_run(F, run, "vanished", at)
     F.say(f"{called(j)}: its worker {run['worker']} is gone; the job is " + (f"waiting, and {OWNER} is asked (time {n})" if ask else "ready again"))
+    F.tell(f"{called(j)}: its worker disappeared while the job was still running (its terminal closed; time {n} in a row). " + (f"The job waits and {OWNER} is asked." if ask else "A new worker starts on it."))
 def held(F, run, j, term, m):
     """A worker at work on its job: the limit messages, the stop after the limit, and the two reminders."""
     s, usd = totals(F, j["id"]); name = run["worker"]
@@ -257,6 +296,7 @@ def held(F, run, j, term, m):
                 jm = F.mget(f"job:{j['id']}", {}); jm.setdefault("unit", [lt]); F.mset(f"job:{j['id']}", jm)
             close_run(F, run, "limit")
         F.say(f"{called(j)}: stopped at its time limit ({used_text(F, j, s, usd)}); {OWNER} is asked")
+        F.tell(f"{called(j)}: its worker was stopped at the job's time limit ({used_text(F, j, s, usd)}); {OWNER} is asked whether it gets the same again.")
         return
     frac = over(F, j, s, usd); step = next((k for k, at, _ in reversed(STEPS) if frac >= at), None)
     if step and step not in m["told"]:
@@ -276,10 +316,12 @@ def held(F, run, j, term, m):
         F.problem(j["id"], f"The worker {name} has had a question on its screen for {J.span(idle)} and nobody answers there (a permission or a login prompt, most likely). "
                            f"`hc read {name}` shows it. The job stays running until someone answers it or it reaches its limit.")
         m["stuck"] = True; F.mset(f"run:{run['id']}", m); F.say(f"{called(j)}: its worker is stuck on a question in its terminal; written in problems")
+        F.tell(f"{called(j)}: its worker {name} has had a question on its screen for {J.span(idle)} and nobody answers there (`hc read {name}` shows it). The job stays running until someone answers it or its time runs out.")
     elif st in ("idle", "done") and not m.get("reminded"):
         F.send(name, f'You have stopped, and job {j["id"]} is still marked running on the board. If you are finished, say so there (checking, done, waiting or failed); '
                      "if you are waiting for something of your own, carry on when it arrives.")
         m["reminded"] = True; F.mset(f"run:{run['id']}", m)
+        F.tell(f"{called(j)}: its worker {name} stopped {J.span(idle)} ago without saying on the board where the job stands; it was reminded once. If it stays silent the job sits there until its time runs out.")
 def workers(F):
     for run in F.all("SELECT * FROM runs WHERE ended_at IS NULL ORDER BY id"):
         j = F.job(run["job"]); name = run["worker"]; term = F.terms.get(name); m = F.mget(f"run:{run['id']}", {})
@@ -293,7 +335,7 @@ def workers(F):
             if on_it: gone(F, run, j, last)
             else:
                 with F.tx(): close_run(F, run, m.get("why") or j["state"], m.get("left") or last)
-                F.say(f"{called(j)}: its worker {name} has ended")
+                F.say(f"{called(j)}: its worker {name} has ended"); ended(F, j)
             if term is not None and not F.dry: W.sh(HC, "rm", name, timeout=30); F.terms.pop(name, None)   # its finished terminal would keep the name
             continue
         m["seen"] = F.at; F.mset(f"run:{run['id']}", m)
@@ -303,7 +345,7 @@ def workers(F):
         if j["state"] == "cancelled" or idle_for(F, term, left) >= IDLE_CLOSE or F.now - left >= LINGER:
             if stop(F, run):
                 with F.tx(): close_run(F, run, m["why"], m["left"])   # its time ended when it left the job, not when its terminal was closed
-                F.say(f"{called(j)} is {j['state']}: its worker {name} was closed")
+                F.say(f"{called(j)} is {j['state']}: its worker {name} was closed"); ended(F, j)
 
 # ---------------------------------------------------------------- states
 def end(F, j, state, result, frm):
@@ -314,7 +356,7 @@ def orphans(F):
     for j in F.all("SELECT * FROM jobs WHERE state = 'running'"):
         if F.one("SELECT 1 FROM runs WHERE job = ? AND worker = ? AND ended_at IS NULL", j["id"], j["worker"]): continue
         if F.w("UPDATE jobs SET state = 'ready', worker = '' WHERE id = ? AND state = 'running' AND worker = ?", j["id"], j["worker"]) == 1:
-            F.say(f"{called(j)} was running with no worker on it; it is ready again")
+            F.say(f"{called(j)} was running with no worker on it; it is ready again"); F.tell(f"{called(j)} was marked running with no worker on it; it is ready again and a worker starts.")
 def new_check(F, j, m):
     label = "check " + " ".join(str(j["label"]).split()[:2])
     with F.tx():
@@ -348,7 +390,7 @@ def verdict(F, j, f, m):
                 if ask: F.ask(j["id"], "question", f'The check has failed "{j["label"]}" {n} times. The latest finding: {cut(summary, 400)} Have a worker try again, or cancel the job?', "Try again|Cancel")
             what = f"failed its check (round {n}); " + (f"{OWNER} is asked" if ask else "it is ready again with the findings as a note")
         m.update(check=None, checks=0, fmax=f["id"]); F.mset(f"job:{j['id']}", m)
-    F.say(f"{called(j)} {what}")
+    F.say(f"{called(j)} {what}"); F.tell(f"{called(j)} {what}" + ("" if passed else f". The finding: {cut(summary, 240)}"))
 def checking(F):
     for j in F.all("SELECT * FROM jobs WHERE state = 'checking' ORDER BY id"):
         if j["kind"] == "check":   # a check has nothing to hand to a check
@@ -357,7 +399,9 @@ def checking(F):
         m = F.mget(f"job:{j['id']}", {}); c = F.job(m["check"]) if m.get("check") else None
         if c is None:
             c = F.one("SELECT * FROM jobs WHERE kind = 'check' AND parent = ? AND state NOT IN ('done', 'failed', 'cancelled') ORDER BY id DESC", j["id"])
-            if c is None: new_check(F, j, m); continue
+            if c is None:
+                if not unmet(F, j["id"]): new_check(F, j, m)   # no check either while the job waits for another one
+                continue
             m.update(check=c["id"], fmax=F.one("SELECT COALESCE(MAX(id), 0) AS n FROM finished")["n"], checks=m.get("checks", 0) + 1); F.mset(f"job:{j['id']}", m)
         if c["state"] not in J.ENDED: continue
         f = F.one("SELECT * FROM finished WHERE job = ? AND id > ? ORDER BY id DESC", j["id"], m.get("fmax", 0)) if c["state"] == "done" else None
@@ -369,7 +413,9 @@ def checking(F):
                                                "Have it checked again, or cancel the job?", "Try again|Cancel")
                 m.update(check=None, checks=0); F.mset(f"job:{j['id']}", m)
             F.say(f"{called(j)}: {STRIKES} checks gave no verdict; {OWNER} is asked")
-        else: new_check(F, j, m)
+        elif not unmet(F, j["id"]):
+            F.tell(f'{called(j)}: its check (job {c["id"]}) ended {c["state"]} without a verdict; another check was added.')
+            new_check(F, j, m)
 def approvals(F):
     for j in F.all("SELECT * FROM jobs WHERE state = 'approval' ORDER BY id"):
         m = F.mget(f"job:{j['id']}", {})   # the question of this round: an answer to an earlier round's does not count
@@ -379,6 +425,7 @@ def approvals(F):
             F.mset(f"job:{j['id']}", m); F.say(f"{called(j)} is in approval with no question: one was opened"); continue
         if q["answer"] is None: continue
         who = q["answered_by"] or "the owner"
+        if shut(q): park(F, j, q, "approval"); continue
         with F.tx():
             if str(q["answer"]).strip().lower() == "approve":
                 end(F, j, "done", f"Approved by {who}.", "approval"); what = "was approved: done"
@@ -388,12 +435,53 @@ def approvals(F):
                 what = "was not approved: ready again with the answer as a note"
         F.say(f"{called(j)} {what}")
 def cancels(q): return str(q["answer"] or "").strip().lower() == "cancel" and "cancel" in [o.strip().lower() for o in str(q["options"]).split("|")]
+def park(F, j, q, frm):
+    """The owner closed a question without answering it: nothing starts and nobody is told. The job is a draft, where
+    the starter leaves it, with a note; a check's question parks the job it judges (the check itself is cancelled)."""
+    with F.tx():
+        note = f'{q["answered_by"] or "The owner"} closed a question without answering it ("{cut(q["text"], 160)}"): the job is parked as a draft. Set it to ready when it should go on.'
+        if j["kind"] == "check" and j["parent"]:
+            if F.w("UPDATE jobs SET state = 'draft', worker = '' WHERE id = ? AND state = 'checking'", j["parent"]) == 1: F.note(j["parent"], note.replace("a question", "a question of its check"))
+            end(F, j, "cancelled", "Its question was closed without an answer.", frm)
+        elif F.w("UPDATE jobs SET state = 'draft', worker = '' WHERE id = ? AND state = ?", j["id"], frm) == 1: F.note(j["id"], note)
+        m = F.mget(f"job:{j['id']}", {}); m["q"] = max(m.get("q", 0), q["id"]); F.mset(f"job:{j['id']}", m)
+    F.say(f"{called(j)}: a question was closed without an answer; parked as a draft")
+def waits_on(F, a, b, seen=None):
+    """Whether job a waits, itself or through others, for job b: by a `needs` row, or because b is an open piece (or
+    the open check) of a."""
+    seen = seen if seen is not None else set()
+    if a in seen: return False
+    seen.add(a)
+    nxt = [r["id"] for r in F.all("SELECT id FROM jobs WHERE parent = ? AND state NOT IN ('done', 'failed', 'cancelled')", a)] + [o["id"] for o in unmet(F, a)]
+    return b in nxt or any(waits_on(F, x, b, seen) for x in nxt)
+def needs(F):
+    """The `needs` rows: one whose job has ended is met, and a note says how it ended; one that could never be met (the
+    two jobs wait for each other) is dropped and written in problems."""
+    if not F.has_needs: return
+    for n in F.all("SELECT * FROM needs WHERE met_at IS NULL ORDER BY job, needs"):
+        j, o = F.job(n["job"]), F.job(n["needs"])
+        if j is None or j["state"] in J.ENDED: continue
+        if o is None or o["id"] == j["id"]:
+            F.w("DELETE FROM needs WHERE job = ? AND needs = ?", n["job"], n["needs"]); continue
+        if o["state"] in J.ENDED:
+            with F.tx():
+                if F.w("UPDATE needs SET met_at = ? WHERE job = ? AND needs = ? AND met_at IS NULL", F.at, j["id"], o["id"]) == 1:
+                    F.note(j["id"], f'{called(o).capitalize()}, which this job waited for, has ended: {o["state"]}.' + (f' {cut(o["result"], 400)}' if o["result"] else "") + (f' Pull request: {o["pr"]}' if o["pr"] else ""))
+            F.say(f"{called(j)} waited for {called(o)}, which has ended ({o['state']})")
+        elif waits_on(F, o["id"], j["id"]):
+            with F.tx():
+                if F.w("DELETE FROM needs WHERE job = ? AND needs = ?", j["id"], o["id"]) == 1:
+                    F.problem(j["id"], f'{called(j).capitalize()} was told to wait for {called(o)}, which itself waits for {called(j)}: neither could ever go on. That wait was dropped; say again which of the two goes first.')
+            F.say(f"{called(j)} and {called(o)} waited for each other: the wait was dropped, written in problems")
+            F.tell(f"{called(j)} was told to wait for {called(o)}, which itself waits for it: the wait was dropped (written in problems). Say which goes first.")
 def waiting(F):
     for j in F.all("SELECT * FROM jobs WHERE state = 'waiting' ORDER BY id"):
         if F.one("SELECT 1 FROM questions WHERE job = ? AND answer IS NULL", j["id"]): continue
         if F.one("SELECT 1 FROM jobs WHERE parent = ? AND state NOT IN ('done', 'failed', 'cancelled')", j["id"]): continue
+        if unmet(F, j["id"]): continue   # it waits for another job: not started until that one has ended
         m = F.mget(f"job:{j['id']}", {}); new = F.all("SELECT * FROM questions WHERE job = ? AND id > ? ORDER BY id", j["id"], m.get("q", 0))
-        no = next((q for q in new if cancels(q)), None)
+        no = next((q for q in new if cancels(q)), None); closed = next((q for q in new if shut(q)), None)
+        if no is None and closed is not None: park(F, j, closed, "waiting"); continue
         with F.tx():
             if no is not None:
                 end(F, j, "cancelled", f'Cancelled by {no["answered_by"] or "the owner"}, in answer to: {cut(no["text"], 200)}', "waiting")
@@ -430,6 +518,10 @@ def starts(F):
         if F.one("SELECT 1 FROM questions WHERE job = ? AND answer IS NULL", j["id"]) or F.one("SELECT 1 FROM jobs WHERE parent = ? AND kind != 'check' AND state NOT IN ('done', 'failed', 'cancelled')", j["id"]):
             if F.w("UPDATE jobs SET state = 'waiting' WHERE id = ? AND state = 'ready'", j["id"]) == 1: F.say(f"{called(j)} still has an open question or an unfinished piece: waiting")
             continue
+        on = unmet(F, j["id"])
+        if on:
+            if F.w("UPDATE jobs SET state = 'waiting' WHERE id = ? AND state = 'ready'", j["id"]) == 1: F.say(f"{called(j)} waits for " + ", ".join(called(o) for o in on) + ": no worker until then")
+            continue
         s, usd = totals(F, j["id"])
         if over(F, j, s, usd) >= 1:
             lt = J.time_limit(j, F.cfg)
@@ -456,7 +548,120 @@ def no_start(F, j, why):
             F.problem(j["id"], f"No worker could be started for job {j['id']}: {why}")
         F.mdel(f"nostart:{j['id']}")
 
+# ---------------------------------------------------------------- questions as requests, lanes
+# Every open question of the board is also a request to the owner in the shared store (team-ask), in the lead's name:
+# For you on every floor, the phone and the Herdr panel read that store, so that is where a question reaches him.
+# meta starter:q:<question id> = {"req": the request's id}. An answer given there is written on the question; a
+# request closed there without an answer closes the question; a question answered or closed on the Board closes its
+# request.
+def arg(t): t = str(t); return "\u200b" + t if t.startswith("-") else t   # team-ask reads a word that starts with -- as an option
+def unarg(t): return str(t or "").lstrip("\u200b").strip()
+def store():
+    """{id: request} of the shared store, or None when it cannot be read now (then nothing is concluded from it)."""
+    if not os.path.exists(STORE): return {}
+    d = L.read_quiet(STORE, None)
+    return {x.get("id"): x for x in d.get("items") or [] if isinstance(x, dict)} if isinstance(d, dict) else None
+def filed(rid):
+    """A request that left the store for the history files (team-ask keeps the owner's last 15 finished ones)."""
+    for f in sorted(glob.glob(f"{L.SHARED}/requests-archive-*.jsonl"), reverse=True)[:2]:
+        try:
+            for l in open(f, encoding="utf-8"):
+                if f'"id": {rid},' in l:
+                    x = json.loads(l)
+                    if x.get("id") == rid: return x
+        except Exception: pass
+    return None
+def mirrored(F):
+    out = []
+    for r in F.all("SELECT key, value FROM meta WHERE key LIKE 'starter:q:%'"):
+        try: out.append((int(r["key"].rsplit(":", 1)[1]), json.loads(r["value"])))
+        except Exception: pass
+    return out
+def answers(F):
+    """What the owner did in For you with a question's request reaches the board, before the states are moved."""
+    rows = mirrored(F)
+    if not rows or F.dry: return
+    items = store()
+    if items is None: return
+    for qid, m in rows:
+        q = F.one("SELECT * FROM questions WHERE id = ?", qid); rid = m.get("req")
+        if q is None or q["answer"] is not None or not rid: continue
+        x = items.get(rid) or filed(rid)
+        if x is None or x.get("status") == "open": continue
+        if x["status"] == "answered" and unarg(x.get("answer")):
+            F.w("UPDATE questions SET answer = ?, answered_at = ?, answered_by = ? WHERE id = ? AND answer IS NULL", unarg(x["answer"]), x.get("answeredAt") or F.at, OWNER_ID, qid)
+            F.say(f"question {qid} was answered in For you (request #{rid}): written on the board")
+        elif x["status"] == "cancelled" and x.get("by") == OWNER_ID:
+            F.w("UPDATE questions SET answer = '', answered_at = ?, answered_by = ? WHERE id = ? AND answer IS NULL", x.get("answeredAt") or F.at, OWNER_ID, qid)
+            F.say(f"question {qid} was closed in For you without an answer (request #{rid}): closed on the board")
+        elif not m.get("left"):   # taken back by someone else: the question stays open on the Board, and no new request is opened for it
+            F.mset(f"q:{qid}", {**m, "left": True})
+def asks(F):
+    """Open a request for each open question that has none, and close the request of each question that is no longer
+    open. The lead hears of a new question; of a closed one nobody is told."""
+    who = F.t.get("lead"); have = dict(mirrored(F))
+    live = F.all("SELECT q.*, j.label, j.kind AS jkind FROM questions q LEFT JOIN jobs j ON j.id = q.job WHERE q.answer IS NULL AND (j.id IS NULL OR j.state NOT IN ('done', 'failed', 'cancelled')) ORDER BY q.id")
+    for q in live:
+        if q["id"] in have or not who: continue
+        if F.dry: F.say(f"open a request to {OWNER} in For you for question {q['id']}"); continue
+        text = str(q["text"]).strip(); label = str(q["label"] or "").strip(); opts = [o.strip() for o in str(q["options"] or "").split("|") if o.strip()]
+        body = text + f"\n\n(Question {q['id']} on the {F.name} board" + (f', job {q["job"]} "{label}"' if q["job"] else "") + ". Answering here answers it on the board.)"
+        if q["kind"] == "approval": body += "\nAnswer `approve` to approve. Any other answer sends it back to be reworked, with your words as a note."
+        cmd = ["request", "--from", who, "--to", OWNER_ID, arg(cut((f"{label}: " if label else "") + text, 140)), "--body", body, "--as-is", ""]
+        if 2 <= len(opts) <= 8: cmd += ["--options", "|".join(opts)]
+        elif len(opts) == 1: cmd += ["--options", opts[0], "--single"]
+        r = W.sh(sys.executable, ASK, *cmd, timeout=60); rid = (r.stdout.strip().splitlines() or [""])[-1]
+        if r.returncode or not rid.isdigit():
+            k = F.mget(f"qfail:{q['id']}", 0) + 1; F.say(f"question {q['id']} could not be put in For you ({cut(r.stderr or r.stdout, 160)})")
+            if k < STRIKES: F.mset(f"qfail:{q['id']}", k); continue
+            F.problem(q["job"], f"Question {q['id']} could not be put in {OWNER}'s For you after {k} tries: {cut(r.stderr or r.stdout, 300)} It is on the Board tab only.")
+            F.mdel(f"qfail:{q['id']}"); F.mset(f"q:{q['id']}", {"req": None}); continue
+        F.mdel(f"qfail:{q['id']}"); F.mset(f"q:{q['id']}", {"req": int(rid)})
+        F.say(f"question {q['id']} is in For you as request #{rid}")
+        F.tell(f"a question for {OWNER}" + (f' on job {q["job"]} "{label}"' if q["job"] else "") + f" (question {q['id']}, in For you as request #{rid}): {cut(text, 200)}" + (f" [{' | '.join(opts)}]" if opts else ""))
+    if F.dry: return
+    open_now = {q["id"] for q in live}; items = None
+    for r in F.all("SELECT key FROM meta WHERE key LIKE 'starter:qfail:%'"):
+        if not r["key"].rsplit(":", 1)[1].isdigit() or int(r["key"].rsplit(":", 1)[1]) not in open_now: F.w("DELETE FROM meta WHERE key = ?", r["key"])
+    for qid, m in have.items():
+        if qid in open_now: continue
+        rid = m.get("req")
+        if rid:
+            items = store() if items is None else items
+            if items is None: return   # the store cannot be read now: look again next pass
+            x = items.get(rid)
+            if x and x.get("status") == "open":
+                q = F.one("SELECT * FROM questions WHERE id = ?", qid)
+                if q is not None and q["answer"] is not None and str(q["answer"]).strip():   # answered on the Board: the request says so, and whoever asked hears it as with any request
+                    W.sh(sys.executable, ASK, "answer", str(rid), arg(str(q["answer"]).strip()), "--as", OWNER_ID, timeout=120)
+                else: W.sh(sys.executable, ASK, "cancel", str(rid), "--as", OWNER_ID, timeout=60)   # closed without an answer, or its job ended: nobody is told
+                F.say(f"question {qid} is no longer open: its request #{rid} was closed")
+        F.mdel(f"q:{qid}")
+def lanes(F):
+    """The checkouts of a card (team-lanes) are removed once no job on that card is open: each card once, and only a
+    lane in which nothing would be lost (no changes, every commit on a remote branch). What is left is said in problems."""
+    closed = sorted(r["card"] for r in F.all("SELECT card, SUM(state NOT IN ('done', 'failed', 'cancelled')) AS n FROM jobs WHERE card != '' GROUP BY card") if not r["n"])
+    was = F.mget("swept", []); swept = [c for c in was if c in closed]; todo = [c for c in closed if c not in swept]
+    if todo and os.path.exists(os.path.join(F.d, (F.t.get("verification") or {}).get("laneDir", "work/lanes"), "lanes.json")):
+        if F.dry: F.say(f"remove the lanes of {', '.join(todo)} that hold nothing unsaved"); return
+        r = W.sh(sys.executable, LANES, "sweep", "--cards", ",".join(todo), "--json", timeout=300, env={**os.environ, "TEAM_DIR": F.d})
+        try: out = json.loads(r.stdout)
+        except Exception: out = None
+        if not isinstance(out, dict): F.say(f"the lanes of {', '.join(todo)} could not be looked at ({cut(r.stderr or r.stdout, 160)})")
+        else:
+            for p in out.get("removed") or []: F.say(f"removed the lane {L.short(p)}: its card has no open job")
+            for x in out.get("left") or []:
+                F.problem(None, f"The lane {L.short(x.get('path'))} was left in place although its card has no open job: {x.get('why')}. "
+                                f"`team-lanes remove --slug {x.get('slug')}` removes it once that is saved (--force throws it away).")
+    if not F.dry and swept + todo != was: F.mset("swept", swept + todo)
+
 # ---------------------------------------------------------------- the office, the lead, the outbox
+def news(F):
+    """The lead hears what happened on the board in this pass, in one message: every worker that ended and how, every
+    new question, and what went wrong. Only a lead that is running: the board holds it all for one that is not."""
+    who = F.t.get("lead")
+    if not F.news or not who or not W.live(F.terms.get(who)): return
+    F.send(who, "Board news from the starter. Nothing to answer: it is for you to know where the floor stands, and to look into what reads wrong.\n" + "\n".join(f"- {x}" for x in F.news))
 def temps(F):
     want = {}
     for r in F.all("SELECT * FROM runs WHERE ended_at IS NULL ORDER BY id"):
@@ -513,7 +718,7 @@ def floor_pass(d, t, terms, dry, out):
         if not f: continue
         F.spent[run["id"]] = usd = session_cost(f)
         if abs(usd - run["spent_usd"]) >= 0.0001: F.w("UPDATE runs SET spent_usd = ? WHERE id = ?", round(usd, 4), run["id"])
-    workers(F); orphans(F); tidy(F); checking(F); approvals(F); waiting(F); tidy(F); starts(F); temps(F); lead(F); flush(F)
+    workers(F); orphans(F); tidy(F); answers(F); needs(F); checking(F); approvals(F); waiting(F); tidy(F); starts(F); temps(F); lanes(F); asks(F); lead(F); news(F); flush(F)
     F.db.close()
 
 # ---------------------------------------------------------------- the commands

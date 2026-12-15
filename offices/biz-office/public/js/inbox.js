@@ -54,6 +54,8 @@ style.textContent = `
 #inbox .acts button[data-answer] { max-width: 100%; white-space: normal; text-align: left; line-height: 1.3; overflow-wrap: anywhere; }
 #inbox .acts button, #inbox .acts a { font: inherit; font-size: 12.5px; padding: 5px 11px; border-radius: 7px; border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.07); color: var(--text, #e8ecf5); cursor: pointer; text-decoration: none; }
 #inbox .acts button:hover, #inbox .acts a:hover { background: rgba(255,255,255,.14); }
+.acts button.quiet { margin-left: auto; background: transparent !important; border-color: transparent !important; opacity: .6; }
+.acts button.quiet:hover { opacity: 1; }
 #inbox .acts .pri { background: var(--accent, #7c9cff); border-color: var(--accent, #7c9cff); color: var(--on-accent, #0b1022); font-weight: 600; }
 #inbox .acts input { flex: 1; min-width: 120px; font: inherit; font-size: 12.5px; padding: 5px 9px; border-radius: 7px; border: 1px solid rgba(255,255,255,.18); background: rgba(0,0,0,.25); color: var(--text, #e8ecf5); }
 #inbox a.prow { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 9px; align-items: baseline; padding: 8px 10px; border-radius: 8px; background: rgba(255,255,255,.045); color: inherit; text-decoration: none; }
@@ -104,7 +106,7 @@ function render(force) {
         <div class="t">${((window.office || {}).rich || esc)(x.title || '')}</div>${x.body ? `<div class="b">${((window.office || {}).md || (window.office || {}).rich || esc)(x.body)}</div>` : ''}
         ${x.kind === 'request'
           ? `${(x.options || []).length ? `<div class="acts">${x.options.map((o, i) => (window.termRun && window.termRun.option(esc(o))) || `<button type="button" class="${i ? '' : 'pri'}" data-answer="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
-             ${x.menu ? '' : '<div class="acts"><input placeholder="Write an answer…"><button type="button" data-send>Send</button></div>'}`
+             ${x.menu ? '' : '<div class="acts"><input placeholder="Write an answer…"><button type="button" data-send>Send</button><button type="button" class="quiet" data-close-req title="Close it without answering: no message is sent">Close</button></div>'}`
           : '<div class="acts"><button type="button" data-read>Mark as read</button></div>'}
       </div>`).join('') : `<div class="empty">No questions or messages are waiting for you.${notes ? '' : '<br>When someone on the team needs an answer, it shows up here.'}</div>`;
   } else if (tab === 'drafts') {
@@ -180,6 +182,7 @@ pop.addEventListener('click', async (e) => {
       throw new Error('Open this person’s chat to type the answer.');
     }
     if (b.hasAttribute('data-read')) await api('/api/requests/read', { id });
+    else if (b.hasAttribute('data-close-req')) { await api('/api/requests/cancel', { id }); toast('Closed without an answer: nobody was told.', 'ok', 5000); } // team-ask cancel sends no message
     else if (text) {
       const body = { id, text };
       if (card.dataset.menuQuestion) { body.question = card.dataset.menuQuestion; body.options = JSON.parse(card.dataset.menuOptions || '[]'); body.menuId = card.dataset.menuId; body.terminalId = card.dataset.terminalId; }

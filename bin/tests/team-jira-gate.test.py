@@ -95,8 +95,11 @@ class T(unittest.TestCase):
         r = subprocess.run([sys.executable, f"{ROOT}/bin/team-evidence", "init", "DEV-9", "--repo", "o/r", "--author", "daniel"], capture_output=True, text=True, env=env, cwd=f"{TD}/work")
         self.assertEqual(r.returncode, 0, r.stderr); self.assertTrue(os.path.exists(f"{TD}/evidence/DEV-9/manifest.json"))
         self.assertFalse(os.path.exists(f"{H}/.omniloy-misc"))
+        os.makedirs(f"{TD}/work/lanes", exist_ok=True)   # the floor's own list of lanes: the one that is read
+        with open(f"{TD}/work/lanes/lanes.json", "w") as f: json.dump({"lanes": [{"slug": "DEV-9-dev", "path": f"{TD}/work/lanes/DEV-9-dev-1", "port": 41000, "repo": "o/r", "sha": "0" * 40}]}, f)
         r = subprocess.run([sys.executable, f"{ROOT}/bin/team-lanes", "list", "--json"], capture_output=True, text=True, env=env, cwd=TD)
-        self.assertEqual(r.returncode, 0, r.stderr); self.assertTrue(os.path.exists(f"{TD}/work/lanes"))
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertEqual([l["slug"] for l in json.loads(r.stdout)["lanes"]], ["DEV-9-dev"])
+        self.assertFalse(os.path.exists(f"{H}/.omniloy-misc"), "looking at the lanes creates no folder anywhere")
     def test_linked_cards_share_the_evidence(self):
         env = {**os.environ, "HOME": H, "TEAM_DIR": TD, "PATH": f"{FAKE}:{os.environ['PATH']}"}
         ev = [sys.executable, f"{ROOT}/bin/team-evidence"]
