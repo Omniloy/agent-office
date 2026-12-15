@@ -222,6 +222,9 @@ room has the clients wall). The board's server side is one file, `jobs-api.mjs`,
   status, with the board column's name over them, so a board of "To Do / In Progress / Done" still shows what is in
   each status. A column of finished statuses shows the 12 cards changed last and the count of all. A classic floor
   keeps its wall by person.
+  - What kind: before its key every card carries the icon of its type, in the look Jira gives it (epic, bug, task,
+    sub-task, feature, verification, validation and so on; `public/js/typeicons.js` goes by the type's name, in
+    English or Spanish, and gives a plain mark to a type it does not know).
   - Whose cards: on a Jira board, in every column the cards assigned to __OWNER__ come first, then the ones __OWNER__
     reviews, then the rest in the board's order; the first two carry a thin edge and two words ("yours", "you
     review"). "__OWNER__" here is the account the floor's Jira sign-in belongs to, and a reviewer is any user field
