@@ -81,7 +81,37 @@ def plain_part(msg):
     for p in msg.walk():
         if p.get_content_type() == "text/plain" and p.get_content_disposition() != "attachment": return p
     return None
-SIG_END = re.compile(r'omniloy\.com/?"[^>]*>\s*Omniloy\s*</a>\s*(</p>|</div>)?', re.I)
+# Where a draft's own text ends and the mail it answers or forwards begins: Gmail's wrapper, a quote, Outlook's header.
+QUOTED = re.compile(r'''<div\b[^>]*\b(?:class=["'][^"']*\bgmail_(?:extra|quote)|id=["'](?:appendonsend|divRplyFwdMsg))|<blockquote\b''', re.I)
+INTRO = re.compile(r"(?:wrote|escribi[oó])\s*:\s*$", re.I)
+HEADERS = re.compile(r"(?im)(?:wrote|escribi[oó])\s*:\s*$|^\W*(?:From|De|Sent|Enviado)\s*:\s*\S|(?:Forwarded|Original) message|Mensaje (?:reenviado|original)")
+def seen(h): return html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"(?i)<br\s*/?>|</(?:p|div|tr|li)>", "\n", h)))
+def sig_end(h):
+    """Where the signature ends in this HTML, or None: the link named like the last one of signature.json, pointing to
+    its address, straight or through a redirect (some mail tools write google.com/url?q=<address>)."""
+    end = None; l = sig_cfg()["links"][-1]; host = re.sub(r"^www\.", "", urllib.parse.urlsplit(l["url"]).netloc.lower())
+    for m in re.finditer(rf'''<a\b[^>]*\bhref=["']([^"']*)["'][^>]*>(.*?)</a>\s*(?:</p>|</div>)?''', h, re.I | re.S):
+        if host in urllib.parse.unquote(html.unescape(m.group(1))).lower() and squash(seen(m.group(2))).lower() == l["label"].lower(): end = m.end()
+    return end   # the last one: the text above may name the same link
+def rest_of(old, text):
+    """What an edited draft keeps of its old HTML: all that comes after its own text. None when that cannot be told."""
+    q = QUOTED.search(old); cut = q.start() if q else len(old); head, end = old[:cut], sig_end(old[:cut])
+    if end is not None: return (head[end:] if seen(head[end:]).strip() else "<br>" if q else "") + old[cut:]
+    if q:
+        if INTRO.search(seen(head).strip()):   # a bare quote: the "On ... wrote:" line above it stays with it
+            line = [m.start() for m in re.finditer(r"(?i)<(?:p|div)\b", head) if INTRO.search(seen(head[m.start():]).strip())]
+            if not line: return None
+            return head[line[-1]:] + old[cut:]
+        return "<br>" + old[cut:]
+    return None if HEADERS.search(seen(old)) and len(seen(old)) > len(text) else ""
+def plain_rest(old):
+    """The same for the plain text: from the line that introduces the first quoted one."""
+    ls = old.replace("\r", "").split("\n"); i = next((n for n, l in enumerate(ls) if l.startswith(">")), None)
+    if i is None: return ""
+    while i and not ls[i - 1].strip(): i -= 1
+    j = i
+    while j and ls[j - 1].strip(): j -= 1
+    return "\n\n" + "\n".join(ls[j if INTRO.search("\n".join(ls[j:i])) else i:]).strip("\n")
 def put(did, d, msg):
     raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
     return call("PUT", f"/drafts/{did}", {"message": {"raw": raw, "threadId": d["message"].get("threadId")}})
@@ -131,12 +161,12 @@ elif cmd in ("update", "trick"):
         if new == old: print(json.dumps({"changed": False})); sys.exit()
     else:
         text = open(a[2], encoding="utf-8").read()
-        m = SIG_END.search(old)
-        if not m and len(re.sub(r"<[^>]+>", "", old)) > len(text) + 400: sys.exit("the Gmail draft carries more than the text shown here (a forwarded or quoted mail) and no signature to anchor on; not replacing it")
-        new = render(text) + (old[m.end():] if m else "")
+        rest = rest_of(old, text)
+        if rest is None: sys.exit("the Gmail draft carries a forwarded or quoted mail and it is not clear where it begins; not replacing it. Change it in Gmail")
+        new = render(text) + rest
         if len(a) > 3 and a[3] != str(msg.get("Subject", "")): del msg["Subject"]; msg["Subject"] = a[3]
         pp = plain_part(msg)
-        if pp is not None: pp.set_content(normal_text(text), subtype="plain", charset="utf-8")
+        if pp is not None: pp.set_content(normal_text(text) + plain_rest(pp.get_content()), subtype="plain", charset="utf-8")
     hp.set_content(new, subtype="html", charset="utf-8")
     r = put(a[1], d, msg); print(json.dumps({"changed": True, "messageId": r["message"]["id"]}))
 elif cmd == "send":

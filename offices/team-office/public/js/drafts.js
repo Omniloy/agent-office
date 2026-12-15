@@ -23,7 +23,7 @@ style.textContent = `
 #drafts header h2 { margin: 0; font-size: 17px; } #drafts header small { color: #8fa3a0; flex: 1; }
 #drafts button { font: inherit; font-size: 12.5px; padding: 6px 12px; border-radius: 9px; border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.07); color: #e8f0ee; cursor: pointer; }
 #drafts button:hover { background: rgba(255,255,255,.13); } #drafts button:disabled { opacity: .45; cursor: default; }
-#drafts .pri { background: #2dd4bf; color: #06231f; border-color: #2dd4bf; font-weight: 600; text-decoration: none; padding: 6px 12px; border-radius: 9px; font-size: 12.5px; }
+#drafts .pri { background: #2dd4bf; color: #06231f; border-color: #2dd4bf; font-weight: 600; text-decoration: none; padding: 6px 12px; border-radius: 9px; font-size: 12.5px; } #drafts .pri:hover { background: #5eead4; }
 #drafts .x { border: 0; width: 30px; height: 30px; padding: 0; }
 #dr-list { overflow: auto; border-right: 1px solid rgba(255,255,255,.1); padding: 8px; display: flex; flex-direction: column; gap: 6px; }
 #dr-list .f { display: flex; gap: 5px; padding: 2px 2px 6px; flex-wrap: wrap; }
