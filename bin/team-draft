@@ -251,7 +251,7 @@ elif cmd == "set":
 elif cmd == "body":
     x = get(d, rest[0]); x["body"] = body_of(o); x["updated"] = now(); save(d); print("ok")
 elif cmd == "synced":
-    x = get(d, rest[0]); x["synced"] = True
+    x = get(d, rest[0]); x["synced"] = True; x.pop("syncError", None)
     if isinstance(o.get("draft-id"), str): x["draftId"] = o["draft-id"]
     x["updated"] = now(); save(d); print("ok")
 elif cmd == "note":
@@ -329,7 +329,7 @@ elif cmd == "send":
     if not x.get("synced", True):
         ok, out = push(x)
         if not ok: sys.exit(f"could not update the Gmail draft before sending: {out}")
-        x["synced"] = True
+        x["synced"] = True; x.pop("syncError", None)
     else:
         ok, out = gmail("trick", x["draftId"])     # signature link separator from signature.json
         if not ok: sys.exit(f"could not prepare the Gmail draft: {out}")
