@@ -65,5 +65,77 @@ class Memory(unittest.TestCase):
         self.assertIs(A._queues(), A._queues(), "and team-queue once per team-activity")
 
 
+class CodexHelpers(unittest.TestCase):
+    """Ten Done/Idle Codex sessions showed Running from 58 idle node_repl / codex-code-mode-host helpers, and the watchdog
+    cleared their idle clocks. The helpers alone are infrastructure; work under them, and every real job, still counts."""
+    NR = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl"
+    HOST = "/opt/homebrew/Caskroom/codex/0.172.0/bin/codex-code-mode-host --listen grpc+stdio://"
+    CODEX = "/opt/homebrew/bin/codex --model gpt-6.2-sol"
+
+    def run_activity(self, extra, waits=()):
+        """activity() for one live Codex person 'p' (terminal pid 100, codex 101) with `extra` {pid: (ppid, cmd)}."""
+        import json as J, types
+        procs = {100: (1, 600, 0.0, "-zsh"), 101: (100, 600, 0.1, self.CODEX)}
+        procs.update({k: (pp, 300, 0.0, c) for k, (pp, c) in extra.items()})
+        L = A.L; saved = (L.people, L.processes, L.claude_session, A._queues, A.subprocess if hasattr(A, "subprocess") else None)
+        import subprocess as SP; real_run = SP.run
+        L.people = lambda: {"p": {"dir": "/nonexistent", "runtime": "codex"}}
+        L.processes = lambda: procs
+        L.claude_session = lambda pid, cmd: None
+        q = {"id": "gpu", "title": "GPU", "floor": "", "holders": [], "waiting": [{"who": "p", "pid": k, "pos": 1, "secs": 90, "label": "bench"} for k in waits]}
+        A._queues = lambda: types.SimpleNamespace(all_status=lambda roots=None, procs=None: [q] if waits else [])
+        SP.run = lambda a, **k: types.SimpleNamespace(stdout=J.dumps({"state": "live", "pid": 100, "status": "done", "status_ms": 0}), stderr="") if a[:2] == [L.HC, "get"] else real_run(a, **k)
+        try: return A.activity(["p"])["p"]
+        finally: L.people, L.processes, L.claude_session, A._queues = saved[:4]; SP.run = real_run
+
+    def test_names_are_matched_on_the_executable_only(self):
+        L = A
+        for c in (self.NR, self.NR + " --require-browser-access", self.HOST, "node_repl", "/x/codex-code-mode-host"):
+            self.assertTrue(L.is_infra(c), c)
+        for c in ("npm test", "gh run watch 123", "sleep 300", "python3 probe.py --tool node_repl", "grep codex-code-mode-host log.txt",
+                  "/x/node_repl_old", "/x/my-node_repl", "cat /x/node_repl"):
+            self.assertFalse(L.is_infra(c), c)
+
+    def test_idle_helpers_alone_are_idle(self):
+        r = self.run_activity({200 + i: (101, self.NR) for i in range(7)} | {210: (101, self.HOST)})
+        self.assertEqual((r["work"], r["procs"], r["jobs"]), ("idle", 0, []))
+
+    def test_real_work_stays_visible(self):
+        cases = {"npm test": "Running npm test", "gh run watch 42": "Running gh run watch 42", "sleep 600": "Waiting on a timer",
+                 "python3 probe.py --tool node_repl": "Running probe.py node_repl"}
+        for cmd, want in cases.items():
+            r = self.run_activity({200: (101, self.NR), 210: (101, self.HOST), 300: (101, cmd)})
+            self.assertEqual(r["work"], "running", cmd); self.assertTrue(r["detail"].startswith(want), r["detail"])
+            self.assertEqual([j["cmd"] for j in r["jobs"]], [cmd])
+
+    def test_work_started_by_a_helper_still_counts(self):
+        r = self.run_activity({200: (101, self.NR), 300: (200, "npx playwright test"), 301: (200, "node build.js"), 310: (210, "cargo test"), 210: (101, self.HOST)})
+        self.assertEqual(r["work"], "running")
+        self.assertEqual(sorted(j["cmd"] for j in r["jobs"]), ["cargo test", "node build.js"])   # npx is infrastructure as before
+
+    def test_queue_waits_stay_visible(self):
+        r = self.run_activity({200: (101, self.NR), 210: (101, self.HOST), 300: (101, "team-queue run gpu -- ./bench")}, waits=[300])
+        self.assertEqual(r["work"], "queued"); self.assertIn("In line for GPU: #1 of 1", r["detail"])
+        self.assertEqual(r["queue"]["title"], "GPU")
+
+    def test_watchdog_keeps_the_idle_clock_for_helpers_and_clears_it_for_work(self):
+        lw = importlib.machinery.SourceFileLoader("tw2", f"{ROOT}/bin/team-watch"); W = importlib.util.module_from_spec(importlib.util.spec_from_loader(lw.name, lw))
+        home, argv = os.environ.get("HOME"), sys.argv; os.environ["HOME"] = tempfile.mkdtemp(); sys.argv = ["team-watch", "--help"]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()): lw.exec_module(W)
+        except SystemExit: pass
+        finally: os.environ["HOME"] = home; sys.argv = argv
+        c = {"activeWithin": 300}; t = {"status": "done", "turn": 7}; now = 10_000.0
+        idle = self.run_activity({200 + i: (101, self.NR) for i in range(5)} | {210: (101, self.HOST)})
+        a = {"idleSince": now - 900, "turn": 7, "was": "done"}
+        self.assertEqual(W.activity("p", t, a, now, c, idle), "stopped"); self.assertEqual(a["idleSince"], now - 900, "helpers alone keep the clock")
+        busy = self.run_activity({200: (101, self.NR), 300: (101, "npm test")})
+        a = {"idleSince": now - 900, "turn": 7, "was": "done"}
+        self.assertEqual(W.activity("p", t, a, now, c, busy), "working"); self.assertNotIn("idleSince", a, "real work clears it")
+        queued = self.run_activity({200: (101, self.NR), 300: (101, "team-queue run gpu -- ./bench")}, waits=[300])
+        a = {"idleSince": now - 900, "turn": 7, "was": "done"}
+        self.assertEqual(W.activity("p", t, a, now, c, queued), "working"); self.assertEqual(a["work"], "queued")
+
+
 if __name__ == "__main__":
     unittest.main()
