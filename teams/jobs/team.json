@@ -9,14 +9,12 @@
     "ceiling": 12,
     "defaults": {
       "time_limit_s": 7200,
-      "spend_limit_usd": 15,
       "runtime": "claude",
       "model": "",
       "effort": ""
     },
     "check": {
       "time_limit_s": 3600,
-      "spend_limit_usd": 8,
       "runtime": "claude",
       "model": "",
       "effort": ""

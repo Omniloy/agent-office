@@ -55,7 +55,7 @@ CREATE TABLE jobs (
   risky INTEGER NOT NULL DEFAULT 0,    -- 1: the worker asks __OWNER__ with its plan before changing anything
   pace TEXT NOT NULL DEFAULT 'thorough', -- quick | thorough
   runtime TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT '',
-  time_limit_s INTEGER, spend_limit_usd REAL,      -- NULL: the floor's default
+  time_limit_s INTEGER,                            -- NULL: the floor's default. There is no limit on what a job spends.
   spent_usd REAL NOT NULL DEFAULT 0, spent_s INTEGER NOT NULL DEFAULT 0,  -- kept by the starter, over all runs
   worker TEXT NOT NULL DEFAULT '',     -- the terminal name of the worker on it now
   attempts INTEGER NOT NULL DEFAULT 0, -- times a worker was started on it
@@ -84,8 +84,8 @@ OPEN = ("draft", "ready", "running", "waiting", "checking", "approval")   # a jo
 ENDED = ("done", "failed", "cancelled")
 # What a jobs floor gets when its team.json `jobs` block leaves something out (the values docs/jobs.md shows).
 SETTINGS = {"ceiling": 12, "leadRestartAt": "05:00",   # no "dailyBudgetUsd": a floor has a day's cap only when its team.json sets one
-            "defaults": {"time_limit_s": 7200, "spend_limit_usd": 15, "runtime": "claude", "model": "", "effort": ""},
-            "check": {"time_limit_s": 3600, "spend_limit_usd": 8, "runtime": "claude", "model": "", "effort": ""}}
+            "defaults": {"time_limit_s": 7200, "runtime": "claude", "model": "", "effort": ""},
+            "check": {"time_limit_s": 3600, "runtime": "claude", "model": "", "effort": ""}}
 
 class Problem(Exception):
     """Something the caller must hear in plain words; the command line prints it and exits 1."""
@@ -145,13 +145,12 @@ def settings(t):
     """The floor's `jobs` settings with every value filled in."""
     j = t.get("jobs") if isinstance(t.get("jobs"), dict) else {}
     return {**SETTINGS, **j, "defaults": {**SETTINGS["defaults"], **(j.get("defaults") or {})}, "check": {**SETTINGS["check"], **(j.get("check") or {})}}
-def limits(job, cfg):
-    """(seconds, dollars) this job may use over all its runs: its own columns, else the floor's for its kind.
-    0 or less means that side has no limit."""
+def time_limit(job, cfg):
+    """Seconds this job may use over all its runs: its own column, else the floor's for its kind. 0 or less: no limit.
+    Time is the only limit a job has: what it spends is counted and shown, never capped."""
     base = cfg["check" if job["kind"] == "check" else "defaults"]
     t = job["time_limit_s"] if job["time_limit_s"] is not None else base.get("time_limit_s")
-    m = job["spend_limit_usd"] if job["spend_limit_usd"] is not None else base.get("spend_limit_usd")
-    return float(t or 0), float(m or 0)
+    return float(t or 0)
 
 # ---------------------------------------------------------------- the board
 def path(d): return f"{d}/jobs.db"
@@ -239,8 +238,8 @@ def glance(d, db):
                                       + (f' [{q["options"]}]' if q["options"] else "") for q in qs])
     asked = {q["job"] for q in qs}
     def used(j):
-        lt, lm = limits(j, cfg)
-        return f'{span(j["spent_s"])}' + (f" of {span(lt)}" if lt > 0 else "") + f', {usd(j["spent_usd"])}' + (f" of {usd(lm)}" if lm > 0 else "")
+        lt = time_limit(j, cfg)
+        return f'{span(j["spent_s"])}' + (f" of {span(lt)}" if lt > 0 else "") + f', {usd(j["spent_usd"])} spent'
     by = lambda st: sorted((j for j in jobs.values() if j["state"] == st), key=lambda j: (str(j["created_at"]), j["id"]))
     section("Running", [f'{name(j["id"])}' + (f' (check of #{j["parent"]})' if j["kind"] == "check" else "") + f': {j["worker"] or "no worker"}, {used(j)}' for j in by("running")])
     section("Being checked", [f'{name(j["id"])}' + (f': {j["pr"]}' if j["pr"] else "") for j in by("checking")])

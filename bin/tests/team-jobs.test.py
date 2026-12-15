@@ -91,7 +91,7 @@ class Board(JF.Jobs):
         self.sql("INSERT INTO problems(job, at, by, text) VALUES (NULL, now(), 'j2-acme', 'gh is logged out')")
         out = self.jobs("ls", "--floor", self.D, ok=True).stdout
         for want in ("Acme: the board at 10:00", "Waiting for __OWNER__ (1)", "#1 asks something: question q1", "Blue or green? [Blue|Green]", "Running (1)",
-                     "#2 at work: j2-acme, 30 min of 2 h, $3.50 of $15.00", "Ready (1)", "#3 up next: Users land on the dashboard", "Finished today (1)",
+                     "#2 at work: j2-acme, 30 min of 2 h, $3.50 spent", "Ready (1)", "#3 up next: Users land on the dashboard", "Finished today (1)",
                      "#4 all done: done: Shipped", "1 draft(s)", "1 problem(s)", "of $150.00"):
             self.assertIn(want, out)
         self.assertNotIn("old one", out, "finished on another day")

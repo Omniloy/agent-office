@@ -100,7 +100,7 @@ class Floor(unittest.TestCase):
         job(10, "Pay the provider", "waiting", risky=1)                                 # risky: its plan first
         job(11, "Long data load", "waiting")                                            # hit its limit
         job(12, "Add dark mode", "checking", pr=PR + "12")
-        job(13, "Check dark mode", "running", kind="check", parent=12, worker="j13-dev", started_at=at(5), spent_s=300, spent_usd=0.4, time_limit_s=600, spend_limit_usd=2)
+        job(13, "Check dark mode", "running", kind="check", parent=12, worker="j13-dev", started_at=at(5), spent_s=300, spent_usd=0.4, time_limit_s=600)
         job(14, "Bad old idea", "failed", ended_at=YESTERDAY, result="Did not work.")   # not today's
         job(15, "Gone already", "cancelled", ended_at=at(90))
         job(16, "Maybe one day", "draft")
@@ -154,8 +154,8 @@ class Floor(unittest.TestCase):
 
 
 JOBS_TEAM = {"name": "Dev Team", "mode": "jobs", "shape": "person", "lead": "ada", "runtimes": {}, "projects": [],
-             "jobs": {"ceiling": 12, "dailyBudgetUsd": 150, "defaults": {"time_limit_s": 7200, "spend_limit_usd": 15, "runtime": "claude", "model": "", "effort": ""},
-                      "check": {"time_limit_s": 3600, "spend_limit_usd": 8, "runtime": "claude", "model": "", "effort": ""}, "leadRestartAt": "05:00"},
+             "jobs": {"ceiling": 12, "dailyBudgetUsd": 150, "defaults": {"time_limit_s": 7200, "runtime": "claude", "model": "", "effort": ""},
+                      "check": {"time_limit_s": 3600, "runtime": "claude", "model": "", "effort": ""}, "leadRestartAt": "05:00"},
              "personas": [{"name": "Ben Standing", "herdrName": "ben", "slug": "ben", "role": "Development", "color": "#2563eb"},   # a standing agent, listed before the lead
                           {"name": "Ada Lead", "herdrName": "ada", "slug": "ada", "role": "Lead", "color": "#e11d48"}]}
 WORKERS = [{"herdrName": "j1-dev", "slug": "job-1", "name": "Fix login bug", "role": "worker", "temp": True, "worker": True, "job": 1, "kind": "work", "runtime": "claude", "state": "working", "hiredAt": at(30), "task": "Make the login form accept long emails"},
@@ -182,9 +182,9 @@ class JobsFloor(Floor):
         run = {j["id"]: j for j in b["running"]}
         self.assertEqual(sorted(run), [1, 13])
         j = run[1]; self.assertEqual((j["label"], j["kind"], j["worker"], j["started_at"]), ("Fix login bug", "work", "j1-dev", at(30)))
-        self.assertEqual((j["spent_s"], j["time_limit_s"], j["spent_usd"], j["spend_limit_usd"]), (1800, 7200, 3.5, 15))
+        self.assertEqual((j["spent_s"], j["time_limit_s"], j["spent_usd"]), (1800, 7200, 3.5)); self.assertNotIn("spend_limit_usd", j, "what a job spends is shown, never capped")
         j = run[13]; self.assertEqual((j["label"], j["kind"], j["worker"], j["of"]), ("Check dark mode", "check", "j13-dev", "Add dark mode"))
-        self.assertEqual((j["spent_s"], j["time_limit_s"], j["spent_usd"], j["spend_limit_usd"]), (300, 600, 0.4, 2))
+        self.assertEqual((j["spent_s"], j["time_limit_s"], j["spent_usd"]), (300, 600, 0.4))
         self.assertEqual([(j["id"], j["label"]) for j in b["ready"]], [(2, "Tidy the docs"), (4, "Sweep part one")])
         self.assertEqual([j["label"] for j in b["drafts"]], ["Maybe one day"])
         # waiting: why each one waits

@@ -30,7 +30,7 @@ class Worker(JF.Jobs):
         out = self.start(i, "--dry", ok=True).stdout
         for want in ("nothing started (--dry)", "hc run --bg --no-parent --name j1-acme", "--append-system-prompt", "--session-id",
                      "Goal: Users land on the dashboard after signing in", "Why: Today they land on a blank page and write to support",
-                     "- Signing in opens the dashboard", "- The blank page is gone", "2 h of work and $15.00 for the whole job", "Pace: quick.",
+                     "- Signing in opens the dashboard", "- The blank page is gone", "2 h of work for the whole job", "There is no limit on what the job spends", "Pace: quick.",
                      "Repo: acme/app", "Card: ACM-7", "~/.omniloy-acme/jobs.db", "say so on the board", "then stop"):
             self.assertIn(want, out.replace(self.H, "~"))
         self.assertNotIn("--agent", out); self.assertNotIn("--keep", out)
@@ -93,7 +93,7 @@ class Worker(JF.Jobs):
         self.assertEqual(y[y.index("--model") + 1], "claude-haiku-5-5"); self.assertEqual(y[y.index("--effort") + 1], "low")
         z = self.argv(c); self.assertEqual(z[2], f"{self.T}/claude-b"); self.assertEqual(z[z.index("--model") + 1], "claude-opus-5-5"); self.assertNotIn("--effort", z)
         self.assertEqual([(r["runtime"], r["model"]) for r in self.runs()], [("claude", "claude-sonnet-5-5"), ("claude-b", "claude-haiku-5-5"), ("claude-b", "claude-opus-5-5")])
-        self.assertIn("1 h of work and $8.00", z[-1], "a check's limits are the floor's for checks")
+        self.assertIn("1 h of work for the whole job", z[-1], "a check's time limit is the floor's for checks"); self.assertNotIn("$", z[-1].split("Limits:")[1].split("\n")[0])
         # what the lead set on the board (`rules`: model:work, model:check) comes before the floor's file, and after the job's own
         self.sql("INSERT INTO rules(key, value, at, said) VALUES ('model:work', 'sonnet', '2026-03-02T10:00:00', 'sonnet or haiku only'), ('model:check', 'haiku', '2026-03-02T10:00:00', 'sonnet or haiku only')")
         d, e, f = self.add("by the rule"), self.add("its own still wins", model="claude-haiku-5-5"), self.add("check by the rule", kind="check", parent=a)
@@ -110,7 +110,7 @@ class Worker(JF.Jobs):
         self.assertEqual(a[2:5], [f"{self.T}/codex", "-C", self.D]); self.assertEqual(len(a), 6)
         self.assertTrue(a[5].startswith("The house rules of this floor:\n\n# House rules"), a[5][:80])
         self.assertIn("THE-RULES-MARKER", a[5]); self.assertIn("Goal: Users land on the dashboard", a[5])
-        self.assertIn("only the time limit is enforced", a[5]); self.assertLess(a[5].index("THE-RULES-MARKER"), a[5].index("Goal:"))
+        self.assertIn("There is no limit on what the job spends", a[5]); self.assertLess(a[5].index("THE-RULES-MARKER"), a[5].index("Goal:"))
         self.assertNotIn("--append-system-prompt", a); self.assertNotIn("--session-id", a)
         self.assertEqual(self.runs(i)[0]["session"], "", "no transcript to read what it spends")
 
@@ -130,7 +130,7 @@ class Worker(JF.Jobs):
         self.start(c, ok=True); m = self.first(c)
         for want in ('You are the check on job 1 of the Acme floor: "fix login"', "your own job is 2", "Goal: Users land on the dashboard after signing in", "- Signing in opens the dashboard",
                      "Pull request: https://example.test/acme/app/pull/4", "The redirect lives in routes/session.py", "fail: The blank page still shows on Safari", "never fixes what it judges",
-                     "a pass goes to __OWNER__, who approves and merges. You do not merge.", "1 h of work and $8.00",
+                     "a pass goes to __OWNER__, who approves and merges. You do not merge.", "1 h of work for the whole job",
                      "INSERT INTO finished(job, at, verdict, summary, pr, commit_sha, evidence) VALUES (1, now(), :1, :2, 'https://example.test/acme/app/pull/4', :3, :4); UPDATE jobs SET state = 'done', result = :2 WHERE id = 2"):
             self.assertIn(want, m)
         self.assertNotIn("Judge job 1", m, "the judged job's goal, not the check job's own")

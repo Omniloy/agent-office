@@ -125,7 +125,7 @@ body.embed #jobs { display: none !important; }`;
     for (const j of b.running) {
       const a = agentOf(j.worker);
       parts.push(`<div class="jr"><div class="t"><b>${esc(j.label)}</b><span class="k">${j.kind === 'check' ? `check${j.of ? ` of ${esc(j.of)}` : ''}` : 'work'}</span>${j.worker ? `<code>${esc(j.worker)}</code>` : ''}<span class="k">${hm(j.started_at) ? `since ${hm(j.started_at)}` : ''}</span><span class="sp"></span>${a ? `<button type="button" data-desk="${esc(a.slug)}">Go to its desk</button>` : ''}${prLink(j.pr)}${cancelBtn(j.id)}</div>
-        <div class="use"><div><div class="l"><span>Time</span><span>${of(j.spent_s, j.time_limit_s, dur)}</span></div>${bar(pct(j.spent_s, j.time_limit_s))}</div><div><div class="l"><span>Money</span><span>${of(j.spent_usd, j.spend_limit_usd, usd)}</span></div>${bar(pct(j.spent_usd, j.spend_limit_usd))}</div></div></div>`);
+        <div class="use"><div><div class="l"><span>Time</span><span>${of(j.spent_s, j.time_limit_s, dur)}</span></div>${bar(pct(j.spent_s, j.time_limit_s))}</div><div><div class="l"><span>Spent</span><span><b>${usd(j.spent_usd)}</b></span></div></div></div></div>`);
     }
 
     const ready = [...b.ready, ...(b.drafts || []).map((j) => ({ ...j, draft: true }))];

@@ -177,17 +177,17 @@ class Starter(JF.Jobs):
 
     # ---------------------------------------------------------------- limits
     def test_the_limit_messages_go_out_once_each_and_the_stop_comes_after_the_grace(self):
-        i = self.add(time_limit_s=1000, spend_limit_usd=0); self.once(); w = "j1-acme"
-        self.assertIn("16 min of work and no limit on spending", self.runs_started()[w][-1])
+        i = self.add(time_limit_s=1000); self.once(); w = "j1-acme"
+        self.assertIn("16 min of work for the whole job", self.runs_started()[w][-1]); self.assertIn("There is no limit on what the job spends", self.runs_started()[w][-1])
         self.tick(400); self.once(); self.assertEqual(self.typed(w), [])
         self.tick(100); self.once(); self.once()
-        self.assertEqual(len(self.typed(w)), 1); self.assertIn("Job 1 has used half of its limits: 8 min of 16 min and $0.00.", self.typed(w)[0])
+        self.assertEqual(len(self.typed(w)), 1); self.assertIn("Job 1 has used half of its time: 8 min of 16 min.", self.typed(w)[0]); self.assertNotIn("$", self.typed(w)[0])
         self.tick(300); self.once(); self.once()
-        self.assertEqual(len(self.typed(w)), 2); self.assertIn("has used 80% of its limits: 13 min of 16 min", self.typed(w)[1])
+        self.assertEqual(len(self.typed(w)), 2); self.assertIn("has used 80% of its time: 13 min of 16 min", self.typed(w)[1])
         self.tick(200); self.once(); self.once()
-        self.assertEqual(len(self.typed(w)), 3); self.assertIn("has used all of its limits: 16 min of 16 min", self.typed(w)[2]); self.assertIn("In five minutes this session is stopped", self.typed(w)[2])
+        self.assertEqual(len(self.typed(w)), 3); self.assertIn("has used all of its time: 16 min of 16 min", self.typed(w)[2]); self.assertIn("In five minutes this session is stopped", self.typed(w)[2])
         self.tick(299); self.once(); self.assertEqual(self.state(i), "running"); self.assertTrue(self.live(w)); self.assertEqual(self.kills(), [])
-        self.tick(1); out = self.once(); self.assertIn("stopped at its limit", out)
+        self.tick(1); out = self.once(); self.assertIn("stopped at its time limit", out)
         self.assertEqual(self.kills(), [w]); self.assertNotIn(w, self.terms())
         j = self.job(i); self.assertEqual((j["state"], j["worker"], j["spent_s"]), ("waiting", "", 1300)); q, = self.questions(i)
         self.assertEqual((q["kind"], q["options"]), ("limit", "Same again|Cancel")); self.assertIn("21 min of 16 min", q["text"])
@@ -208,22 +208,29 @@ class Starter(JF.Jobs):
         k = self.add("used up")
         self.sql("INSERT INTO runs(job, worker, started_at, ended_at, ended_why) VALUES (:1, :2, :3, :4, 'checking')", k, self.name(k), self.at(8000), self.at(100))
         self.once(); self.assertEqual(self.state(k), "waiting"); q, = self.questions(k)
-        self.assertEqual(q["kind"], "limit"); self.assertIn("at its limit before its next worker starts", q["text"]); self.assertEqual(len(self.calls("run")), 1)
+        self.assertEqual(q["kind"], "limit"); self.assertIn("at its time limit before its next worker starts", q["text"]); self.assertEqual(len(self.calls("run")), 1)
+
+    def test_no_amount_spent_stops_a_job_or_asks_anyone(self):
+        i = self.add("costs a fortune"); self.once(); r, = self.runs()
+        self.spend(r, 950.0); self.tick(120); out = self.once()
+        j = self.job(i); self.assertEqual((j["state"], j["spent_usd"]), ("running", 950.0)); self.assertEqual(self.typed("j1-acme"), [])
+        self.assertEqual(self.questions(i), []); self.assertNotIn("limit", out); self.assertNotIn("spend_limit_usd", " ".join(j.keys()))
+        self.assertNotIn("spend_limit_usd", open(f"{JF.ROOT}/teams/jobs/team.json").read(), "a new floor is not given a money limit either")
 
     def test_spend_is_read_from_the_sessions_transcript_on_its_own_account(self):
-        a, b, c = self.add("on the first account", spend_limit_usd=10), self.add("on the second", runtime="claude-b"), self.add("not claude", runtime="codex")
+        a, b, c = self.add("on the first account"), self.add("on the second", runtime="claude-b"), self.add("not claude", runtime="codex")
         self.once(); ra, rb, rc = self.runs()
         self.spend(ra, 5.5); self.spend(rb, 3.0, cfg=self.cc2); self.tick(60); self.once()
         self.assertEqual([self.job(x)["spent_usd"] for x in (a, b, c)], [5.5, 3.0, 0]); self.assertEqual([r["spent_usd"] for r in self.runs()], [5.5, 3.0, 0])
-        self.assertEqual(len(self.typed("j1-acme")), 1); self.assertIn("half of its limits: 1 min of 2 h and $5.50 of $10.00", self.typed("j1-acme")[0])
+        self.assertEqual(self.typed("j1-acme"), [], "what a job spends is counted; nobody is told about it")
         self.assertEqual(self.typed("j2-acme"), []); self.assertEqual(self.job(a)["spent_s"], 60)
         self.spend(ra, 6.0, helper=2.5); self.tick(60); self.once()   # its helpers' own transcripts count
-        self.assertEqual(self.job(a)["spent_usd"], 8.5); self.assertIn("80% of its limits: 2 min of 2 h and $8.50 of $10.00", self.typed("j1-acme")[1])
+        self.assertEqual(self.job(a)["spent_usd"], 8.5); self.assertEqual(self.typed("j1-acme"), [])
         self.assertIn("workers have spent $11.50 today", self.jobs("ls", "--floor", self.D).stdout)
         out = self.starter("status", ok=True).stdout
         self.assertIn("not running, but passes are being made", out)   # `once` made one a moment ago: the jobs do move, and status says so
         os.utime(f"{self.H}/.omniloy-team/starter.pass.lock", (time.time() - 900,) * 2); out = self.starter("status", ok=True).stdout
-        for want in ("NOT RUNNING (the last pass was 15 min ago)", "Acme (~/.omniloy-acme): 3 of 12 workers open; spent today by workers $11.50 of $150.00; 3 running", "j1-acme", "2 min of 2 h and $8.50 of $10.00"):
+        for want in ("NOT RUNNING (the last pass was 15 min ago)", "Acme (~/.omniloy-acme): 3 of 12 workers open; spent today by workers $11.50 of $150.00; 3 running", "j1-acme", "2 min of 2 h, $8.50 spent"):
             self.assertIn(want, out.replace(self.H, "~"))
 
     def test_an_idle_worker_is_reminded_once_and_a_stuck_one_is_a_problem(self):
@@ -307,7 +314,7 @@ class Starter(JF.Jobs):
         before = self.dump()
         out = self.once("--dry")
         self.assertEqual(self.dump(), before, "no row, no file, no terminal, no message")
-        for want in ("dry: end the terminal j1-acme", 'dry: job 1 "runs past its limit": stopped at its limit', 'dry: job 2 "gets cancelled" is cancelled: its worker j2-acme was closed',
+        for want in ("dry: end the terminal j1-acme", 'dry: job 1 "runs past its limit": stopped at its time limit', 'dry: job 2 "gets cancelled" is cancelled: its worker j2-acme was closed',
                      'dry: job 3 "is approved" is to be checked', 'dry: start the worker j4-acme for job 4 "up next"', 'dry: job 5 "waits no more" has its answers', "dry: tell lea: It is time for your daily restart",
                      'dry: job 7 "has a question" still has an open question'):
             self.assertIn(want, out)
