@@ -17,7 +17,7 @@ import path from 'node:path';
 
 const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
 const readBody = (req, max = 64_000) => new Promise((resolve, reject) => {
-  let s = ''; req.on('data', (c) => { s += c; if (s.length > max) { reject(new Error('too large')); req.destroy(); } });
+  let s = ''; req.setEncoding('utf8'); req.on('data', (c) => { s += c; if (s.length > max) { reject(new Error('too large')); req.destroy(); } });
   req.on('end', () => { try { resolve(JSON.parse(s || '{}')); } catch { reject(new Error('bad json')); } });
   req.on('error', reject);
 });
@@ -108,7 +108,7 @@ function write(db, cmd, b, owner) {
   if (cmd === 'answer') {
     const id = idOf(b.question), answer = text(b.answer, 4000);
     if (!id) return [400, { error: 'question is the number of the question.' }];
-    if (!answer) return [400, { error: 'The answer is empty or too long.' }];
+    if (!answer) return [400, { error: typeof b.answer === 'string' && b.answer.trim().length > 4000 ? 'The answer is too long: 4,000 characters is the most.' : 'The answer is empty, or is not plain text.' }];
     const r = db.prepare('UPDATE questions SET answer = ?, answered_at = ?, answered_by = ? WHERE id = ? AND answer IS NULL').run(answer, now, owner, id);
     if (r.changes) return [200, { ok: true, question: id, answer, answered_at: now }];
     const q = db.prepare('SELECT answer, answered_at, answered_by FROM questions WHERE id = ?').get(id);
