@@ -91,8 +91,8 @@ KIND_ROLES = {"engineering": [("Product lead", "lead"), ("Development", "develop
               "custom": [("Lead", "lead"), ("Specialist", ""), ("Reviewer", "verification")]}
 # The "jobs" block of a jobs floor's team.json, as docs/jobs.md gives it (teams/jobs/team.json's own, when it has one)
 JOBS_SETTINGS = {"ceiling": 12,
-                 "defaults": {"time_limit_s": 7200, "spend_limit_usd": 15, "runtime": "claude", "model": "", "effort": ""},
-                 "check": {"time_limit_s": 3600, "spend_limit_usd": 8, "runtime": "claude", "model": "", "effort": ""},
+                 "defaults": {"time_limit_s": 7200, "runtime": "claude", "model": "", "effort": ""},
+                 "check": {"time_limit_s": 3600, "runtime": "claude", "model": "", "effort": ""},
                  "leadRestartAt": "05:00"}
 # Every name the builder makes up is English. A person: a first name and a surname, one from each list. A computer (a
 # floor whose agents are drawn as machines): a made-up word and a number, like Vanta-3: short, plainly a machine,

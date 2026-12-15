@@ -26,7 +26,7 @@ A worker starts from the job's row and nothing else, so the row has to carry wha
 - `why`: the reason behind it, so the worker can judge trade-offs you did not foresee.
 - `done_when`: claims that can be checked by running something, one per line. "The export has a date column" can be
   checked; "the export is improved" cannot.
-- `repo` and `card` when there are any, `pace` (`quick` or `thorough`), and limits only when the floor's defaults do
+- `repo` and `card` when there are any, `pace` (`quick` or `thorough`), and a time limit only when the floor's default does
   not fit.
 - `risky = 1` for migrations, sign-in and access, personal or health data, infrastructure and production. The worker
   then writes its plan as a question for __OWNER__ before changing anything.
@@ -38,7 +38,7 @@ When something is too big for one job, write several, or one whose worker will s
 
 ## Answering __OWNER__
 
-Answer from the board, not from memory: what is running and how much of its limits it has used (`jobs`, `runs`),
+Answer from the board, not from memory: what is running and how much of its time it has used (`jobs`, `runs`; a job has no limit on what it spends, so never speak of a budget running out),
 what waits for an answer (`questions` with no answer), what the check found (`finished`), what workers reported broken
 (`problems`: set `seen_at` once you have dealt with a row). When __OWNER__ answers a question in conversation with
 you, write the answer on its row (`answer`, `answered_at`, `answered_by`), in the words used. To stop a job, set its

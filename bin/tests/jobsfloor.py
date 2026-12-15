@@ -75,8 +75,8 @@ class Jobs(unittest.TestCase):
         put(f"{self.T}/codex", "#!/bin/sh\n", 0o755)
         self.team = {"name": "Acme", "lead": "lea", "tabPrefix": "acme-", "mode": "jobs", "shape": "person",
                      "jobs": {"ceiling": 12, "dailyBudgetUsd": 150, "leadRestartAt": "",
-                              "defaults": {"time_limit_s": 7200, "spend_limit_usd": 15, "runtime": "claude", "model": "", "effort": ""},
-                              "check": {"time_limit_s": 3600, "spend_limit_usd": 8, "runtime": "claude", "model": "", "effort": ""}},
+                              "defaults": {"time_limit_s": 7200, "runtime": "claude", "model": "", "effort": ""},
+                              "check": {"time_limit_s": 3600, "runtime": "claude", "model": "", "effort": ""}},
                      "runtimes": {"claude": {"argv": [f"{self.T}/claude", "--agent", "{slug}"]},
                                   "claude-b": {"argv": [f"{self.T}/claude-b", "--agent", "{slug}"]},
                                   "codex": {"argv": [f"{self.T}/codex", "-C", "{teamDir}"], "promptFromFile": True},

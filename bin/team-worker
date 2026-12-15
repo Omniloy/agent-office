@@ -144,13 +144,12 @@ def message(d, t, db, job, name, claude=True):
     subject = db.execute("SELECT * FROM jobs WHERE id = ?", (job["parent"],)).fetchone() if check else job
     if subject is None: raise Problem(f'job {job["id"]} is a check with no job to judge (its parent)')
     rules_at, _ = floor_text(d, "RULES.md"); _, tpl = floor_text(d, "check.md" if check else "worker.md")
-    lt, lm = J.limits(job, cfg)
-    lim = (f"{J.span(lt)} of work" if lt > 0 else "no limit on time") + " and " + (f"{J.usd(lm)}" if lm > 0 else "no limit on spending") + " for the whole job"
-    lim += f'; so far it has used {J.span(job["spent_s"])} and {J.usd(job["spent_usd"])}.'
-    if lt > 0 or lm > 0:
+    lt = J.time_limit(job, cfg)
+    lim = (f"{J.span(lt)} of work for the whole job" if lt > 0 else "no limit on time") + f'; so far it has used {J.span(job["spent_s"])}.'
+    if lt > 0:
         lim += (f" You are told at half, at 80% and at the limit. Five minutes after the limit this session is stopped and {OWNER} is asked whether to go on, "
                 "so if the job will not fit, split it or say so early.")
-    if not claude and lm > 0: lim += " On this runtime what a session spends cannot be read, so only the time limit is enforced."
+    lim += " There is no limit on what the job spends: nobody is asked about money and nothing stops for it."
     pace = {"quick": "quick. Take the fastest sound route and leave polish out.",
             "thorough": "thorough. Take the time to get it right and to see each claim hold by running the real thing."}.get(job["pace"], str(job["pace"]))
     facts = [f"Repo: {subject['repo']}" if subject["repo"] else "", f"Card: {subject['card']}" if subject["card"] else "",

@@ -46,12 +46,12 @@ floor, in this order:
   5. The floor's temps.json gets exactly one "worker": true entry per open worker (other entries are not touched), the
      lead's daily restart is looked at, and queued messages for the floor's workers and lead are typed in.
 
-Limits. A job may use `time_limit_s` and `spend_limit_usd` over all its runs (its own columns, else the floor's
-`jobs.defaults`, or `jobs.check` for a check). The worker is told once at half, once at 80% and once at the limit how
-much the job has used, whichever of time and money is further along. Five minutes after the limit message its terminal
-is stopped, the job is `waiting` and a `limit` question with the options `Same again|Cancel` is open. Spend is what the
-session's transcript says at API list prices (team-usage's table): Claude runtimes only, wherever that account keeps
-its conversations. On any other runtime, and for a model with no listed price, only the time limit holds.
+Limits. A job may use `time_limit_s` of work over all its runs (its own column, else the floor's `jobs.defaults`,
+or `jobs.check` for a check). The worker is told once at half, once at 80% and once at the limit how much time the job
+has used. Five minutes after the limit message its terminal is stopped, the job is `waiting` and a `limit` question
+with the options `Same again|Cancel` is open. There is no limit on what a job spends: spend is only counted and shown,
+as the session's transcript says it at API list prices (team-usage's table), on Claude runtimes, wherever that account
+keeps its conversations.
 Two things beyond the table, each once per worker: a worker idle for ten minutes while its job is still `running` is
 reminded to say on the board where the job stands, and one stuck that long on a question in its terminal (nobody
 answers there) is written in `problems`.
@@ -186,12 +186,12 @@ def totals(F, job_id):
     F.w("UPDATE jobs SET spent_s = ?, spent_usd = ? WHERE id = ? AND (spent_s != ? OR spent_usd != ?)", s, usd, job_id, s, usd)
     return s, usd
 def used_text(F, j, s, usd):
-    lt, lm = J.limits(j, F.cfg)
-    return f"{J.span(s)}" + (f" of {J.span(lt)}" if lt > 0 else "") + f" and {J.usd(usd)}" + (f" of {J.usd(lm)}" if lm > 0 else "")
+    lt = J.time_limit(j, F.cfg)
+    return f"{J.span(s)}" + (f" of {J.span(lt)}" if lt > 0 else "")
 def over(F, j, s, usd):
-    """How far along its limits a job is: 1.0 is the limit, on whichever of time and money is further."""
-    lt, lm = J.limits(j, F.cfg)
-    return max(s / lt if lt > 0 else 0, usd / lm if lm > 0 else 0)
+    """How far along its time limit a job is: 1.0 is the limit. Money is counted, never a limit."""
+    lt = J.time_limit(j, F.cfg)
+    return s / lt if lt > 0 else 0
 
 # ---------------------------------------------------------------- terminals
 def idle_for(F, term, since):
@@ -249,14 +249,14 @@ def held(F, run, j, term, m):
         m["told"] = [k for k, at, _ in STEPS if before >= at and k != "limit"]; F.mset(f"run:{run['id']}", m)
     if "limit" in m["told"]:
         if F.now - J.ts(m.get("limit_at")) < GRACE or not stop(F, run): return
-        lt, lm = J.limits(j, F.cfg)
+        lt = J.time_limit(j, F.cfg)
         with F.tx():
             if F.w("UPDATE jobs SET state = 'waiting', worker = '' WHERE id = ? AND state = 'running' AND worker = ?", j["id"], name) == 1:
-                F.ask(j["id"], "limit", f'"{j["label"]}" reached its limit: it has used {used_text(F, j, s, usd)}. Its worker was stopped; the notes say where '
+                F.ask(j["id"], "limit", f'"{j["label"]}" reached its time limit: it has used {used_text(F, j, s, usd)}. Its worker was stopped; the notes say where '
                                         "things stand. Give it the same again, or cancel it?", "Same again|Cancel")
-                jm = F.mget(f"job:{j['id']}", {}); jm.setdefault("unit", [lt, lm]); F.mset(f"job:{j['id']}", jm)
+                jm = F.mget(f"job:{j['id']}", {}); jm.setdefault("unit", [lt]); F.mset(f"job:{j['id']}", jm)
             close_run(F, run, "limit")
-        F.say(f"{called(j)}: stopped at its limit ({used_text(F, j, s, usd)}); {OWNER} is asked")
+        F.say(f"{called(j)}: stopped at its time limit ({used_text(F, j, s, usd)}); {OWNER} is asked")
         return
     frac = over(F, j, s, usd); step = next((k for k, at, _ in reversed(STEPS) if frac >= at), None)
     if step and step not in m["told"]:
@@ -265,7 +265,7 @@ def held(F, run, j, term, m):
                 "80": "Start wrapping up: write the notes the next worker would need.",
                 "limit": f"In five minutes this session is stopped and {OWNER} is asked whether to go on. Write a note now saying where things stand and what is left, "
                          "and if the work is finished, say so on the board."}[step]
-        F.send(name, f'Job {j["id"]} has used {word} of its limits: {used_text(F, j, s, usd)}. {tail}')
+        F.send(name, f'Job {j["id"]} has used {word} of its time: {used_text(F, j, s, usd)}. {tail}')
         m["told"] = [k for k, at, _ in STEPS if frac >= at]
         if step == "limit": m["limit_at"] = F.at
         F.mset(f"run:{run['id']}", m)
@@ -399,8 +399,8 @@ def waiting(F):
                 end(F, j, "cancelled", f'Cancelled by {no["answered_by"] or "the owner"}, in answer to: {cut(no["text"], 200)}', "waiting")
                 F.say(f"{called(j)} was cancelled by the answer to a question"); continue
             if any(q["kind"] == "limit" for q in new):   # the same again, on top of whatever it has used
-                s, usd = totals(F, j["id"]); lt, lm = J.limits(j, F.cfg); ut, um = m.get("unit") or [lt, lm]
-                F.w("UPDATE jobs SET time_limit_s = ?, spend_limit_usd = ? WHERE id = ?", int(max(lt, s) + ut) if lt > 0 else j["time_limit_s"], round(max(lm, usd) + um, 2) if lm > 0 else j["spend_limit_usd"], j["id"])
+                s, _ = totals(F, j["id"]); lt = J.time_limit(j, F.cfg); ut = (m.get("unit") or [lt])[0]
+                if lt > 0: F.w("UPDATE jobs SET time_limit_s = ? WHERE id = ?", int(max(lt, s) + ut), j["id"])
             if new: m["q"] = new[-1]["id"]; F.mset(f"job:{j['id']}", m)
             F.w("UPDATE jobs SET state = 'ready', worker = '' WHERE id = ? AND state = 'waiting'", j["id"])
         F.say(f"{called(j)} has its answers and its pieces: ready again")
@@ -432,12 +432,12 @@ def starts(F):
             continue
         s, usd = totals(F, j["id"])
         if over(F, j, s, usd) >= 1:
-            lt, lm = J.limits(j, F.cfg)
+            lt = J.time_limit(j, F.cfg)
             with F.tx():
                 if F.w("UPDATE jobs SET state = 'waiting' WHERE id = ? AND state = 'ready'", j["id"]) == 1:
-                    F.ask(j["id"], "limit", f'"{j["label"]}" is at its limit before its next worker starts: it has used {used_text(F, j, s, usd)}. Give it the same again, or cancel it?', "Same again|Cancel")
-                    jm = F.mget(f"job:{j['id']}", {}); jm.setdefault("unit", [lt, lm]); F.mset(f"job:{j['id']}", jm)
-            F.say(f"{called(j)} is at its limit ({used_text(F, j, s, usd)}); {OWNER} is asked"); continue
+                    F.ask(j["id"], "limit", f'"{j["label"]}" is at its time limit before its next worker starts: it has used {used_text(F, j, s, usd)}. Give it the same again, or cancel it?', "Same again|Cancel")
+                    jm = F.mget(f"job:{j['id']}", {}); jm.setdefault("unit", [lt]); F.mset(f"job:{j['id']}", jm)
+            F.say(f"{called(j)} is at its time limit ({used_text(F, j, s, usd)}); {OWNER} is asked"); continue
         if n >= ceiling:
             F.say(f"{ceiling} workers are open (the ceiling): {called(j)} and any after it wait"); break
         name = W.worker_name(j["id"], F.key)
@@ -602,7 +602,7 @@ def status():
               + (", ".join(f"{by[s]} {s}" for s in J.OPEN + J.ENDED if by.get(s)) or "no jobs"))
         for r in runs:
             j = F.job(r["job"]); term = terms.get(r["worker"])
-            print(f'  {r["worker"]:14} {called(j)} ({j["kind"]}, {j["state"]}) on {r["runtime"]}: {used_text(F, j, j["spent_s"], j["spent_usd"])}; '
+            print(f'  {r["worker"]:14} {called(j)} ({j["kind"]}, {j["state"]}) on {r["runtime"]}: {used_text(F, j, j["spent_s"], j["spent_usd"])}, {J.usd(j["spent_usd"])} spent; '
                   f'terminal {W.status(term) or "no status" if W.live(term) else "not open"}')
         st = F.mget("lead", {}); at = F.cfg.get("leadRestartAt")
         if at: print(f'  lead {t.get("lead")}: daily restart at {at}' + (f'; today: {"done" if st.get("done") else "asked for the summary of " + str(st.get("for"))}' if st.get("day") == today else ""))

@@ -46,7 +46,7 @@ async function open(teamDir) {
 // for a check); null when neither says. Today's spend: what the runs started today have spent.
 export function readBoard(db, team, now = boardNow()) {
   const J = (team && team.jobs) || {}, today = now.slice(0, 10), all = (sql, ...a) => db.prepare(sql).all(...a);
-  const limits = (j) => { const d = (j.kind === 'check' ? J.check : J.defaults) || {}; return { time_limit_s: num(j.time_limit_s) ?? num(d.time_limit_s), spend_limit_usd: num(j.spend_limit_usd) ?? num(d.spend_limit_usd) }; };
+  const limits = (j) => { const d = (j.kind === 'check' ? J.check : J.defaults) || {}; return { time_limit_s: num(j.time_limit_s) ?? num(d.time_limit_s) }; }; // time is the only limit; what a job spends is shown, never capped
   const labelOf = (id) => (id == null ? '' : (db.prepare('SELECT label FROM jobs WHERE id = ?').get(id) || {}).label || '');
   const questions = all(`SELECT q.id, q.job, q.at, q.by, q.kind, q.text, q.options, j.label, j.pr, j.state FROM questions q LEFT JOIN jobs j ON j.id = q.job
     WHERE q.answer IS NULL AND (j.id IS NULL OR j.state NOT IN (${list(ENDED)})) ORDER BY q.at, q.id LIMIT 200`)

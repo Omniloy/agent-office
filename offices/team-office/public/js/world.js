@@ -10,6 +10,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { CopyShader } from 'three/addons/shaders/CopyShader.js';
 import { themeById, DEFAULT_THEME } from './themes/index.js';
+import { drawTypeIcon } from './typeicons.js';
 import { rect, route, freeSpot as freeOf } from './paths.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildProps } from './props.js';
@@ -347,8 +348,9 @@ export function createWorld(sceneEl, labelsEl, { onSelect, format, onBoard, them
       const [bg, fg] = TONE[tone] || TONE.idle;
       g.fillStyle = bg; g.beginPath(); g.roundRect(x, y, w, 102, 10); g.fill();
       if (M.selected === t.key) { g.strokeStyle = '#7c9cff'; g.lineWidth = 5; g.stroke(); }
-      g.fillStyle = '#1f2433'; g.font = '700 21px Menlo, monospace'; g.fillText(t.key, x + 10, y + 22);
-      const kw = g.measureText(t.key).width;
+      const iw = t.type ? drawTypeIcon(g, t.type, x + 11, y + 5, 21) + 6 : 0; // what kind of ticket: the icon Jira gives it (typeicons.js)
+      g.fillStyle = '#1f2433'; g.font = '700 21px Menlo, monospace'; g.fillText(t.key, x + 10 + iw, y + 22);
+      const kw = g.measureText(t.key).width + iw;
       const st = t.step && t.step.label ? t.step : null; // the coarse step from Jira (steps.mjs); an unknown status comes raw
       const tag = t.tag != null ? t.tag : tone === 'approval' ? 'your approval' : tone === 'waiting' ? 'waiting' : tone === 'caught' ? '⚡ stopped' : tone === 'working' ? 'working' : st ? st.label : (t.status || '');
       g.fillStyle = fg; g.font = '19px system-ui'; g.textAlign = 'right'; g.fillText(fit(tag, w - 36 - kw), x + w - 10, y + 22); g.textAlign = 'left';

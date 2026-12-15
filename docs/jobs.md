@@ -30,8 +30,8 @@ changes a floor that does not set it.
   "shape": "person",
   "jobs": {
     "ceiling": 12,
-    "defaults": { "time_limit_s": 7200, "spend_limit_usd": 15, "runtime": "claude", "model": "", "effort": "" },
-    "check":    { "time_limit_s": 3600, "spend_limit_usd": 8,  "runtime": "claude", "model": "", "effort": "" },
+    "defaults": { "time_limit_s": 7200, "runtime": "claude", "model": "", "effort": "" },
+    "check":    { "time_limit_s": 3600, "runtime": "claude", "model": "", "effort": "" },
     "leadRestartAt": "05:00"
   }
 }
@@ -41,7 +41,8 @@ changes a floor that does not set it.
   workers as there are ready jobs, up to it.
 - `dailyBudgetUsd` (optional, not set by default: a floor has no cap on a day's spend unless it sets one, for example
   `"dailyBudgetUsd": 150`): the starter starts no new worker once the day's spend on the floor reaches it, and says so
-  once in `problems`. Each job keeps its own limits either way.
+  once in `problems`. A job has a limit on time only (`time_limit_s`); what it spends is counted and shown, never
+  capped.
 - `defaults` / `check`: what a job gets when its own columns are empty. `runtime` is a key of `team.json` `runtimes`.
 - `leadRestartAt`: local time at which the lead is restarted fresh (see "The lead").
 - `shape`: how agents of this floor are drawn in the office, `person` or `computer`. A persona may set its own `shape`.
@@ -72,7 +73,7 @@ CREATE TABLE jobs (
   risky INTEGER NOT NULL DEFAULT 0,    -- 1: the worker asks __OWNER__ with its plan before changing anything
   pace TEXT NOT NULL DEFAULT 'thorough', -- quick | thorough
   runtime TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT '',
-  time_limit_s INTEGER, spend_limit_usd REAL,      -- NULL: the floor's default
+  time_limit_s INTEGER,                            -- NULL: the floor's default. There is no limit on what a job spends.
   spent_usd REAL NOT NULL DEFAULT 0, spent_s INTEGER NOT NULL DEFAULT 0,  -- kept by the starter, over all runs
   worker TEXT NOT NULL DEFAULT '',     -- the terminal name of the worker on it now
   attempts INTEGER NOT NULL DEFAULT 0, -- times a worker was started on it
@@ -161,11 +162,11 @@ Each pass, per floor: close what has ended, move states as the table above says,
 enforce limits, then start a worker for each ready job, oldest first, while the floor is under `ceiling` and,
 when it sets one, `dailyBudgetUsd`.
 
-- **Limits a worker can see.** The worker's first message states its time and spending limits. The starter tells the
-  worker once at half, once at 80% and once at the limit how much time and money the job has used. Five minutes after
-  the limit message it stops the terminal, sets the job `waiting` and opens a `limit` question with the options
-  `Same again|Cancel`. Spend is read from the session's transcript for Claude runtimes; for other runtimes only the
-  time limit applies.
+- **A limit a worker can see: time, never money.** The worker's first message states its time limit and that there is
+  no limit on what the job spends. The starter tells the worker once at half, once at 80% and once at the limit how
+  much time the job has used. Five minutes after the limit message it stops the terminal, sets the job `waiting` and
+  opens a `limit` question with the options `Same again|Cancel`. Spend is read from the session's transcript for
+  Claude runtimes and only shown (the Board, `team-jobs ls`): nobody is stopped or asked because of it.
 - **A worker's terminal** is named `j<id>-<floor key>` and is closed by the starter once its job is no longer
   `running` and the terminal has been idle for a minute.
 - **The office sees workers** through `<floor>/temps.json`, where the starter keeps one entry per live worker:
@@ -212,7 +213,7 @@ room has the clients wall). The board's server side is one file, `jobs-api.mjs`,
 - Workers appear in the room while they run, shown with their job label, and leave it when their job ends. The lead
   keeps its name, has the first desk and stands out; the other standing agents keep their names, roles and desks after
   it; the workers come after them.
-- A **Board** tab (jobs floors only) shows: waiting for the owner, running (time and spend against the limit), ready,
+- A **Board** tab (jobs floors only) shows: waiting for the owner, running (time against its limit, and what it has spent), ready,
   finished today, problems. Its button carries the number of questions waiting for the owner. While it is there, the
   button that zooms to the wall is called Cards (team office) or Wall (business office).
 - The wall board in the room (team office; its zoomed view is the Cards button) shows the board the floor tracks **by
@@ -222,6 +223,9 @@ room has the clients wall). The board's server side is one file, `jobs-api.mjs`,
   status, with the board column's name over them, so a board of "To Do / In Progress / Done" still shows what is in
   each status. A column of finished statuses shows the 12 cards changed last and the count of all. A classic floor
   keeps its wall by person.
+  - What kind: before its key every card carries the icon of its type, in the look Jira gives it (epic, bug, task,
+    sub-task, feature, verification, validation and so on; `public/js/typeicons.js` goes by the type's name, in
+    English or Spanish, and gives a plain mark to a type it does not know).
   - Whose cards: on a Jira board, in every column the cards assigned to __OWNER__ come first, then the ones __OWNER__
     reviews, then the rest in the board's order; the first two carry a thin edge and two words ("yours", "you
     review"). "__OWNER__" here is the account the floor's Jira sign-in belongs to, and a reviewer is any user field

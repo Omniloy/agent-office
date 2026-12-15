@@ -53,6 +53,7 @@ step "office-floor on: people who left the floor while it was off are not starte
 step "Slack drafts: Send hands the exact text to one agent, refused when nobody is free, sent and unsend, a second Send refused" python3 -W ignore bin/tests/team-draft-slack.test.py
 step "the drafts API: a Slack send answers who it was handed to" bash -c "cd offices/team-office && node --no-warnings drafts-api.test.mjs"
 step "the wall of a jobs floor: the tracked board by status (Jira board columns, local board, jobs), nobody's column, one Jira read for many polls, the reason when it fails, classic unchanged" python3 -W ignore bin/tests/office-wall.test.py
+step "the wall draws the icon of each card's type: epic, bug, task, verification and the rest" node --no-warnings --test offices/team-office/typeicons.test.mjs
 step "the wall of a jobs floor, its cache: columns six hours, cards two minutes, the last good board with its time when a read fails" node --no-warnings --test offices/team-office/wall-api.test.mjs
 step "new floor in jobs mode: mode and shape questions, one named lead, rules and lead files from teams/jobs, the board, classic unchanged" python3 -W ignore bin/tests/new-floor-jobs.test.py
 step "team-jobs-import: held cards become jobs; --dry touches nothing; a second run inserts nothing; a classic floor is refused" python3 -W ignore bin/tests/team-jobs-import.test.py
