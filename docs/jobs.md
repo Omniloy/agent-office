@@ -2,7 +2,7 @@
 
 A floor in **jobs mode** has one standing agent, the lead, and a board of jobs. A plain program (the starter) starts a
 fresh worker for each ready job. The worker does the whole job, writes notes and ends. One independent check runs on
-the finished work. __OWNER__ approves and merges as before. Nobody is hired, assigned or handed a card, and no agent
+the finished work. __OWNER__ approves; a change is merged by him, by the lead on his word, or under a merge rule of the board. Nobody is hired, assigned or handed a card, and no agent
 waits: a job that needs __OWNER__ has no worker on it until the answer arrives.
 
 Why: fixed roles made every card cross three or more agents, and sessions that never end carried their whole past into
@@ -151,7 +151,10 @@ else is SQL, by the lead and by workers, with `team-jobs sql` or `sqlite3 "$(tea
 - **Who merges.** `rules` rows with key `merge:OWNER/NAME` say it: value `owner` (the default when there is no row)
   opens an approval question; value `verified` lets a passed check count as the approval for that repo. The lead
   changes a rule only on __OWNER__'s word and writes that word in `said`. Under `verified` the check is told to merge
-  the pull request itself once every claim holds; under `owner` nobody on the floor merges.
+  the pull request itself once every claim holds, and the lead may merge there too; under `owner` no worker and no
+  check merges. In both cases the lead approves and merges a pull request when __OWNER__ tells it to: his word in the
+  conversation is the approval, and the lead then writes it on the board (`approve` on the job's approval question,
+  or the job ended as `done`).
 - **Which model.** A job's own `model` and `effort` come first. Then the `rules` rows `model:work`, `model:check`,
   `effort:work` and `effort:check`, which the lead sets on __OWNER__'s word. Then the floor's `team.json`
   (`jobs.defaults`, `jobs.check`), then the runtime's own.
@@ -226,7 +229,8 @@ The watchdog (`team-watch`) sends no nudges, check-ins or stuck-work lists to a 
 
 The lead is the floor's persona named in `team.json` `lead`, started with `team-start` as before, from
 `teams/jobs/agents/lead.md`. It writes jobs, answers __OWNER__ from the board and changes `rules` on __OWNER__'s word.
-It does not assign, approve plans or start workers. The starter tells it what happens on the board (see "The lead is
+It approves and merges a pull request when __OWNER__ says so, or under a merge rule. It does not assign or start
+workers, and approves nothing on its own judgment. The starter tells it what happens on the board (see "The lead is
 told"), so it can look into a job that failed or keeps coming back before __OWNER__ has to.
 
 Once a day at `leadRestartAt`, when the lead is idle, the starter asks it to write the day's summary into `days` and
