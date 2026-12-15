@@ -12,6 +12,8 @@ The office server runs on a free port with a fake HOME, a fake Herdr and a made-
   - /api/chat/earlier gives what came before (page by page, back to the start, nothing twice, nothing missing), what
     follows one of the owner's messages (`at`), and `gone` for a log that is no longer the one in use
   - a log that ends in one very long line (a picture) still opens with the last things said
+  - a long message reaches the terminal whole, from the chat and from the message box of both apps; one that cannot go
+    says why (empty, or how long it is and the most it can be), and nothing is typed
 Nothing live is touched."""
 import json, os, re, shutil, socket, subprocess, sys, tempfile, time, unittest, urllib.request, urllib.parse
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -23,6 +25,9 @@ import json, os, sys
 a = sys.argv[1:]; pid = int(open(os.environ["HOME"] + "/pid").read())
 t = {"name": "dan", "address": "t1", "state": "live", "pid": pid, "agent": "claude", "status": {"state": "idle"}}
 if a[:1] == ["ls"]: print(json.dumps({"terminals": [t]}))
+elif a[:1] == ["send"]:
+    with open(os.environ["HOME"] + "/sent.json", "w") as f: json.dump(a[a.index("--") + 1], f)
+    print("{}")
 elif a[:1] == ["get"]: print(json.dumps(t if a[1] in ("dan", "t1") else {"state": "gone"}))
 else: print("")
 '''
@@ -30,6 +35,8 @@ SID = "11111111-2222-3333-4444-555555555555"
 
 
 class Chat(unittest.TestCase):
+    app = APP
+
     @classmethod
     def setUpClass(cls):
         cls.T = tempfile.mkdtemp(prefix="chat-"); H = cls.H = f"{cls.T}/home"; D = f"{H}/.omniloy-team"
@@ -38,7 +45,7 @@ class Chat(unittest.TestCase):
         os.chmod(f"{H}/.local/bin/hc", 0o755)
         cls.sleeper = subprocess.Popen(["sleep", "600"])   # the "terminal": Claude Code's session record is found by its pid
         with open(f"{H}/pid", "w") as f: f.write(str(cls.sleeper.pid))
-        team = {"name": "Dev Team", "lead": "lea", "runtimes": {}, "personas": [
+        team = {"name": "Dev Team", "lead": "lea", "runtimes": {}, "projects": [], "personas": [
             {"name": "Lea Lead", "herdrName": "lea", "slug": "lea", "role": "Product", "color": "#e11d48"},
             {"name": "Dan Dev", "herdrName": "dan", "slug": "dan", "role": "Development", "color": "#2563eb"},
             {"name": "Vera QA", "herdrName": "vera", "slug": "vera", "role": "Verification", "color": "#16a34a"}]}
@@ -49,7 +56,7 @@ class Chat(unittest.TestCase):
         proj = f"{H}/.claude/projects/" + re.sub(r"[^A-Za-z0-9]", "-", cwd); os.makedirs(proj); cls.log = f"{proj}/{SID}.jsonl"
         cls.write_log()
         cls.port = (lambda s: (s.bind(("127.0.0.1", 0)), s.getsockname()[1], s.close())[1])(socket.socket())
-        app = f"{cls.T}/app"; shutil.copytree(APP, app, ignore=shutil.ignore_patterns(".token", "*.test.mjs"))
+        app = f"{cls.T}/app"; shutil.copytree(cls.app, app, ignore=shutil.ignore_patterns(".token", "*.test.mjs"))
         env = {**os.environ, "HOME": H, "PATH": f"{H}/.local/bin:" + os.environ["PATH"], "TEAM_DIR": D, "PORT": str(cls.port), "OFFICE_TOKEN": "t0k"}
         cls.out = open(f"{cls.T}/log", "w")
         cls.srv = subprocess.Popen(["node", "server.mjs"], cwd=app, env=env, stdout=cls.out, stderr=subprocess.STDOUT)
@@ -144,9 +151,43 @@ class Chat(unittest.TestCase):
     def test_a_log_no_longer_in_use(self):
         self.assertEqual(self.get("/api/chat/earlier", file="another-session.jsonl", before=5000), {"gone": True})
 
+    def post(self, path, body):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=json.dumps(body, ensure_ascii=False).encode(), headers={"x-office-token": "t0k", "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r: return r.status, json.load(r)
+        except urllib.error.HTTPError as e: return e.code, json.load(e)
+
+    def sent(self):
+        p = f"{self.H}/sent.json"
+        if not os.path.exists(p): return None
+        with open(p) as f: t = json.load(f)
+        os.unlink(p); return t
+
+    def test_a_long_message_arrives_whole(self):
+        """From a person's chat and from the message box. Both used to stop at 6,000 characters, and the chat's reader at 20,000."""
+        text = "".join(f'ñ line {i}, "quoted" and $HOME\n' for i in range(3000))[:95_000].strip() + " END"
+        for path, body in (("/api/chat/send?name=dan", {"name": "dan", "text": text}), ("/api/send", {"to": ["dan"], "text": text})):
+            for _ in range(100):
+                code, d = self.post(path, body)
+                if path != "/api/send" or d["results"][0]["ok"]: break
+                time.sleep(0.1)   # the floor has not seen yet that dan is running
+            self.assertEqual(code, 200, d); self.assertNotIn('"ok": false', json.dumps(d)); self.assertEqual(self.sent(), f"{TAG}{text}", path)
+
+    def test_a_message_that_cannot_go_says_why(self):
+        for path, body in (("/api/chat/send?name=dan", {"name": "dan"}), ("/api/send", {"to": ["dan"]})):
+            for text, why in (("  ", "the message is empty"), ("x" * 100_001, "the message is too long: 100,001 characters, and 100,000 is the most. Send it in parts"),
+                              ("\U0001f600" * 40_000, "the message is too long: 160 KB, and 125 KB is the most. Send it in parts"), ("x" * 1_500_000, "the message is too long")):
+                code, d = self.post(path, {**body, "text": text}); self.assertEqual(code, 400, d); self.assertTrue(d["error"].startswith(why), (path, d))
+        self.assertIsNone(self.sent(), "nothing was typed into the terminal")
+
     def test_no_token(self):
         with self.assertRaises(urllib.error.HTTPError) as e: urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/chat/earlier?name=dan", timeout=10)
         self.assertEqual(e.exception.code, 401)
+
+
+class BusinessApp(Chat):
+    """The Business floor runs its own copy of the server: the same messages go through it."""
+    app = f"{ROOT}/offices/biz-office"
 
 
 if __name__ == "__main__":

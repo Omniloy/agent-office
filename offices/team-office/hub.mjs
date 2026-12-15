@@ -27,6 +27,16 @@ const CHAT_TAG = '[__OWNER__ · chat] '; // what the office puts before a messag
 // and a spoken message already says whose it is.
 export const fromOwner = (typed) => (/^[/$][A-Za-z]/.test(typed) || typed.startsWith('(spoken by ') ? typed : `${CHAT_TAG}${typed}`);
 
+// How long a message may be. A terminal takes far more; the other end is the command line that carries it, where Linux
+// stops at 128 KB for one text (a room on another machine). wrongLength says what is wrong with a text, or '' when it can go.
+export const MESSAGE_MAX = 100_000, MESSAGE_BODY = 1_000_000; // characters; and the request around them, with its escapes
+export const wrongLength = (text, what = 'message', max = MESSAGE_MAX) => {
+  if (!text) return `the ${what} is empty`;
+  const bytes = Buffer.byteLength(text);
+  return text.length > max ? `the ${what} is too long: ${text.length.toLocaleString('en')} characters, and ${max.toLocaleString('en')} is the most. Send it in parts`
+    : bytes > 125_000 ? `the ${what} is too long: ${Math.ceil(bytes / 1000)} KB, and 125 KB is the most. Send it in parts` : '';
+};
+
 const APP = path.dirname(fileURLToPath(import.meta.url)); // this office app's folder
 const HOME = os.homedir(), SHARED = path.join(HOME, '.omniloy-team'), PUSH = path.join(SHARED, 'push');
 // The office's tools are the installed ones (~/.local/bin). OFFICE_TOOLS names a folder to look in first: an office run from
@@ -708,7 +718,7 @@ export function createHub({ port, stuck, agents, teamDir, report }) { // report:
   // ---------------------------------------------------------------- routes (the caller has already checked the office token)
   const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
   // over the limit: a 400 once the body has arrived (the caller's catch answers e.status); past 1 MB the connection is cut
-  const readBody = (req, max = 16_000) => new Promise((resolve, reject) => { let s = '', n = 0, big = false; req.on('data', (c) => { n += c.length; if (big) { if (n > 1e6) req.destroy(); return; } s += c; if (s.length > max) { big = true; s = ''; } }); req.on('end', () => { if (big) return reject(Object.assign(new Error('the body is too large'), { status: 400 })); try { resolve(JSON.parse(s || '{}')); } catch { reject(Object.assign(new Error('the body is not JSON'), { status: 400 })); } }); req.on('error', reject); });
+  const readBody = (req, max = 16_000) => new Promise((resolve, reject) => { let s = '', n = 0, big = false; req.setEncoding('utf8'); req.on('data', (c) => { n += c.length; if (big) { if (n > 1e6) req.destroy(); return; } s += c; if (s.length > max) { big = true; s = ''; } }); req.on('end', () => { if (big) return reject(Object.assign(new Error('the body is too large'), { status: 400 })); try { resolve(JSON.parse(s || '{}')); } catch { reject(Object.assign(new Error('the body is not JSON'), { status: 400 })); } }); req.on('error', reject); });
   const visits = createVisits({ port, agents, OFFICES }); // people teleporting between floors (visits.mjs)
 
   // ---------------------------------------------------------------- the new-floor wizard (public/js/newfloor.js)
@@ -953,7 +963,12 @@ export function createHub({ port, stuck, agents, teamDir, report }) { // report:
     if (p === '/api/chat' || p.startsWith('/api/chat/')) { // a chat with one person: someone on this floor (?name=), or the superadmin above the building (no name), the same from every floor
       const q = new URL(req.url, 'http://x').searchParams;
       let body = {};
-      if (req.method === 'POST') { let raw = ''; for await (const c of req) { raw += c; if (raw.length > 20000) break; } try { body = JSON.parse(raw) || {}; } catch { /* not json */ } }
+      if (req.method === 'POST') {
+        const most = p === '/api/chat/send' ? MESSAGE_BODY : 20_000, parts = []; let n = 0;
+        for await (const c of req) { n += c.length; if (n <= most) parts.push(c); else if (n > 8e6) break; } // read to its end, so the page gets the answer and not a cut connection
+        if (n > most) { json(res, 400, { error: p === '/api/chat/send' ? 'the message is too long: 100,000 characters is the most. Send it in parts' : 'the body is too large' }); return true; }
+        try { body = JSON.parse(Buffer.concat(parts).toString('utf8')) || {}; } catch { /* not json */ }
+      }
       const name = String(q.get('name') || body.name || '');
       let me = null, admin = false;
       if (name) me = (agents ? agents() : []).find((x) => x.herdrName === name) || null;
@@ -1048,7 +1063,7 @@ export function createHub({ port, stuck, agents, teamDir, report }) { // report:
         const typed = String(body.text || '').trim();
         // Tagged so the person knows it is __OWNER__ in the chat tab (agents' `hc send` carries no sender), on both paths below
         const text = /^[/$][A-Za-z]/.test(typed) ? typed : `${CHAT_TAG}${typed}`; // a /skill or $skill must stay first, or the CLI reads it as plain text
-        if (!typed || typed.length > 6000) json(res, 400, { error: 'message is empty or too long' });
+        const wrong = wrongLength(typed); if (wrong) json(res, 400, { error: wrong });
         else {
           const r = await hcTry(['send', '--json', me.herdrName, '--', text]);
           if (r.ok) { agyNow(me.herdrName); json(res, 200, { ok: true }); }

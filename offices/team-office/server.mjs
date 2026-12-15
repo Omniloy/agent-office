@@ -12,7 +12,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { createHub, OFFICES, OWNER_ENV, withFloors, fromOwner } from './hub.mjs';
+import { createHub, OFFICES, OWNER_ENV, withFloors, fromOwner, wrongLength, MESSAGE_BODY } from './hub.mjs';
 import { remoteRoom } from './remote.mjs';
 import { menuInstance, parseMenu, terminalId, maskSecrets } from './menu.mjs';
 import { menuOrStop, stopAction } from './stop.mjs';
@@ -927,13 +927,14 @@ async function serveFile(res, rootDir, rel, cache) {
     createReadStream(file).pipe(res);
   } catch { json(res, 404, { error: 'not found' }); }
 }
-// A body over 64 KB (or not JSON) is a 400 once it has arrived, not a closed connection; past 1 MB the connection is cut.
-function readBody(req) {
+// A body over `max` (64 KB; a message may be longer) or not JSON is a 400 once it has arrived, not a closed connection; far past it the connection is cut.
+function readBody(req, max = 64_000) {
   return new Promise((resolve, reject) => {
     let s = '', n = 0, big = false;
-    req.on('data', (c) => { n += c.length; if (big) { if (n > 1e6) req.destroy(); return; } s += c; if (s.length > 64_000) { big = true; s = ''; } });
+    req.setEncoding('utf8'); // a letter such as ñ may arrive split between two chunks
+    req.on('data', (c) => { n += c.length; if (big) { if (n > 8 * Math.max(max, 125_000)) req.destroy(); return; } s += c; if (s.length > max) { big = true; s = ''; } });
     req.on('end', () => {
-      if (big) return reject(Object.assign(new Error('the body is too large'), { status: 400 }));
+      if (big) return reject(Object.assign(new Error(max > 64_000 ? 'the message is too long' : 'the body is too large'), { status: 400 }));
       try { resolve(JSON.parse(s || '{}')); } catch { reject(Object.assign(new Error('the body is not JSON'), { status: 400 })); }
     });
     req.on('error', reject);
@@ -1341,7 +1342,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && (p === '/api/send' || p === '/api/interrupt')) {
       if (!String(req.headers['content-type'] || '').includes('application/json')) return json(res, 415, { error: 'json only' });
-      const body = await readBody(req);
+      const body = await readBody(req, MESSAGE_BODY);
       const team = await loadTeam();
       const all = team.personas.map((x) => x.herdrName);
       const targets = [...new Set(Array.isArray(body.to) ? body.to : [body.to])].flatMap((t) => (t === 'all' ? all : [t]));
@@ -1352,7 +1353,7 @@ const server = http.createServer(async (req, res) => {
         return json(res, r.ok ? 200 : 502, r.ok ? { ok: true } : { error: clip(oneLine(r.stderr), 240) });
       }
       const text = String(body.text || '').trim();
-      if (!text || text.length > 6000) return json(res, 400, { error: 'message is empty or too long' });
+      const wrong = wrongLength(text); if (wrong) return json(res, 400, { error: wrong });
       const online = new Set(state.agents.filter((a) => a.online).map((a) => a.herdrName));
       const results = await Promise.all(targets.map((t) => (online.has(t) ? deliver(t, text) : { name: t, ok: false, error: 'not running in Herdr' })));
       return json(res, 200, { results });
@@ -1370,7 +1371,7 @@ const server = http.createServer(async (req, res) => {
       const id = String(Number(body.id) || ''), text = String(body.text || '').trim(), answering = p.endsWith('/answer'), closing = p.endsWith('/cancel');
       if (closing && String(body.id || '').startsWith('menu:')) return json(res, 400, { error: 'A question in a terminal cannot be closed from here: answer it, or open its Live screen.' });
       if (!id) return json(res, 400, { error: 'id is required' });
-      if (answering && (!text || text.length > 4000)) return json(res, 400, { error: 'answer is empty or too long' });
+      const wrong = answering ? wrongLength(text, 'answer', 20_000) : ''; if (wrong) return json(res, 400, { error: wrong });
       const stored = async () => ((await readJsonOr(path.join(SHARED, 'requests.json'), {})).items || []).find((x) => String(x.id) === id);
       if (answering || closing) { // answered twice (phone and desktop, or a retry) would tell the agent twice and overwrite the first answer
         const x = await stored();

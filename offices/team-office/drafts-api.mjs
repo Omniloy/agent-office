@@ -18,7 +18,7 @@ const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
 const readBody = (req, max = 64_000) => new Promise((resolve, reject) => {
-  let s = ''; req.on('data', (c) => { s += c; if (s.length > max) { reject(new Error('too large')); req.destroy(); } });
+  let s = ''; req.setEncoding('utf8'); req.on('data', (c) => { s += c; if (s.length > max) { reject(new Error('too large')); req.destroy(); } });
   req.on('end', () => { try { resolve(JSON.parse(s || '{}')); } catch { reject(new Error('bad json')); } });
 });
 const cache = new Map(); // key -> { at, d }   threads, calendar checks, attachment lists and bytes
@@ -185,13 +185,13 @@ export async function draftsRoute(req, res, p) {
         args = ['edit', id, '--event-file', tmp];
       } else if (p.endsWith('/edit')) {
         const text = String(body.body || '').trim();
-        if (!text || text.length > 20000) { json(res, 400, { error: 'the message is empty or too long' }); return true; }
+        if (!text || text.length > 20_000) { json(res, 400, { error: text ? `the message is too long: ${text.length.toLocaleString('en')} characters, and 20,000 is the most` : 'the message is empty' }); return true; }
         const tmp = path.join(os.tmpdir(), `biz-draft-${id}-${Date.now()}.txt`);
         await fs.writeFile(tmp, text);
         args = ['edit', id, '--body-file', tmp, ...(typeof body.subject === 'string' ? ['--subject', body.subject.slice(0, 300)] : [])];
       } else if (p.endsWith('/ask')) {
         const text = String(body.text || '').trim();
-        if (!text || text.length > 2000) { json(res, 400, { error: 'the question is empty or too long' }); return true; }
+        if (!text || text.length > 20_000) { json(res, 400, { error: text ? `the question is too long: ${text.length.toLocaleString('en')} characters, and 20,000 is the most` : 'the question is empty' }); return true; }
         args = ['ask', id, text];
       } else if (p.endsWith('/send')) {
         args = ['send', id, '--by-owner']; // __OWNER__'s click in the popup; the Gmail draft goes out as it reads there, a Slack draft is handed to an agent to post
