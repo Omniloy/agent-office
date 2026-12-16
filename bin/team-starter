@@ -425,7 +425,9 @@ def approvals(F):
             F.mset(f"job:{j['id']}", m); F.say(f"{called(j)} is in approval with no question: one was opened"); continue
         if q["answer"] is None: continue
         who = q["answered_by"] or "the owner"
-        if shut(q): park(F, j, q, "approval"); continue
+        if shut(q):
+            if not rescued(F, q): park(F, j, q, "approval")
+            continue   # rescued: the answer is acted on in the next pass
         with F.tx():
             if str(q["answer"]).strip().lower() == "approve":
                 end(F, j, "done", f"Approved by {who}.", "approval"); what = "was approved: done"
@@ -435,6 +437,18 @@ def approvals(F):
                 what = "was not approved: ready again with the answer as a note"
         F.say(f"{called(j)} {what}")
 def cancels(q): return str(q["answer"] or "").strip().lower() == "cancel" and "cancel" in [o.strip().lower() for o in str(q["options"]).split("|")]
+def rescued(F, q):
+    """A question closed on the board whose request in For you already holds the owner's answer: the answer wins. The
+    board lists a question until the next pass copies the For you answer onto it, so a Close pressed in those seconds
+    (on the board, after answering in For you) came after the answer and must not throw it away."""
+    rid = (F.mget(f"q:{q['id']}", {}) or {}).get("req")
+    if F.dry or not rid: return False
+    items = store()
+    x = (items or {}).get(rid) or filed(rid)
+    if not x or x.get("status") != "answered" or not unarg(x.get("answer")): return False
+    if F.w("UPDATE questions SET answer = ?, answered_at = ?, answered_by = ? WHERE id = ? AND answer = ''", unarg(x["answer"]), x.get("answeredAt") or F.at, OWNER_ID, q["id"]) != 1: return False
+    F.say(f"question {q['id']} was closed on the board after it was answered in For you (request #{rid}): the answer is kept")
+    return True
 def park(F, j, q, frm):
     """The owner closed a question without answering it: nothing starts and nobody is told. The job is a draft, where
     the starter leaves it, with a note; a check's question parks the job it judges (the check itself is cancelled)."""
@@ -481,7 +495,9 @@ def waiting(F):
         if unmet(F, j["id"]): continue   # it waits for another job: not started until that one has ended
         m = F.mget(f"job:{j['id']}", {}); new = F.all("SELECT * FROM questions WHERE job = ? AND id > ? ORDER BY id", j["id"], m.get("q", 0))
         no = next((q for q in new if cancels(q)), None); closed = next((q for q in new if shut(q)), None)
-        if no is None and closed is not None: park(F, j, closed, "waiting"); continue
+        if no is None and closed is not None:
+            if not rescued(F, closed): park(F, j, closed, "waiting")
+            continue
         with F.tx():
             if no is not None:
                 end(F, j, "cancelled", f'Cancelled by {no["answered_by"] or "the owner"}, in answer to: {cut(no["text"], 200)}', "waiting")
