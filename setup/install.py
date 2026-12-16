@@ -611,7 +611,7 @@ def check():
     line(bool(cl or cx), "an agent CLI", ", ".join(x for x in (cl and "claude", cx and "codex") if x) or "install Claude Code or Codex")
     for name in ("team-office", "artifacts") + (() if connected(cfg) else ("biz-office",)): line(os.path.exists(f"{APPS}/{name}/server.mjs") and os.path.isdir(f"{APPS}/{name}/node_modules"), f"app {name}")
     line(os.path.exists(f"{APPS}/team-office/floor-off.mjs"), "stand-in for floors turned off (office-floor)")
-    for t in ("team-ask", "team-card", "team-person", "team-deliver", "team-watch", "omniloy-team", "office-restart", "office-up", "office-floor", "team-artifact", "team-memory", "team-names", "team-skills", "team-worktree", "team-usage", "team-context", "team-state", "team-handover", "team-knowledge",
+    for t in ("team-ask", "team-card", "team-person", "team-deliver", "team-watch", "omniloy-team", "office-restart", "office-up", "office-floor", "team-artifact", "team-memory", "team-names", "team-skills", "team-worktree", "team-usage", "team-context", "team-state", "team-handover", "team-knowledge", "team-recall",
               "team-board", "team-evidence", "team-verify", "team-lanes", "smells", "office-floors", "office-new-floor", "team-activity", "team-queue",
               "team-jobs", "team-starter", "team-worker", "team-jobs-import", "office-machine"): line(os.access(f"{BIN}/{t}", os.X_OK), f"tool {t}")
     line(os.path.exists(f"{BIN}/teamlib.py"), "tool library teamlib.py (the team-* tools import it)")

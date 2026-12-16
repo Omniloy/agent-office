@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""team-recall: for an agent whose conversation was shortened. Who it is, its job, what it was doing, and a search of its
+own whole conversation. The same on every CLI the office runs: Claude Code, Codex, pi, opencode, Hermes, Antigravity.
+
+  team-recall                     who you are, your job as the board has it, what you were last told, the files you
+                                  changed and the commands you ran last in this conversation, and the floor's page
+  team-recall find WORDS...       search this whole conversation, the part before it was shortened included (entries that
+                                  hold all the words, newest first; --all for every one)
+  team-recall show N              one entry in full, by the number `find` and the brief give
+  team-recall add "FACT"          a path, a command that works or a trap, for everyone on the floor: one line on the page
+  team-recall setup [DIR] [--dry] write the floor's page files (every floor when no DIR is given); safe to run again
+
+When a conversation gets long the CLI replaces the older part with a short summary: paths, the command that worked and
+what was tried are mostly gone from it. Two things are not: the conversation, which every CLI keeps whole on disk, and
+the instruction file in the folder the session was started in, which every CLI sends again after it. So there are no
+hooks and nothing to change in a CLI's settings:
+
+  <floor>/AGENTS.md   the floor's page: where things are and how to run them. Read by Codex, pi, opencode, Hermes and
+                      Antigravity. Its first part, between the two markers, is written by `setup` and points here; the
+                      rest is the floor's own text.
+  <floor>/CLAUDE.md   one line, @AGENTS.md, for Claude Code (which reads it only in a folder the owner trusted).
+
+Claude Code, Codex, opencode and Antigravity send the file as it is at that moment; pi and Hermes send it as it was when
+they started, so for those the brief prints the page. The page is paid for in every request of every agent: PAGE_MAX.
+
+Which conversation: the id the CLI gives its commands (CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, HERMES_SESSION_ID,
+ANTIGRAVITY_CONVERSATION_ID); pi and opencode give none, so it is the one in their folder that names this agent, else the
+newest written since the program started. Read-only: only `add` and `setup` write, and only the page files."""
+import datetime, glob, json, os, re, sqlite3, subprocess, sys
+sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import teamlib as L
+HOME = L.HOME
+CLIS = ("claude", "codex", "pi", "opencode", "hermes", "agy")
+PAGE_MAX = 9000        # characters of AGENTS.md: Antigravity cuts a rules file at 12,000, and everyone pays for it on every request
+FRESH = "## Added by agents, not sorted yet"
+BEGIN, END = "<!-- team-recall: written by `team-recall setup`, do not edit this part -->", "<!-- team-recall: end -->"
+HEAD = """# {floor} floor
+
+Everyone who works from this folder gets this page at the start, and again after their conversation was shortened.
+
+## Before you say you don't know
+
+Your conversation gets shortened when it is long: the program you run in replaces the older part with a short summary,
+without telling you what it left out. The whole conversation is still on disk and these commands read it. So:
+
+- **Asked about something from earlier that you no longer see? Run `team-recall find <one or two words>` first.** Only
+  after that may you answer that you don't know. The same before you guess a path, a port or a command, or search for it again.
+- **Your conversation starts with a summary? Run `team-recall` before you go on.** It prints who you are, your job, what
+  you were told last, the files you changed and the commands you ran.
+- **Found a path, a command or a trap the next agent will need?** `team-recall add "<fact>"`: one line, checked."""
+
+# A model that has just read a summary takes it for all there was, and the page is far above it (seen with pi: it answered
+# "I cannot know it" with the rule in its instructions). Claude Code's summary names its transcript, Codex and Antigravity
+# went by the page; pi and opencode take a small add-on for one session that puts this line under the summary itself.
+# team-start passes it (recall_addon); `setup` writes the files. Hermes loads add-ons only from its owner's settings.
+LINE = ("[From the office, not part of the summary] This summary leaves things out, also things you will be asked about. The whole "
+        "conversation is on disk: run `team-recall` before you go on, and `team-recall find <word>` before you answer that you don't know something or look for it again.")
+ADDONS = f"{HOME}/.omniloy-office/recall"
+ADDON = {"pi.js": """// written by `team-recall setup`: puts one line under pi's compaction summary, for the model only
+const LINE = %s;
+export default function (pi) {
+  pi.on("context", (event) => ({
+    messages: event.messages.map((m) => (m.role === "compactionSummary" ? { ...m, summary: `${m.summary}\\n\\n${LINE}` } : m)),
+  }));
+}
+""", "opencode.js": """// written by `team-recall setup`: puts one line under opencode's compaction summary, for the model only
+const LINE = %s;
+export const TeamRecall = async () => ({
+  "experimental.chat.messages.transform": async (_input, output) => {
+    for (const m of output.messages || []) {
+      if (!m.info || m.info.role !== "assistant" || !m.info.summary) continue;
+      const i = m.parts.findLastIndex((p) => p.type === "text");
+      if (i >= 0 && !m.parts[i].text.includes(LINE)) m.parts[i] = { ...m.parts[i], text: `${m.parts[i].text}\\n\\n${LINE}` };
+    }
+  },
+});
+"""}
+def addons(dry=False):
+    """Write the add-ons; the names of the ones that changed."""
+    out = []
+    for n, js in ADDON.items():
+        f, text = f"{ADDONS}/{n}", js % json.dumps(LINE)
+        if os.path.isfile(f) and open(f, encoding="utf-8").read() == text: continue
+        out.append(n)
+        if not dry: os.makedirs(ADDONS, exist_ok=True); write(f, text)
+    return out
+
+class Problem(Exception): pass
+def sh(*a, **k):
+    try: return subprocess.run(a, capture_output=True, text=True, stdin=subprocess.DEVNULL, **{"timeout": 15, **k})
+    except Exception as e: return subprocess.CompletedProcess(a, 1, "", str(e))
+def one(s): return " ".join(str(s or "").split())
+def cut(s, n): s = one(s); return s if len(s) <= n else s[:n - 1] + "…"
+def stamp(ts): return datetime.datetime.fromtimestamp(ts).strftime("%m-%d %H:%M") if ts else "--"
+def iso(s):
+    try: return datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
+    except ValueError: return 0
+
+# ---------------------------------------------------------------- which CLI this runs in
+def program_of(args):
+    """The CLI a process line is, or ''. The program is its first word, or the script an interpreter was given."""
+    words = str(args or "").split()
+    for i, w in enumerate(words[:2]):
+        b = re.sub(r"\.(exe|js|mjs)$", "", os.path.basename(w).lower())
+        if b in CLIS: return b
+        if b.startswith("claude"): return "claude"
+        if i == 0 and not re.fullmatch(r"node|bun|python[\d.]*", b): return ""
+    return ""
+def running_in(env=os.environ):
+    """(cli, pid, started at) of the nearest CLI above this command. A session started from another one has both
+    sessions' variables, so the processes decide; where they cannot be read (Codex's sandbox refuses ps), the variables."""
+    r = sh("ps", "-axo", "pid=,ppid=,etime=,command=")
+    procs = {}
+    for l in r.stdout.splitlines():
+        p = l.split(None, 3)
+        if len(p) == 4 and p[0].isdigit(): procs[int(p[0])] = (int(p[1]), p[2], p[3])
+    pid, now = os.getppid(), datetime.datetime.now().timestamp()
+    for _ in range(60):
+        if pid not in procs: break
+        up, et, args = procs[pid]; c = program_of(args)
+        if c:
+            m = re.fullmatch(r"(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)", et); d, h, mi, s = (int(x or 0) for x in m.groups()) if m else (0, 0, 0, 0)
+            return c, pid, now - (d * 86400 + h * 3600 + mi * 60 + s)
+        pid = up
+    for k, c in (("CODEX_THREAD_ID", "codex"), ("ANTIGRAVITY_CONVERSATION_ID", "agy"), ("HERMES_SESSION_ID", "hermes"), ("OPENCODE", "opencode"), ("PI_CODING_AGENT", "pi"), ("CLAUDE_CODE_SESSION_ID", "claude")):
+        if env.get(k): return c, None, 0
+    return "", None, 0
+
+# ---------------------------------------------------------------- who this is
+NAMED = re.compile(r"Herdr name is `([^`]+)`|\bYou are the (?:worker|check) on job (\d+)\b")
+def floor_of(env=os.environ):
+    for d in (env.get("TEAM_DIR"), os.getcwd()):
+        d = os.path.realpath(d) if d else ""
+        while len(d) > 1:
+            if os.path.isfile(f"{d}/team.json"): return d
+            d = os.path.dirname(d)
+    return ""
+def terminal_name(env=os.environ):
+    t = env.get("HC_TERMINAL_ID")
+    if not t: return ""
+    try: terms = json.loads(sh(L.HC, "ls", "--all", "--json").stdout)["terminals"]
+    except Exception: return ""
+    return next((x.get("name") or "" for x in terms if t in (x.get("address"), x.get("id"))), "")
+def name_in(text, d):
+    """The name a first message gives its agent: a person's Herdr name, or a worker's terminal name from its job."""
+    m = NAMED.search(str(text or "")[:200_000])
+    if not m: return ""
+    if m[1]: return m[1]
+    try: return f"j{m[2]}-{L.tool('team-jobs').floor_key(d)}" if d else ""
+    except Exception: return ""
+
+# ---------------------------------------------------------------- the conversation, whole, from each CLI's own record
+# One entry: (ts, role, text). role: told (a message to the agent), said (its answer), ran (a command), changed (a file),
+# tool (another tool), got (what a tool gave back). The CLI's own summaries and instruction blocks are left out.
+CMD = ("command", "cmd", "CommandLine", "Command"); PATHS = ("file_path", "filePath", "notebook_path", "path", "TargetFile", "AbsolutePath", "target_file")
+WRITES = re.compile(r"write|edit|patch|replace|create_file|notebook", re.I); SHELLS = re.compile(r"bash|shell|terminal|exec|run_command", re.I)
+def call(ts, name, a):
+    if not isinstance(a, dict): a = {"input": a}
+    name = str(name or "tool"); c = next((a[k] for k in CMD if a.get(k)), None)
+    if isinstance(c, list): c = " ".join(map(str, c))
+    if c and SHELLS.search(name): return [(ts, "ran", str(c))]
+    src = " ".join(v for v in a.values() if isinstance(v, str))
+    files = re.findall(r"^\*\*\* (?:Update|Add|Delete) File: (.+)$", src.replace("\\n", "\n"), re.M)
+    p = next((a[k] for k in PATHS if isinstance(a.get(k), str)), "")
+    if files: return [(ts, "changed", f.strip()) for f in files]
+    if p and WRITES.search(name): return [(ts, "changed", p)]
+    if name == "exec" or SHELLS.search(name):   # Codex's exec takes a small program with the commands inside
+        cmds = [json.loads(f'"{m}"') for m in re.findall(r'\bcmd"?\s*:\s*"((?:[^"\\]|\\.)*)"', src) if good(m)]
+        return [(ts, "ran", x) for x in cmds] or [(ts, "ran", src)]
+    return [(ts, "tool", f"{name} " + (p or json.dumps(a, ensure_ascii=False)))]
+def good(m):
+    try: json.loads(f'"{m}"'); return True
+    except ValueError: return False
+def text_of(c):
+    if isinstance(c, str): return c
+    if isinstance(c, dict): return text_of(c.get("text") or c.get("content") or c.get("output") or "")
+    return "\n".join(filter(None, (text_of(b) for b in c if not (isinstance(b, dict) and b.get("type") in ("thinking", "image", "tool_use", "toolCall"))))) if isinstance(c, list) else ""
+def lines(f):
+    with open(f, encoding="utf-8", errors="replace") as h:
+        for l in h:
+            try: o = json.loads(l)
+            except ValueError: continue
+            if isinstance(o, dict): yield o
+
+def claude_read(f):
+    for o in lines(f):
+        m, ts, q = o.get("message"), iso(o.get("timestamp")), o.get("attachment")
+        if isinstance(q, dict) and q.get("type") == "queued_command": yield ts, "told", text_of(q.get("prompt"))   # typed while it worked
+        if o.get("type") not in ("user", "assistant") or not isinstance(m, dict) or o.get("isCompactSummary") or o.get("isSidechain"): continue
+        c = m.get("content")
+        for b in [{"type": "text", "text": c}] if isinstance(c, str) else c or []:
+            if not isinstance(b, dict): continue
+            if b.get("type") == "text" and not o.get("isMeta"): yield ts, "said" if o["type"] == "assistant" else "told", b.get("text") or ""
+            elif b.get("type") == "tool_use": yield from call(ts, b.get("name"), b.get("input"))
+            elif b.get("type") == "tool_result": yield ts, "got", text_of(b.get("content"))
+def codex_read(f):
+    for o in lines(f):
+        p, ts = o.get("payload"), iso(o.get("timestamp"))
+        if o.get("type") != "response_item" or not isinstance(p, dict): continue
+        k = p.get("type")
+        if k == "message":
+            t = text_of(p.get("content"))
+            if p.get("role") == "assistant": yield ts, "said", t
+            elif p.get("role") == "user" and not re.match(r"\s*(# AGENTS\.md instructions|<(environment_context|user_instructions|turn_aborted))", t): yield ts, "told", t
+        elif k in ("function_call", "custom_tool_call", "local_shell_call"):
+            a = p.get("arguments") or p.get("input") or p.get("action") or ""
+            try: a = json.loads(a) if isinstance(a, str) else a
+            except ValueError: pass
+            yield from call(ts, p.get("name") or "shell", a)
+        elif k in ("function_call_output", "custom_tool_call_output"): yield ts, "got", text_of(p.get("output"))
+def pi_read(f):
+    for o in lines(f):
+        m, ts = o.get("message"), iso(o.get("timestamp"))
+        if o.get("type") != "message" or not isinstance(m, dict): continue
+        r = m.get("role")
+        if r == "user": yield ts, "told", text_of(m.get("content"))
+        elif r == "assistant":
+            yield ts, "said", text_of(m.get("content"))
+            for b in m.get("content") if isinstance(m.get("content"), list) else []:
+                if b.get("type") == "toolCall": yield from call(ts, b.get("name"), b.get("arguments"))
+        elif r == "toolResult": yield ts, "got", text_of(m.get("content"))
+        elif r == "bashExecution": yield ts, "ran", m.get("command") or ""; yield ts, "got", m.get("output") or ""
+def agy_read(f):
+    for o in lines(f):
+        k, ts, c = o.get("type"), iso(o.get("created_at")), text_of(o.get("content"))
+        if k == "USER_INPUT":
+            m = re.search(r"<USER_REQUEST>\n?(.*?)\n?</USER_REQUEST>", c, re.S); yield ts, "told", m[1] if m else c
+        elif k == "PLANNER_RESPONSE":
+            yield ts, "said", c
+            for t in o.get("tool_calls") or []: yield from call(ts, t.get("name"), t.get("args"))
+        elif k not in ("CHECKPOINT", "SYSTEM_MESSAGE"): yield ts, "got", c
+def db_rows(f, sql, *a):
+    db = sqlite3.connect(f"file:{f}?mode=ro", uri=True, timeout=5); db.row_factory = sqlite3.Row
+    try: return db.execute(sql, a).fetchall()
+    finally: db.close()
+def hermes_read(x):
+    """The session and those it continues (compaction can start a new one); rows compaction turned off are kept here."""
+    f, sid = x; ids = []
+    while sid and sid not in ids:
+        ids.append(sid); r = db_rows(f, "SELECT parent_session_id p FROM sessions WHERE id = ?", sid); sid = r[0]["p"] if r else None
+    for sid in reversed(ids):
+        for r in db_rows(f, "SELECT * FROM messages WHERE session_id = ? ORDER BY id", sid):
+            ts, c = r["timestamp"] or 0, str(r["content"] or "")
+            if r["role"] == "user" and not c.startswith("[CONTEXT COMPACTION"): yield ts, "told", c
+            elif r["role"] == "assistant":
+                yield ts, "said", c
+                try: calls = json.loads(r["tool_calls"] or "[]") or []
+                except ValueError: calls = []
+                for t in calls:
+                    fn = t.get("function") or {}
+                    try: a = json.loads(fn.get("arguments") or "{}")
+                    except ValueError: a = fn.get("arguments")
+                    yield from call(ts, fn.get("name"), a)
+            elif r["role"] == "tool":   # a command's result is {"output": …, "exit_code": …}
+                try: o = json.loads(c); c = str(o["output"]) if isinstance(o, dict) and isinstance(o.get("output"), str) else c
+                except ValueError: pass
+                yield ts, "got", c
+def opencode_read(x):
+    f, sid = x
+    for r in db_rows(f, "SELECT m.data md, p.data pd, p.time_created t FROM part p JOIN message m ON m.id = p.message_id WHERE p.session_id = ? ORDER BY m.id, p.id", sid):
+        try: m, p = json.loads(r["md"]), json.loads(r["pd"])
+        except ValueError: continue
+        ts = (r["t"] or 0) / 1000
+        if p.get("type") == "text" and not p.get("synthetic") and not m.get("summary"): yield ts, "told" if m.get("role") == "user" else "said", p.get("text") or ""
+        elif p.get("type") == "tool":
+            st = p.get("state") or {}; yield from call(ts, p.get("tool"), st.get("input")); yield ts, "got", text_of(st.get("output"))
+READ = {"claude": claude_read, "codex": codex_read, "pi": pi_read, "agy": agy_read, "hermes": hermes_read, "opencode": opencode_read}
+
+def safe_id(v): return v if re.fullmatch(r"[A-Za-z0-9_-]{4,80}", str(v or "")) else ""
+def newest(fs): return max(fs, key=os.path.getmtime, default="")
+def cwd_of(pid):
+    r = sh("lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn") if pid else None
+    return next((l[1:] for l in r.stdout.splitlines() if l.startswith("n/")), "") if r else ""
+def first_told(cli, x):
+    try: return next((t for _, r, t in READ[cli](x) if r == "told" and t.strip()), "")
+    except (OSError, sqlite3.Error): return ""
+def conversation(cli, pid, since, d, name, env=os.environ):
+    """What READ[cli] reads: this session's file, or (database, session id). '' when it cannot be told."""
+    if cli == "claude":
+        sid, base = safe_id(env.get("CLAUDE_CODE_SESSION_ID")), env.get("CLAUDE_CONFIG_DIR") or f"{HOME}/.claude"
+        return newest(glob.glob(f"{base}/projects/*/{sid}.jsonl")) if sid else ""
+    if cli == "codex":
+        sid = safe_id(env.get("CODEX_THREAD_ID")); base = env.get("CODEX_HOME") or f"{HOME}/.codex"
+        return newest(glob.glob(f"{base}/sessions/*/*/*/rollout-*{sid}.jsonl")) if sid else ""
+    if cli == "agy":
+        sid = safe_id(env.get("ANTIGRAVITY_CONVERSATION_ID")); f = f"{env.get('AGY_HOME') or HOME + '/.gemini/antigravity-cli'}/brain/{sid}/.system_generated/logs/transcript_full.jsonl"
+        return f if sid and os.path.isfile(f) else ""
+    if cli == "hermes":
+        sid, f = safe_id(env.get("HERMES_SESSION_ID")), f"{env.get('HERMES_HOME') or HOME + '/.hermes'}/state.db"
+        return (f, sid) if sid and os.path.isfile(f) else ""
+    at = cwd_of(pid) or d or os.getcwd(); cands = []   # pi, opencode: the folder the program runs in, since it started
+    if cli == "pi":
+        base = env.get("PI_CODING_AGENT_SESSION_DIR") or f"{env.get('PI_CODING_AGENT_DIR') or HOME + '/.pi/agent'}/sessions"
+        for c in {at, os.path.realpath(at)}: cands += glob.glob(f"{glob.escape(base)}/--{re.sub(r'[/:]', '-', c.lstrip('/'))}--/*.jsonl")
+        cands = sorted((f for f in cands if os.path.getmtime(f) >= since - 5), key=os.path.getmtime, reverse=True)
+    elif cli == "opencode":
+        f = f"{env.get('XDG_DATA_HOME') or HOME + '/.local/share'}/opencode/opencode.db"
+        if os.path.isfile(f):
+            cands = [(f, r["id"]) for r in db_rows(f, "SELECT id FROM session WHERE directory IN (?, ?) AND parent_id IS NULL AND time_updated >= ? ORDER BY time_updated DESC LIMIT 40", at, os.path.realpath(at), (since - 5) * 1000)]
+    names = [name_in(first_told(cli, c), d) for c in cands] if name else []
+    if name in names: return cands[names.index(name)]
+    free = [c for i, c in enumerate(cands) if not (names and names[i])]   # one that names somebody else is never ours
+    return next((c for c in free[:12] if len(free) > 1 and asking(cli, c)), free[0] if free else "")
+def asking(cli, x):
+    """Is this session running team-recall right now? Its last entries are then that command, with no result yet."""
+    try: log = [(r, t) for _, r, t in READ[cli](x) if t and t.strip()]
+    except (OSError, sqlite3.Error): return False
+    k = next((i for i in range(len(log) - 1, -1, -1) if log[i][0] == "got"), -1)
+    return any(r == "ran" and "team-recall" in t for r, t in log[k + 1:])
+
+NOTICE = re.compile(r"\s*(\[SYSTEM NOTIFICATION|<(task-notification|system-reminder|local-command|command-name|command-message))")   # the CLI's own, not somebody's words
+class Me:
+    """This agent: its CLI, floor, name and whole conversation."""
+    def __init__(self):
+        self.cli, pid, since = running_in(); self.dir = floor_of(); self.name = terminal_name(); self.log, self.why = [], ""
+        try:
+            x = conversation(self.cli, pid, since, self.dir, self.name) if self.cli else ""
+            self.log = [(ts, "got" if r == "told" and NOTICE.match(t) else r, t.strip()) for ts, r, t in READ[self.cli](x) if t and t.strip()] if x else []
+            if not self.log: self.why = f"the conversation of this session was not found ({self.cli or 'not run from inside an agent'})"
+        except (OSError, sqlite3.Error) as e: self.why = f"the conversation could not be read: {e}"
+        # a session an agent started for itself (a reviewer) shares its terminal but not its name: its own first message decides
+        first = next((t for _, r, t in self.log if r == "told"), ""); said = name_in(first, self.dir)
+        if said: self.name = said
+
+# ---------------------------------------------------------------- the brief
+def board(d, name):
+    """What the jobs board holds for this agent, as lines; [] on a floor without one."""
+    if not d or not os.path.isfile(f"{d}/jobs.db"): return []
+    W = L.tool("team-worker"); J = W.J; db = J.connect(d); m = W.job_of(name, J.floor_key(d))
+    if m is None:
+        rows = db.execute("SELECT id, label, state FROM jobs WHERE state NOT IN ('done', 'cancelled', 'closed', 'failed') ORDER BY id DESC LIMIT 15").fetchall()
+        return ["Open on the board (`team-jobs ls` for all):"] + ([f'  #{r["id"]} {r["state"]}: {cut(r["label"], 90)}' for r in rows] or ["  nothing"])
+    j = db.execute("SELECT * FROM jobs WHERE id = ?", (m,)).fetchone()
+    if j is None: return [f"Job {m} is not on the board."]
+    s = db.execute("SELECT * FROM jobs WHERE id = ?", (j["parent"],)).fetchone() if j["kind"] == "check" and j["parent"] else j
+    out = [f'Your job: {"the check on " if s is not j else ""}#{s["id"]} "{s["label"]}" ({j["state"]})', f'Goal: {cut(s["goal"], 1200)}', "Done when:", W.claims(s["done_when"])]
+    out += [f"{k}: {s[c]}" for k, c in (("Repo", "repo"), ("Card", "card"), ("Pull request", "pr")) if s[c]]
+    for q in db.execute("SELECT * FROM questions WHERE job IN (?, ?) ORDER BY id", (j["id"], s["id"])): out.append(f'Asked: {cut(q["text"], 300)} -> {cut(q["answer"], 400) if q["answer"] else "not answered yet"}')
+    notes = db.execute("SELECT * FROM notes WHERE job IN (?, ?) ORDER BY id DESC LIMIT 6", (j["id"], s["id"])).fetchall()
+    return out + (["Newest notes:"] + [f'  [{W.when(n["at"])} {n["by"]}] {cut(n["text"], 500)}' for n in reversed(notes)] if notes else [])
+def last(log, role, n):
+    """The last n different entries of a role, oldest first, with their numbers."""
+    out, seen = [], set()
+    for i in range(len(log) - 1, -1, -1):
+        ts, r, t = log[i]
+        if r != role or t in seen: continue
+        seen.add(t); out.append((i + 1, ts, t))
+        if len(out) == n: break
+    return out[::-1]
+def brief(me):
+    out, d = [], me.dir; p = next((x for x in ((L.read_quiet(f"{d}/team.json", {}) or {}).get("personas") or []) + L.temps_of(d) if x.get("herdrName") == me.name), None) if d and me.name else None
+    t = (L.read_quiet(f"{d}/team.json", {}) or {}) if d else {}
+    out.append(f"# You are {(p or {}).get('name') or me.name or 'an agent'}" + (f" ({me.name})" if me.name else "") + (f", on the {t.get('name') or os.path.basename(d)} floor ({L.short(d)})" if d else ""))
+    read = []
+    if p and not p.get("worker"):
+        slug = p.get("agentSlug") or p["slug"]; read += [f for f in (f"{HOME}/.claude/agents/{slug}.md", f"{d}/memory/{p['slug']}.md") if os.path.isfile(f)]
+    if d: read += [f for f in (f"{d}/RULES.md", f"{d}/PROTOCOL.md") if os.path.isfile(f)][:1]
+    if read: out.append("Your instructions, notes and rules. Read again what is no longer in your conversation: " + ", ".join(map(L.short, read)))
+    try: b = board(d, me.name)
+    except Exception as e: b = [f"(the board could not be read: {e})"]
+    if b: out += ["", "## The board", *b]
+    if me.log:
+        for title, role, n, size in (("What you were told last", "told", 6, 500), ("What you said last", "said", 3, 500), ("Files you changed last", "changed", 15, 200), ("Commands you ran last", "ran", 12, 220)):
+            rows = last(me.log, role, n)
+            if rows: out += ["", f"## {title}", *(f"[{i}] {stamp(ts)} {cut(x, size)}" for i, ts, x in rows)]
+        out += ["", f"This conversation has {len(me.log)} entries, all searchable: `team-recall find <words>`, then `team-recall show <number>`."]
+    else: out += ["", f"({me.why})"]
+    if d and os.path.isfile(f"{d}/AGENTS.md"):
+        if me.cli in ("claude", "codex", "opencode", "agy"): out += ["", f"Where things are and how to run them: {L.short(d)}/AGENTS.md, already in your instructions."]
+        else: out += ["", open(f"{d}/AGENTS.md", encoding="utf-8").read().split(END)[-1].strip()]
+    return "\n".join(out)
+def find(me, words, every=False):
+    """Entries with all the words; with none of those, the ones with most of them. What the agent was told last is the
+    question it is looking into: it holds the words and answers nothing, so it is left out."""
+    if not me.log: raise Problem(me.why)
+    ws = [w.lower() for w in words]; now = next((i for i in range(len(me.log) - 1, -1, -1) if me.log[i][1] == "told"), -1); found = []
+    for i in range(len(me.log) - 1, -1, -1):
+        ts, r, t = me.log[i]; low = t.lower(); n = sum(w in low for w in ws)
+        if not n or i == now or (r == "ran" and "team-recall" in t) or (r == "got" and "team-recall" in t and re.match(r"\[\d+\] |# You are |No entry", t)): continue   # nor earlier searches and what they printed
+        found.append((n, i))
+    best = max((n for n, _ in found), default=0); hits = [i for n, i in found if n == best]; out = []
+    for i in hits if every else hits[:12]:
+        ts, r, t = me.log[i]; low = t.lower(); k = max(0, min(low.find(w) for w in ws if w in low) - 120)
+        out.append(f"[{i + 1}] {stamp(ts)} {r}: " + ("…" if k else "") + cut(t[k:], 420))
+    if hits:
+        some = "" if best == len(ws) else f" hold {best} of the {len(ws)} words; none holds all,"
+        return "\n".join(out) + f"\n({len(out)} of {len(hits)},{some} newest first" + ("" if len(out) == len(hits) else "; --all for the rest") + "; `team-recall show <number>` for one in full)"
+    ran = last(me.log, "ran", 15)
+    return (f"No entry of this conversation's {len(me.log)} holds {' or '.join(words)}, except what you were asked just now. The text may use other words: try a name, "
+            "a number or a file that would stand next to it. These commands ran; what one printed is the entry after it (`team-recall show <number>`):\n"
+            + ("\n".join(f"[{i}] {cut(t, 160)}" for i, _, t in ran) or "(none)"))
+def show(me, n):
+    if not me.log: raise Problem(me.why)
+    if not 1 <= n <= len(me.log): raise Problem(f"there are entries 1 to {len(me.log)}")
+    ts, r, t = me.log[n - 1]; return f"[{n}] {stamp(ts)} {r}:\n{t[:12000]}" + (f"\n… ({len(t) - 12000} more characters)" if len(t) > 12000 else "")
+
+# ---------------------------------------------------------------- the page
+# What never goes on a page everyone gets: keys and tokens, passwords in a URL, e-mail addresses, phone numbers.
+SECRET = re.compile(r"\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|xox[abprs]|glpat|AKIA|AIza|eyJ)[-_A-Za-z0-9]{12,}|-----BEGIN|://[^/\s:@]+:[^/\s@]+@|(?i:\b(?:password|passwd|secret|token|api[_-]?key)\b\s*[=:]\s*[^\s$<]{6,})")
+PERSONAL = re.compile(r"(?<![\w/@.-])(?!git@)[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b(?![:\w@-])|(?<![\w-])(?:\+34\s?)?[6789]\d{2}\s?\d{3}\s?\d{3}(?![\w-])")
+def write(f, text):
+    tmp = f"{f}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as h: h.write(text)
+    os.replace(tmp, f)
+def add(d, fact, who):
+    fact = one(fact).lstrip("-* "); f = f"{d}/AGENTS.md"
+    if not d or not os.path.isfile(f): raise Problem("this floor has no page yet (team-recall setup makes it)")
+    if not 10 <= len(fact) <= 300: raise Problem("one line of 10 to 300 characters: the path or command, and when it is needed")
+    if SECRET.search(fact): raise Problem("that looks like a key, a token or a password: say where it is kept, never what it is")
+    if PERSONAL.search(fact): raise Problem("that holds an e-mail address or a phone number: leave it out")
+    if BEGIN in fact or END in fact or "\x1b" in fact: raise Problem("plain text only")
+    with L.Locked(f"{d}/.page"):
+        text = open(f, encoding="utf-8").read()
+        if fact.lower() in one(text).lower(): return "already on the page"
+        if FRESH not in text: text = text.rstrip() + f"\n\n{FRESH}\n"
+        head, tail = text.split(FRESH, 1); body, sep, rest = tail.partition("\n## ")
+        text = head + FRESH + "\n" + (body.strip("\n") or "") + ("\n" if body.strip() else "\n") + f"- {fact} ({who or 'agent'}, {datetime.date.today():%d %b})\n" + (("\n## " + rest) if sep else "")
+        if len(text) > PAGE_MAX: raise Problem(f"the page is full ({PAGE_MAX} characters, and every agent pays for it). Take out of {L.short(f)} what is no longer true or shorten it, then add this")
+        write(f, text)
+    return f"added to {L.short(f)}"
+def setup(d, dry=False):
+    """Write or refresh the floor's two files. The floor's own text is never touched, nor a CLAUDE.md somebody wrote."""
+    t = L.read(f"{d}/team.json", None)
+    if not isinstance(t, dict): raise Problem(f"no team.json in {L.short(d)}")
+    head = f"{BEGIN}\n{HEAD.format(floor=t.get('name') or os.path.basename(d))}\n{END}"; done = []
+    with L.Locked(f"{d}/.page"):
+        f = f"{d}/AGENTS.md"; old = open(f, encoding="utf-8").read() if os.path.isfile(f) else None
+        if old is None: new = head + "\n\n## Where things are and how to run them\n\nNothing written yet. Add what you find with `team-recall add`.\n"
+        elif BEGIN in old and END in old: new = old[:old.index(BEGIN)] + head + old[old.index(END) + len(END):]
+        else: new = head + "\n\n" + old.lstrip()
+        if new != old: done.append("AGENTS.md"); dry or write(f, new)
+        c = f"{d}/CLAUDE.md"; cur = open(c, encoding="utf-8").read() if os.path.isfile(c) else None
+        if cur is None: done.append("CLAUDE.md"); dry or write(c, "@AGENTS.md\n")
+        elif "@AGENTS.md" not in cur: done.append("CLAUDE.md"); dry or write(c, "@AGENTS.md\n\n" + cur)
+    size = len(new); return f"{L.short(d)}: " + (("would write " if dry else "wrote ") + ", ".join(done) if done else "nothing to do") + f" (page {size} characters" + (f", over the {PAGE_MAX} limit: shorten it)" if size > PAGE_MAX else ")")
+
+def main(a):
+    cmd, rest = (a[0], a[1:]) if a else ("", [])
+    if cmd in ("-h", "--help", "help"): print(__doc__); return
+    if cmd == "": print(brief(Me()))
+    elif cmd == "find":
+        words = [w for x in rest if x != "--all" for w in x.split()]
+        if not words: raise Problem("find what? team-recall find WORDS...")
+        print(find(Me(), words, "--all" in rest))
+    elif cmd == "show" and len(rest) == 1 and rest[0].strip("[]").isdigit(): print(show(Me(), int(rest[0].strip("[]"))))
+    elif cmd == "add" and rest: print(add(floor_of(), " ".join(rest), terminal_name()))
+    elif cmd == "setup":
+        dirs = [os.path.realpath(os.path.expanduser(x)) for x in rest if not x.startswith("--")] or [x for x in L.team_dirs(admin=True) if os.path.isfile(f"{x}/team.json")]
+        for d in dirs: print(setup(d, "--dry" in rest))
+        n = addons("--dry" in rest); print(f"add-ons for pi and opencode ({L.short(ADDONS)}): " + (("would write " if "--dry" in rest else "wrote ") + ", ".join(n) if n else "nothing to do"))
+    else: raise Problem("commands: (none), find WORDS, show N, add \"FACT\", setup [DIR] [--dry]; --help says more")
+if __name__ == "__main__":
+    try: main(sys.argv[1:])
+    except Problem as e: print(f"team-recall: {e}", file=sys.stderr); sys.exit(1)
+    except BrokenPipeError: os._exit(0)
