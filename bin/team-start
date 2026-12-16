@@ -21,8 +21,8 @@ What it starts, in the floor's Herdr space and tab, from the team folder:
     <team>/sessions.json, else the newest one that is theirs). If there is none, or with --fresh, a new one with their
     start message. A temp's start message sends it back to its card and its handover.
   - Any other CLI (a runtime with "promptFromFile": Codex, opencode, pi, Hermes...): always a new conversation. Their
-    instructions file and start message are its first message, so nothing like an AGENTS.md is needed (one in the team
-    folder would also reach every Codex reviewer there). The runtime says how that message goes in: as the last argument
+    instructions file and start message are its first message, so they are not in the team folder's AGENTS.md: that is
+    the floor's page for everyone who works there, every Codex reviewer included (team-recall). The runtime says how that message goes in: as the last argument
     (default), after "promptFlag" (opencode: "--prompt"), or typed in once it is up ("firstMessage": "type", Hermes).
 
 Skills someone turned off on a runtime (team-skills <who> --off NAME: "skillsOff": {"<runtime>": [...]} in their
@@ -125,7 +125,16 @@ def env_of(rt):
     """The runtime's own environment (team.json `runtimes.<key>.env`, e.g. Antigravity's AGY_ADC_AUTH=true for a GCP
     project), as KEY=VALUE words for `env`. Only plain names and values: it is a command line, not a shell."""
     e = rt.get("env") if isinstance(rt.get("env"), dict) else {}
-    return [f"{k}={v}" for k, v in e.items() if re.fullmatch(r"[A-Z_][A-Z0-9_]*", str(k)) and re.fullmatch(r"[A-Za-z0-9._:/@+=,-]*", str(v))]
+    return [f"{k}={v}" for k, v in e.items() if re.fullmatch(r"[A-Z_][A-Z0-9_]*", str(k)) and re.fullmatch(r"[A-Za-z0-9._:/@+=,-]*", str(v))] + opencode_env(rt)
+def recall_addon(cli):
+    """The add-on that puts team-recall's line under this CLI's compaction summary (written by `team-recall setup`), or ''."""
+    f = f"{HOME}/.omniloy-office/recall/{cli}.js"
+    return f if cli in ("pi", "opencode") and os.path.isfile(f) else ""
+def opencode_env(rt, **more):
+    """opencode's config for one session, over its own files (it adds these plugins to the owner's): [] when there is none."""
+    if cli_of(rt) != "opencode": return []
+    f = recall_addon("opencode"); c = {**({"plugin": [f"file://{f}"]} if f else {}), **more}
+    return ["OPENCODE_CONFIG_CONTENT=" + json.dumps(c, separators=(",", ":"))] if c else []
 CLI_LABEL = {"codex": "Codex", "agy": "Antigravity", "opencode": "opencode", "pi": "pi", "hermes": "Hermes"}   # the tab's suffix for a CLI that is not Claude Code
 def cli_of(rt):
     b = os.path.basename(rt["argv"][0])
@@ -266,6 +275,7 @@ def with_choice(argv, p, rtk, rt, d=None):
         hit = find(p.get("herdrName"))
         d = hit[0] if hit else os.getcwd()
     argv[1:1] = skill_args(c["cli"], off, d, rt)
+    if c["cli"] == "pi" and recall_addon("pi"): argv[1:1] = ["-e", recall_addon("pi")]
     return argv
 
 def own_conversation(cmd, d, p, temp):
@@ -343,7 +353,7 @@ def skill_env(p, rtk, rt):
     permission.skill "deny" hides that skill from the model for that session only."""
     off = skills_off(p, rtk)
     if not off or cli_of(rt) != "opencode": return []
-    return ["OPENCODE_CONFIG_CONTENT=" + json.dumps({"permission": {"skill": {n: "deny" for n in off}}}, separators=(",", ":"))]
+    return opencode_env(rt, permission={"skill": {n: "deny" for n in off}})   # comes after env_of's on the command line, and wins
 
 def featured_note(d):
     """The floor's featured-skills note (`team-skills note <team dir>`), or "" when there is none or it fails."""

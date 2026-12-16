@@ -1313,6 +1313,8 @@ def apply(pl, repo, start):
         tpl = jobs_templates(repo)[0]
         open(f"{d}/RULES.md", "w", encoding="utf-8").write(R(jobs_text(tpl["rules"], pl, tpl))); print(f"ok: {d}/RULES.md")
     else: open(f"{d}/PROTOCOL.md", "w", encoding="utf-8").write(R(protocol(pl, repo))); print(f"ok: {d}/PROTOCOL.md")
+    try: print(f"ok: {module('team_recall', f'{repo}/bin/team-recall').setup(d)}")   # the floor's page, read by every CLI at the start and after a compaction
+    except Exception as e: print(f"NOTE: the floor's page was not written ({e}): run `team-recall setup {d}`")
     for p in pl["people"]:
         open(f"{d}/memory/{p['slug']}.md", "w").write(f"# {p['name']}: memory\n\n## Open now\n\n## How things work here\n")
         os.makedirs(f"{HOME}/.claude/agents", exist_ok=True)

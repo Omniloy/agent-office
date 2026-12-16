@@ -109,6 +109,22 @@ The limit is 20,000 tokens by default. Change it in `~/.omniloy-team/memory-conf
 
 `team-memory status` lists every file with its estimated size.
 
+## After a long conversation is shortened
+
+When a conversation gets long, the CLI replaces its older part with a short summary, and most paths, commands and things
+already tried are gone from it. Two things survive on every CLI: the conversation, whole on disk, and the instruction
+file of the folder the session started in. `team-recall` is built on those two, so it works the same on Claude Code,
+Codex, pi, opencode, Hermes and Antigravity and changes none of their settings.
+
+- `team-recall setup` writes each floor's page, `<floor>/AGENTS.md` (and a one-line `CLAUDE.md` for Claude Code, which
+  reads it only in a folder you trusted). The first part tells an agent how to get its place back; the rest is the
+  floor's own: where things are and how to run them. Keep it short, every agent pays for it on every request.
+- `team-recall` gives an agent its name, its job from the board, what it was told last, the files it changed and the
+  commands it ran. `team-recall find <words>` searches its whole conversation, the part before the summary included.
+- `team-recall add "<fact>"` puts one checked line on the page. It refuses keys, passwords, e-mail addresses and phones.
+- pi and opencode also get a line right under the summary (a small add-on `team-start` and `team-worker` pass at launch):
+  in a trial, pi's model ignored the page alone. Hermes has only the page.
+
 ## The room terminal
 
 Every floor has a **Terminal** button: a real shell on the computer that runs the office (or an ssh session to another

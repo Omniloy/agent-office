@@ -50,6 +50,7 @@ step "team-memory check: over the limit gets one reminder naming the limit and t
 step "team-jobs: the board's schema, SQL as one change, values, the guard on its own tables" python3 -W ignore bin/tests/team-jobs.test.py
 step "team-worker: one fresh worker per job, its first message, the claim, the launch" python3 -W ignore bin/tests/team-worker.test.py
 step "team-starter: a job's whole life, checks, limits, ceilings, dry, the lead's daily restart, the lead told of every ending, questions as requests in For you, closing without an answer, a job that waits for another, lanes of finished cards" python3 -W ignore bin/tests/team-starter.test.py
+step "team-recall: an agent finds itself, its job and its whole conversation after a compaction, on all six CLIs; the floor's page and what may go on it" python3 -W ignore bin/tests/team-recall.test.py
 step "jobs mode in the older tools: no watchdog messages, workers are not temps" python3 -W ignore bin/tests/team-jobs-mode.test.py
 step "a jobs floor in the office: the board's API and owner-only writes, workers under their job's label, people or computers" python3 -W ignore bin/tests/office-jobs.test.py
 step "team-jira board: who reads it, which fields name a reviewer, whose each card is" python3 -W ignore bin/tests/team-jira-board.test.py
