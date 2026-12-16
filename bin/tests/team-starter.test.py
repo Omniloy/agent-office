@@ -481,6 +481,26 @@ class Starter(JF.Jobs):
         m = self.add("third"); self.once(); c = self.to_check(m); qc = self.ask_on(c, "Which browser counts?", "Safari|Chrome")
         self.answer(qc, ""); self.once(); self.assertEqual((self.state(m), self.state(c)), ("draft", "cancelled"))
 
+    def test_a_close_on_the_board_after_an_answer_in_for_you_keeps_the_answer(self):
+        # What happened twice on a floor: the owner pressed an option in For you, the board still listed the question
+        # until the next pass, and Close was pressed there seconds later. The answer is kept and the job goes on.
+        self.term("lea", "idle", 300); i = self.add(); self.once(); q = self.ask_on(i, "Which region first?", "North|South"); r, = self.requests(); said = len(self.typed())
+        self.ask("answer", str(r["id"]), "South", "--as", "__OWNER_ID__", ok=True)
+        self.answer(q, "")   # the Close on the board, before any pass
+        out = self.once()
+        self.assertIn(f"question {q} was closed on the board after it was answered in For you (request #{r['id']}): the answer is kept", out)
+        self.assertNotIn("parked as a draft", out)
+        self.assertEqual(self.questions(i)[-1]["answer"], "South"); self.assertNotEqual(self.state(i), "draft")
+        self.once(); self.assertEqual(self.job(i)["attempts"], 2, "it goes on with the answer")
+        self.assertEqual([x for x in self.requests() if x["id"] == r["id"]][0]["status"], "answered")
+        # an approval answered in For you and then closed on the board: approved, not parked
+        k = self.add("export dates"); self.once(); c = self.to_check(k); self.verdict(k, c, "pass"); qa = self.questions(k)[0]["id"]; ra = self.requests()[-1]
+        self.ask("answer", str(ra["id"]), "approve", "--as", "__OWNER_ID__", ok=True); self.answer(qa, ""); self.once(); self.once()
+        self.assertEqual(self.state(k), "done")
+        # closed on the board with the request still open: parked as before
+        q3 = self.ask_on(i, "Keep the old cookie?", "Yes|No"); self.answer(q3, ""); self.once()
+        self.assertEqual(self.questions(i)[-1]["answer"], ""); self.assertEqual(self.state(i), "draft")
+
     # ---------------------------------------------------------------- a job that waits for another
     def test_a_job_that_waits_for_another_gets_no_worker_until_that_one_has_ended(self):
         api = self.add("pdf api"); docs = self.add("pdf docs")
