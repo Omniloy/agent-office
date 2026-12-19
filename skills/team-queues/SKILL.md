@@ -46,7 +46,13 @@ team-queue create gpu --title "GPU" --why "one GPU: two training runs at once ru
 - `--why` is required. It is shown to everyone and in the office. If you cannot write it, do not make the queue.
 - `--slots N`: how many jobs may use it at once (usually 1).
 - `--people a,b` lists who may use it. `--people '*'` means everyone on `--floor` (or everyone in the building
-  without `--floor`). Anyone not listed is refused, with a message telling them to ask the lead.
+  without `--floor`). Anyone not listed is refused, with a message that names the floor they are on and the command
+  that lets them in.
+- `--floors DIR,DIR` (or later `team-queue set <id> floors=...`): with `--people '*'`, the other floors whose people
+  may use it too; `--floors '*'` for every floor. Use it for a queue several floors share (a full test suite, a
+  browser recording): `--floor` is where the office shows it, `--floors` who else may use it.
+- A job's worker (`j<id>-<floor>`) counts as on its floor while the job is open on that board, also after its
+  session ended and it left `temps.json`: a turn it queued, or a script it left running, keeps its place.
 - `--max-hold MIN`: how long one turn should take. A turn over this is shown in red in the office and reported by
   `team-queue doctor`. It is never killed.
 - Building is refused inside a queue (cargo build, npm install, make...). A compiler started while holding the queue
@@ -99,6 +105,10 @@ team-queue run gpu --label MSC-12-gate -- ./target/release/gate --all
 - It waits its turn, runs, and gives the turn back on any exit, including a crash or Ctrl-C. The exit code is your
   command's, 75 if you gave up waiting (`--wait-max S`), and 77 if you are not allowed or the command builds.
 - A run started inside a job that already holds the same queue starts at once (it never waits for itself).
+- The command runs with `~/.local/bin` (hc, team-evidence...), Homebrew's folders and the owner's shell PATH on its
+  PATH, and with `TEAM_PERSON` set to whoever queued it, even when the queue was started from `hc run`.
+- A turn waits in the terminal that asked for it. A terminal started with `hc run` ends when its parent session ends;
+  start a long wait with `hc run --outlive-parent` so the turn outlives your session.
 - Long waits are fine: you are "in queue", not idle. Do other work in the meantime, and do not queue the same job
   twice.
 
