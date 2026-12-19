@@ -2,8 +2,14 @@
 """team-evidence: one evidence folder and manifest per card, and the rules a verdict must meet. Every command whose
 result you will cite runs through `team-evidence run`, which records what ran, where, at which commit, and what it left.
 
-  team-evidence init KEY --repo OWNER/NAME --author <herdrName> [--claims FILE] [--new-feature "reason"] [--no-behavior]
+  team-evidence init KEY --repo OWNER/NAME --author <herdrName> [--claims FILE] [--new-feature "reason"] [--no-behavior] [--no-screen "reason"]
+        without --claims it writes a claim.md with an empty claim table, which run accepts; add rows with `claim`
+  team-evidence claim KEY --text "..." --tier Vn [--features a.md,b.md]
+        add one claim row and print its number: the tool picks it under the card's lock, so jobs adding at once
+        never get the same one. Use this instead of writing the number by hand.
   team-evidence claims KEY [--sync] [--json]   read and validate claim.md (each claim: id, text, tier V0-V5, features)
+  team-evidence no-screen KEY --reason "..."   the repo has nothing on screen (an API, a CLI, a server). If it also has no
+        verification kit, a V1 claim needs no video: a passing treatment run plus a baseline that fails (not at the head)
   team-evidence run KEY --kind KIND --claim N --tier Vn [--ref SHA] [--cwd DIR] [--expect-fail] -- CMD...
         KIND: baseline | treatment | self-check | repro | mutation | conformance | main-recheck
         runs CMD with EVIDENCE_OUT=<card>/runs/<rid>/out; records argv, cwd, git SHA and patch-id, exit, duration,
@@ -106,7 +112,13 @@ def patch_id(cwd, sha):
 
 # ---------------------------------------------------------------- claims
 ROW = re.compile(r"^\|\s*(\d+)\s*\|(.+?)\|\s*([V0-5+ ]+?)\s*\|(.*?)\|\s*$")
-def parse_claims(key):
+CLAIM_HEADER = "| id | claim | tier | features |\n|---|---|---|---|\n"
+def claim_starter(key, repo):
+    return (f"# {key}\n\nrepo: {repo}\n\n"
+            "Add claims with `team-evidence claim " + key + " --text \"...\" --tier Vn --features a.md`: it picks the number.\n\n"
+            + CLAIM_HEADER)
+def parse_claims(key, need_rows=True):
+    """need_rows=False: a claim table with no rows yet is fine (run accepts it; check does not)."""
     f = f"{card_dir(key)}/claim.md"
     if not os.path.exists(f): return None, [f"claim.md is missing: write {f} (template: mx-verify-plan/references/claim-template.md)"]
     claims, errs = [], []
@@ -117,9 +129,10 @@ def parse_claims(key):
         bad = [t for t in tiers if t not in TIERS]
         if not tiers or bad: errs.append(f"claim {m.group(1)}: tier {m.group(3).strip()!r} is not V0-V5 (join several with +)"); continue
         claims.append({"id": int(m.group(1)), "text": m.group(2).strip(), "tier": "+".join(tiers), "features": [x.strip() for x in m.group(4).split(",") if x.strip()]})
-    if not claims and not errs: errs.append("claim.md has no claim rows: | id | claim | tier | features |")
+    if not claims and not errs and need_rows: errs.append(f"claim.md has no claim rows: add one with team-evidence claim {key} --text \"...\" --tier Vn")
     ids = [c["id"] for c in claims]
-    if len(ids) != len(set(ids)): errs.append("claim ids repeat")
+    rep = sorted({i for i in ids if ids.count(i) > 1})
+    if rep: errs.append(f"claim ids repeat: {', '.join(map(str, rep))} (renumber the later rows; add new ones with team-evidence claim {key} so the tool picks the number)")
     return claims, errs
 def top(tier): return max(int(t[1]) for t in tier.split("+"))
 def has(tier, n): return any(int(t[1]) >= n for t in tier.split("+"))
@@ -131,12 +144,44 @@ def c_init(a):
         if m is not None: die(f"{a.key} already has an evidence folder ({d}); `team-evidence show {a.key}`")
     os.makedirs(f"{d}/runs", exist_ok=True)
     if a.claims: shutil.copyfile(a.claims, f"{d}/claim.md")
+    elif not os.path.exists(f"{d}/claim.md"): open(f"{d}/claim.md", "w", encoding="utf-8").write(claim_starter(a.key, a.repo))
     man = {"key": a.key, "repo": a.repo, "author": a.author, "verifier": None, "created": now(),
-           "newFeature": a.new_feature, "noBehavior": a.no_behavior, "claims": [], "runs": [], "skips": [], "prs": [],
+           "newFeature": a.new_feature, "noBehavior": a.no_behavior, "noScreen": a.no_screen, "claims": [], "runs": [], "skips": [], "prs": [],
            "head": None, "verdict": None, "note": "", "page": None, "approvals": {}, "attached": []}
     json.dump(man, open(f"{d}/manifest.json", "w"), indent=1, ensure_ascii=False)
     if a.claims: c_claims(argparse.Namespace(key=a.key, sync=True, json=False), quiet=True)
     print(d)
+def c_claim(a):
+    if not all(t in TIERS for t in a.tier.split("+")): die("--tier must be V0..V5 (join several with +)")
+    text = " ".join(a.text.split())
+    if not text or "|" in text: die("--text must be one line of words without '|'")
+    features = ", ".join(x.strip() for x in (a.features or "").split(",") if x.strip())
+    if "|" in features: die("--features must not contain '|'")
+    d = card_dir(a.key); f = f"{d}/claim.md"
+    with Manifest(a.key, write=True) as m:   # the card's lock: two jobs adding at once take turns here
+        lines = open(f, encoding="utf-8").read().splitlines(keepends=True) if os.path.exists(f) else []
+        if not lines: lines = claim_starter(a.key, m.get("repo") or "OWNER/NAME").splitlines(keepends=True)
+        used = [int(x.group(1)) for x in (ROW.match(ln.strip()) for ln in lines) if x]
+        used += [c["id"] for c in m.get("claims", [])]
+        cid = 1 + max(used or [0])
+        row = f"| {cid} | {text} | {a.tier} | {features} |\n"
+        # after the last claim row, else after the table's separator line, else a new table at the end
+        at = max((i for i, ln in enumerate(lines) if ROW.match(ln.strip())), default=None)
+        if at is None: at = max((i for i, ln in enumerate(lines) if re.match(r"^\|\s*-{3,}", ln.strip())), default=None)
+        if at is None:
+            if lines and not lines[-1].endswith("\n"): lines[-1] += "\n"
+            lines += ["\n", *CLAIM_HEADER.splitlines(keepends=True)]; at = len(lines) - 1
+        if not lines[at].endswith("\n"): lines[at] += "\n"
+        lines.insert(at + 1, row)
+        tmp = f"{f}.tmp{os.getpid()}"; open(tmp, "w", encoding="utf-8").write("".join(lines)); os.replace(tmp, f)
+        claims, errs = parse_claims(a.key)
+        if not errs: m["claims"] = claims
+    for e in errs: print("warning: " + e, file=sys.stderr)
+    print(cid)
+def c_no_screen(a):
+    if not (a.reason or "").strip(): die("--reason: say what the repo is (an HTTP API, a CLI...) and why nothing can be filmed")
+    with Manifest(a.key, write=True) as m: m["noScreen"] = a.reason.strip(); kit = kit_for(m["repo"])
+    print(f"{a.key}: no screen ({a.reason.strip()})" + (f"; but {kit} is a registered kit for this repo, so V1 claims still need video" if kit else ""))
 def c_claims(a, quiet=False):
     claims, errs = parse_claims(a.key)
     if a.sync and claims is not None and not errs:
@@ -166,7 +211,7 @@ def c_run(a):
         want = git(cwd, "rev-parse", a.ref)
         if not want or want != sha: die(f"--ref {a.ref} is not the checked-out commit in {cwd} (HEAD {sha}); check it out first: git -C {cwd} checkout --detach {a.ref}")
     if os.path.exists(f"{card_dir(a.key)}/claim.md"):
-        claims, errs = parse_claims(a.key)
+        claims, errs = parse_claims(a.key, need_rows=False)
         if errs: die(f"claim.md does not parse ({'; '.join(errs)}); fix it, then `team-evidence claims {a.key} --sync`. No run is recorded against stale claims.")
     else: claims = None
     with Manifest(a.key, write=True) as m:
@@ -289,10 +334,18 @@ def check(m):
             if not m.get("newFeature") and not any(r["kind"] == "baseline" for r in mine):
                 miss(3, cid, "no baseline run", f"team-evidence run {key} --kind baseline --claim {cid} --tier {tier.split('+')[0]} --cwd <lane at main> -- <command> (or init with --new-feature \"reason\")")
             if has(tier, 1):
-                vid = any(f.endswith(".mp4") for r in tr for f in r.get("files", []))
-                asr = any(r.get("assertions", 0) > 0 and r.get("failed", 0) == 0 for r in tr)
-                if not vid: miss(4, cid, "V1: no .mp4 video in a passing treatment run", "record start / record stop through the kit CLI inside team-evidence run")
-                if not asr: miss(4, cid, "V1: no assertion run (assertions > 0, failed = 0); a video alone does not judge", "kit CLI assert ... --json inside team-evidence run")
+                kit = kit_for(m["repo"])
+                if m.get("noScreen") and not kit:
+                    # nothing to film and no kit: the treatment's exit 0 judges, against a baseline that fails off the head
+                    if not any(r["kind"] == "baseline" and r.get("exit") not in (0, 70, None) and not same(r.get("sha")) for r in mine):
+                        miss(4, cid, "V1 with no screen: no baseline run that failed (off the head); exit 0 at the head counts only against one",
+                             f"team-evidence run {key} --kind baseline --claim {cid} --tier V1 --expect-fail --cwd <lane at main> -- <the treatment command>")
+                else:
+                    vid = any(f.endswith(".mp4") for r in tr for f in r.get("files", []))
+                    asr = any(r.get("assertions", 0) > 0 and r.get("failed", 0) == 0 for r in tr)
+                    alt = "" if kit else f"; or, if the repo has nothing on screen: team-evidence no-screen {key} --reason \"...\""
+                    if not vid: miss(4, cid, "V1: no .mp4 video in a passing treatment run", "record start / record stop through the kit CLI inside team-evidence run" + alt)
+                    if not asr: miss(4, cid, "V1: no assertion run (assertions > 0, failed = 0); a video alone does not judge", "kit CLI assert ... --json inside team-evidence run" + alt)
             def failed_mut(): return any(r["kind"] == "mutation" and r.get("expectFail") and r["exit"] != 0 for r in mine)
             if has(tier, 2) and not failed_mut(): miss(5, cid, f"{tier}: no mutation run that failed as expected", f"team-evidence run {key} --kind mutation --claim {cid} --tier {tier.split('+')[-1]} --expect-fail --cwd <mutant> -- <same check>")
             if "V3" in tier.split("+"):
@@ -481,7 +534,9 @@ def main():
     cmd_tail = []
     if "--" in argv: i = argv.index("--"); argv, cmd_tail = argv[:i], argv[i + 1:]
     ap = argparse.ArgumentParser(prog="team-evidence", add_help=True); sp = ap.add_subparsers(dest="c")
-    p = sp.add_parser("init"); p.add_argument("key"); p.add_argument("--repo", required=True); p.add_argument("--author", required=True); p.add_argument("--claims"); p.add_argument("--new-feature", nargs="?", const="new feature", default=None); p.add_argument("--no-behavior", action="store_true")
+    p = sp.add_parser("init"); p.add_argument("key"); p.add_argument("--repo", required=True); p.add_argument("--author", required=True); p.add_argument("--claims"); p.add_argument("--new-feature", nargs="?", const="new feature", default=None); p.add_argument("--no-behavior", action="store_true"); p.add_argument("--no-screen", default=None)
+    p = sp.add_parser("claim"); p.add_argument("key"); p.add_argument("--text", required=True); p.add_argument("--tier", required=True); p.add_argument("--features")
+    p = sp.add_parser("no-screen"); p.add_argument("key"); p.add_argument("--reason", required=True)
     p = sp.add_parser("claims"); p.add_argument("key"); p.add_argument("--sync", action="store_true"); p.add_argument("--json", action="store_true")
     p = sp.add_parser("run"); p.add_argument("key"); p.add_argument("--kind", required=True); p.add_argument("--claim", type=int, required=True); p.add_argument("--tier", required=True); p.add_argument("--ref"); p.add_argument("--cwd"); p.add_argument("--expect-fail", action="store_true")
     p = sp.add_parser("add"); p.add_argument("key"); p.add_argument("--run", required=True); p.add_argument("files", nargs="+")
@@ -500,6 +555,7 @@ def main():
     if hasattr(a, "key"): a.key = a.key.upper()
     a.cmd = cmd_tail
     {"init": c_init, "claims": c_claims, "run": c_run, "add": c_add, "skip": c_skip, "verdict": c_verdict, "approve": c_approve, "check": c_check,
-     "comment": c_comment, "show": c_show, "page": c_page, "attach": c_attach, "rerun": c_rerun, "prune": c_prune, "df": c_df, "link": c_link}[a.c](a)
+     "comment": c_comment, "show": c_show, "page": c_page, "attach": c_attach, "rerun": c_rerun, "prune": c_prune, "df": c_df, "link": c_link,
+     "claim": c_claim, "no-screen": c_no_screen}[a.c](a)
 
 if __name__ == "__main__": main()
