@@ -49,6 +49,26 @@ class Queue(unittest.TestCase):
         for p in self.bg: p.wait(timeout=30)
         self.assertEqual(open(self.out).read().split(), ["a", "b", "c"])
 
+    def test_a_priority_turn_goes_ahead_of_normal_ones_still_waiting(self):
+        self.q("create", "gpu", "--title", "GPU", "--why", "one GPU")
+        self.start("run", "gpu", "--label", "a", "--", "/bin/sh", "-c", f"echo a >> {self.out}; sleep 3"); time.sleep(0.5)
+        for k in "bc": self.start("run", "gpu", "--label", k, "--", "/bin/sh", "-c", f"echo {k} >> {self.out}; sleep 1"); time.sleep(0.4)
+        self.start("run", "gpu", "--label", "p1", "--priority", "--", "/bin/sh", "-c", f"echo p1 >> {self.out}; sleep 1"); time.sleep(0.4)
+        self.start("run", "gpu", "--label", "p2", "--priority", "--", "/bin/sh", "-c", f"echo p2 >> {self.out}; sleep 1"); time.sleep(0.4)
+        self.assertEqual([w["label"] for w in self.status("gpu")["waiting"]], ["p1", "p2", "b", "c"])
+        for p in self.bg: p.wait(timeout=40)
+        self.assertEqual(open(self.out).read().split(), ["a", "p1", "p2", "b", "c"], "the holder is not cut off; priority first, each kind in its order")
+
+    def test_a_turn_sees_the_slots_change_while_it_waits(self):
+        self.q("create", "m", "--title", "Model", "--why", "one model", "--slots", "0")
+        p = self.start("run", "m", "--label", "x", "--", "/bin/sh", "-c", f"echo x >> {self.out}"); time.sleep(1.5)
+        self.assertFalse(os.path.exists(self.out), "closed queue: nobody goes in")
+        self.q("set", "m", "slots=3"); p.wait(timeout=10)
+        self.assertEqual(open(self.out).read().split(), ["x"], "reopened while it waited: it goes in")
+        self.q("set", "m", "slots=0")
+        p = self.start("run", "m", "--label", "y", "--", "/bin/sh", "-c", f"echo y >> {self.out}"); time.sleep(1.5)
+        self.assertEqual(open(self.out).read().split(), ["x"], "closed again: the next one waits")
+
     def test_slots_let_n_run_together(self):
         self.q("create", "dev", "--title", "Devices", "--why", "two phones", "--slots", "2")
         for k in "ab": self.start("run", "dev", "--label", k, "--", "sleep", "3")
