@@ -78,4 +78,8 @@ assert "changed or not in git" in why["MSC-21-dev"] and "no remote branch" in wh
 "$L" list --json | python3 -c 'import json,sys;l=[x["slug"] for x in json.load(sys.stdin)["lanes"]];assert sorted(l)==["MSC-200-dev","MSC-21-dev","MSC-22-dev"], l' && ok "the swept lanes left the list" || no "sweep list"
 for s in MSC-21-dev MSC-22-dev MSC-200-dev; do "$L" remove --slug $s --force >/dev/null; done
 E="$T/empty"; mkdir -p "$E"; echo '{}' > "$E/team.json"; TEAM_DIR="$E" "$L" list >/dev/null; TEAM_DIR="$E" "$L" sweep --cards X-1 >/dev/null; [ ! -e "$E/work" ] && ok "list and sweep create nothing on a floor with no lanes" || no "list or sweep created a folder"
+S="$T/sym"; mkdir -p "$S/team" "$T/elsewhere/work"; ln -s "$T/elsewhere/work" "$S/team/work"; echo '{}' > "$S/team/team.json"
+TEAM_DIR="$S/team" "$L" create --repo Omniloy/x --base main --slug SYM-1 -n 2 --source "$R" >/dev/null && TEAM_DIR="$S/team" "$L" remove --slug SYM-1 >/dev/null && [ ! -e "$T/elsewhere/work/lanes/SYM-1-1" ] && ok "remove works when work/ is a link to another disk" || no "remove refused lanes under a linked work/"
+for i in 1 2 3; do TEAM_DIR="$S/team" "$L" create --repo Omniloy/y --base main --slug PAR-$i -n 1 --source "$R" >/dev/null 2>&1 & done; wait
+[ "$(ls -d "$T"/elsewhere/work/lanes/PAR-* 2>/dev/null | wc -l | tr -d ' ')" = 3 ] && ok "three first lanes of one repo made at once all succeed" || no "parallel first create"
 echo "$pass passed, $fail failed"; [ "$fail" = 0 ]
