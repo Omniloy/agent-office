@@ -15,13 +15,18 @@ together with Development's plan note.
 1. Read the card (`team-board get KEY`). Its claims are the lead's, in the user's words, and its `verification:` line is
    the floor tier (`V1`, `V1+V4`…). You may raise a tier, never lower it. If nobody can state an invariant for logic
    the card claims, the card is unclear: comment why and ask the lead to move it back to Discovery.
-2. `team-evidence init KEY --repo OWNER/NAME --author <who will write the code> [--new-feature]`
-   (`--new-feature` when there is no old behaviour to baseline; say why in claim.md).
+2. `team-evidence init KEY --repo OWNER/NAME --author <who will write the code> [--new-feature] [--no-screen "why"]`
+   (`--new-feature` when there is no old behaviour to baseline; say why in claim.md. `--no-screen` when the repo is an
+   API, a CLI or a server with nothing to film: with no kit registered, a V1 claim is then judged by exit 0 at the head
+   against a baseline that fails on main, instead of a video; `team-evidence no-screen KEY --reason` sets it later).
+   init writes a claim.md with an empty claim table.
 3. Find the feature files the change touches: `team-verify features-for OWNER/NAME main..<branch or main>` (before
    the branch exists, name them from the map by hand).
 4. Write `__TEAM_DIR__/evidence/<KEY>/claim.md` from [`references/claim-template.md`](references/claim-template.md):
    one claim per line, each falsifiable, with its tier, its feature files, the exact baseline and treatment commands
-   (kit CLI calls with `--json`), and what result means `NOT VERIFIED`. Then `team-evidence claims KEY --sync` must exit 0 (it writes the claims into the manifest; `team-evidence run`
+   (kit CLI calls with `--json`), and what result means `NOT VERIFIED`. Add each claim row with
+   `team-evidence claim KEY --text "..." --tier Vn --features a.md`, which prints its number: never pick the number by
+   hand, other jobs may be adding to the same file at the same time. Then `team-evidence claims KEY --sync` must exit 0 (it writes the claims into the manifest; `team-evidence run`
    also syncs a changed claim.md and refuses one that does not parse).
 5. Run the baseline on main for every claim:
    `team-evidence run KEY --kind baseline --claim N --tier <tier> --cwd <lane at main> -- <baseline command>`.

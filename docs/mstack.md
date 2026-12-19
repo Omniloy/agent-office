@@ -105,7 +105,7 @@ judge: V1 needs assertions too.
 
 | Lever | What it does |
 |---|---|
-| `team-evidence` | one evidence folder and manifest per card; `run` wraps every command and records argv, cwd, SHA, patch-id, exit code and files; `check` is the gate rule set; `comment`, `page`, `attach`, `link` (several cards, one folder), `rerun`, `prune`, `df` |
+| `team-evidence` | one evidence folder and manifest per card; `run` wraps every command and records argv, cwd, SHA, patch-id, exit code and files; `claim` adds a claim row and picks its number under the card's lock; `no-screen` marks a repo with nothing to film (with no kit, V1 is exit 0 against a failing baseline); `check` is the gate rule set; `comment`, `page`, `attach`, `link` (several cards, one folder), `rerun`, `prune`, `df` |
 | `team-verify` | the registry of per-repo verification kits; `features-for`, `formal-for`, `ready-check` (the kit rule), and the probes the routines call (`due`, `reports`, `fixes-ready`) |
 | `team-lanes` | the only way to make parallel checkouts: worktrees under the team folder with derived ports and profiles, capped, disk-checked |
 | `team-routine` | routines with manners: a cheap probe before any nudge, idle check, dedupe, the watchdog's pause switch, self-pause after two failures |

@@ -1,7 +1,8 @@
 # claim.md template
 
 `team-evidence claims KEY --sync` parses this file into the manifest. Keep the table shape: one row per claim, the id a number, the tier one of
-V0 to V5 (several joined with `+`), the feature files comma-separated.
+V0 to V5 (several joined with `+`), the feature files comma-separated. `team-evidence init` writes the empty table;
+add rows with `team-evidence claim KEY --text "..." --tier Vn --features a.md` so the tool picks each number.
 
 ```
 # KEY: <card summary>
