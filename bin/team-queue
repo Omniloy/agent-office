@@ -8,9 +8,11 @@ line stand there (their desk shows "in queue") until their turn comes.
 
   team-queue ls [--json]                         every queue: who holds it, who waits, in order
   team-queue show ID [--json]
-  team-queue run ID [--label L] [--light] [--wait-max S] -- COMMAND...
+  team-queue run ID [--label L] [--light] [--priority] [--wait-max S] -- COMMAND...
                                                  wait your turn, run COMMAND holding the queue, give it back on any exit.
-                                                 The exit code is COMMAND's (75: gave up waiting; 77: not allowed)
+                                                 The exit code is COMMAND's (75: gave up waiting; 77: not allowed).
+                                                 --priority: go ahead of every normal turn still waiting (a check that
+                                                 closes a PR); priority turns keep their own order. A holder is never cut off
   team-queue create ID --title T --why W [--slots N] [--floor DIR] [--floors DIR,DIR | --floors '*'] [--people a,b | --people '*'] [--max-hold MIN]
                        [--allow-compile] [--forbid REGEX]... [--by NAME]
   team-queue adopt ID --layout metal-slot|game-queue --dir STATE_DIR --runner SCRIPT --title T --why W [--floor DIR] [--people ...]
@@ -246,7 +248,7 @@ def child_env(who):
     return env
 
 # ---------------------------------------------------------------- run
-def run(i, q, cmd, label, light, wait_max):
+def run(i, q, cmd, label, light, wait_max, prio=False):
     procs = L.processes(); roots = L.terminal_pids(); me = os.getpid()
     who = os.environ.get("TEAM_PERSON") or L.owner_of(me, roots, procs)
     if not allowed(q, who): sys.exit(_err(77, refusal(i, q, who)))
@@ -268,8 +270,9 @@ def run(i, q, cmd, label, light, wait_max):
         if p in holders: return subprocess.call(cmd, env=env)
         if p not in procs or procs[p][0] in (0, 1): break
         p = procs[p][0]
-    entry = {"pid": me, "label": label, "who": who, "since": time.time(), "cmd": line[:300], "class": "light" if light else ""}
-    T = f"{d}/wait/{time.time_ns()}-{me}.json"; H = f"{d}/hold/{me}.json"
+    entry = {"pid": me, "label": label, "who": who, "since": time.time(), "cmd": line[:300], "class": "priority" if prio else ("light" if light else "")}
+    # the line is the wait/ folder in file-name order: p (priority) before q (normal), then by time
+    T = f"{d}/wait/{'p' if prio else 'q'}{time.time_ns()}-{me}.json"; H = f"{d}/hold/{me}.json"
     L.save(T, entry); state = {"held": False, "child": None}
     def cleanup(*_):
         c = state["child"]
@@ -295,6 +298,7 @@ def run(i, q, cmd, label, light, wait_max):
                             try: os.remove(f"{d}/{sub}/{f}"); log(i, f"cleared a dead entry ({sub}/{f})")
                             except FileNotFoundError: pass
                 line_ = sorted(os.listdir(f"{d}/wait")); n_hold = len(os.listdir(f"{d}/hold"))
+                q = reg()["queues"].get(i) or q   # read slots again each pass: a queue closed (0) or reopened while you wait counts
                 if line_ and line_[0] == os.path.basename(T) and n_hold < int(q.get("slots", 1)):
                     entry["since"] = time.time(); L.save(H, entry); os.remove(T); state["held"] = True
             if state["held"]: break
@@ -357,13 +361,13 @@ def main(a):
         if i not in r: return _err(2, f"team-queue: no queue {i!r} (team-queue ls)")
         s = status(i, r[i]); print(json.dumps(s, ensure_ascii=False, indent=1) if "--json" in rest else _fmt(s)); return 0
     if c == "run":
-        if "--" not in rest: return _err(64, "usage: team-queue run ID [--label L] [--light] [--wait-max S] -- COMMAND...")
+        if "--" not in rest: return _err(64, "usage: team-queue run ID [--label L] [--light] [--priority] [--wait-max S] -- COMMAND...")
         k = rest.index("--"); head, cmd = rest[:k], rest[k + 1:]
-        if not head or not cmd: return _err(64, "usage: team-queue run ID [--label L] [--light] [--wait-max S] -- COMMAND...")
+        if not head or not cmd: return _err(64, "usage: team-queue run ID [--label L] [--light] [--priority] [--wait-max S] -- COMMAND...")
         r = reg()["queues"]; i = head[0]
         if i not in r: return _err(2, f"team-queue: no queue {i!r} (team-queue ls)")
         hl = lambda key: head[head.index(key) + 1] if key in head and head.index(key) + 1 < len(head) else None
-        return run(i, r[i], cmd, hl("--label"), "--light" in head, int(hl("--wait-max") or 0))
+        return run(i, r[i], cmd, hl("--label"), "--light" in head, int(hl("--wait-max") or 0), "--priority" in head)
     if c in ("create", "adopt"):
         i = rest[0] if rest and not rest[0].startswith("-") else ""
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", i): return _err(64, "team-queue: the id is lowercase letters, digits and dashes (e.g. gpu, game-install)")
