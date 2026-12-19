@@ -11,19 +11,24 @@ line stand there (their desk shows "in queue") until their turn comes.
   team-queue run ID [--label L] [--light] [--wait-max S] -- COMMAND...
                                                  wait your turn, run COMMAND holding the queue, give it back on any exit.
                                                  The exit code is COMMAND's (75: gave up waiting; 77: not allowed)
-  team-queue create ID --title T --why W [--slots N] [--floor DIR] [--people a,b | --people '*'] [--max-hold MIN]
+  team-queue create ID --title T --why W [--slots N] [--floor DIR] [--floors DIR,DIR | --floors '*'] [--people a,b | --people '*'] [--max-hold MIN]
                        [--allow-compile] [--forbid REGEX]... [--by NAME]
   team-queue adopt ID --layout metal-slot|game-queue --dir STATE_DIR --runner SCRIPT --title T --why W [--floor DIR] [--people ...]
                                                  show and use a queue some other script already runs (it keeps its rules).
                                                  A free queue that still lets nobody in says why (paused: ...)
   team-queue assign ID NAME... | unassign ID NAME...
-  team-queue set ID title=... why=... slots=N maxHold=MIN people=a,b
+  team-queue set ID title=... why=... slots=N maxHold=MIN people=a,b floors=DIR,DIR|*
   team-queue remove ID [--force]                 refused while someone holds it or waits, unless --force
   team-queue doctor [--json]                     clears dead entries; lists turns over max-hold, queues nobody used for
                                                  7 days (remove them) and people assigned who never use it
 
-Who may run: the people listed (--people), or everyone on its floor with '*'. A command started outside any person's
-terminal (the owner, a routine) may always run. A command that builds (cargo build, npm install, make...) is refused:
+Who may run: the people listed (--people), or with '*' everyone on its floor and on the floors in --floors ('*': every
+floor; without --floor, everyone). On a floor means in its team.json or temps.json, or the worker (j<id>-<floor>) of a
+job still open on its board, so a turn outlives the session that queued it. A refusal names the floor you are on and
+the command that lets you in. A command started outside any person's terminal (the owner, a routine) may always run.
+The command runs with ~/.local/bin, Homebrew's and the owner's shell folders on its PATH (hc, team-evidence...), and
+TEAM_PERSON set to whoever queued it. A turn waits in the terminal that asked for it: one started with `hc run` ends
+when its parent ends unless it is started with `hc run --outlive-parent`. A command that builds (cargo build, npm install, make...) is refused:
 build first, outside the queue, then queue only the part that needs the resource. A compiler started while holding the
 queue is flagged in its log and told on stderr (unless --allow-compile).
 Registry: ~/.omniloy-team/queues.json. State and logs: ~/.omniloy-team/queues/<ID>/. Skill: team-queues."""
@@ -148,7 +153,7 @@ def status(i, q, roots=None, procs=None):
     for k, e in enumerate(wait): e["pos"] = k + 1
     st = stats(i)
     return {"id": i, "title": q.get("title", i), "why": q.get("why", ""), "layout": q.get("layout", "native"), "slots": q.get("slots", 1),
-            "floor": q.get("floor"), "people": q.get("people", ["*"]), "maxHold": q.get("maxHold"), "holders": hold, "waiting": wait,
+            "floor": q.get("floor"), "floors": q.get("floors") or [], "people": q.get("people", ["*"]), "maxHold": q.get("maxHold"), "holders": hold, "waiting": wait,
             "lastUsed": st.get("lastUsed") or max((e.get("since") or 0 for e in hold), default=None) or None, "created": q.get("created"), "error": q.get("error"), "paused": paused}
 def all_status(roots=None, procs=None):
     r = reg()["queues"]
@@ -161,36 +166,106 @@ def allowed(q, who):
     ppl = q.get("people") or ["*"]
     if who in ppl: return True
     if "*" in ppl:
-        if not q.get("floor"): return True
-        return any(n == who for n in _floor_people(q["floor"]))
+        fl = _member_floors(q)
+        return fl is None or any(_on_floor(d, who) for d in fl)
     return False
+def _member_floors(q):
+    """The floors whose people a '*' queue lets in: its own floor and the ones in `floors`; None for everyone (no floor,
+    or floors=*)."""
+    extra = [x for x in (q.get("floors") or []) if x]
+    if "*" in extra: return None
+    fl = ([q["floor"]] if q.get("floor") else []) + [x for x in extra if x != q.get("floor")]
+    return fl or None
 def _floor_people(d):
     d = os.path.expanduser(d); t = L.read_quiet(f"{d}/team.json", {}) or {}
-    return [p.get("herdrName") for p in list(t.get("personas", [])) + (L.read_quiet(f"{d}/temps.json", []) or [])]
+    return [p.get("herdrName") for p in list(t.get("personas", [])) + L.temps_of(d)]
+def _open_job(d, who):
+    """True when `who` is the worker name of a job (j<id>-<floor key>) that is still open on floor d's board. The
+    worker leaves temps.json when its session ends, but a turn it queued (or a script it left running) belongs to the
+    job, not to the session."""
+    try:
+        J = L.tool("team-jobs"); d = os.path.expanduser(d)
+        m = re.fullmatch(rf"j(\d+)-{re.escape(J.floor_key(d))}", str(who or ""))
+        if not m or not os.path.exists(J.path(d)): return False
+        import sqlite3
+        db = sqlite3.connect(f"file:{J.path(d)}?mode=ro", uri=True, timeout=5)
+        try: row = db.execute("SELECT state FROM jobs WHERE id = ?", (int(m.group(1)),)).fetchone()
+        finally: db.close()
+        return bool(row) and row[0] in J.OPEN
+    except Exception: return False
+def _on_floor(d, who): return who in _floor_people(d) or _open_job(d, who)
+def _floor_name(d):
+    real = os.path.realpath(os.path.expanduser(d))
+    try: f = next((f for f in L.floors() if os.path.realpath(f["path"]) == real), None)
+    except Exception: f = None
+    if f and f.get("name"): return f["name"]
+    t = L.read_quiet(f"{real}/team.json", {}) or {}
+    return t.get("name") or os.path.basename(real)
+def _floors_of(who):
+    """[(floor name, folder)] of the floors `who` is on: a person or temp there, or the worker of an open job there."""
+    try: fl = L.floors()
+    except Exception: fl = []
+    return [(f.get("name") or os.path.basename(f["path"]), f["path"]) for f in fl if f.get("path") and _on_floor(f["path"], who)]
+def _for(q):
+    """Who a queue is for, in words."""
+    ppl = q.get("people") or ["*"]
+    if "*" not in ppl: return ", ".join(ppl) or "nobody"
+    fl = _member_floors(q); more = [x for x in ppl if x != "*"]
+    who = "everyone on every floor" if fl is None else "everyone on " + ", ".join(f"{_floor_name(d)} ({L.short(os.path.expanduser(d))})" for d in fl)
+    return who + (f", and {', '.join(more)}" if more else "")
+def refusal(i, q, who):
+    """Why `who` may not use queue i, with their floor and the one command that lets them in."""
+    mine = _floors_of(who); ppl = q.get("people") or ["*"]
+    where = ", ".join(f"{n} floor, {L.short(d)}" for n, d in mine) or "on no floor: not a person, temp or open job's worker anywhere"
+    if "*" in ppl and mine:
+        have = [L.short(os.path.expanduser(x)) for x in (q.get("floors") or [])]
+        how = (f"let the whole {mine[0][0]} floor in: team-queue set {i} floors={','.join(have + [L.short(mine[0][1])])} "
+               f"(floors=* for every floor)")
+    elif "*" in ppl:
+        how = f"run it as yourself (TEAM_PERSON=<your name> team-queue run {i} ...), or let one name in: team-queue set {i} people=*,{who}"
+    else: how = f"team-queue assign {i} {who}"
+    return (f"team-queue: {who} ({where}) is not on queue {i} ({q.get('title', i)}). It is for: {_for(q)}. "
+            f"If you really need it, ask your floor's lead to {how}")
+def _dirs(v):
+    """A floors=... value: folders (~ expanded), or * for every floor."""
+    return [x if x == "*" else os.path.expanduser(x) for x in str(v or "").split(",") if x.strip()]
+def child_env(who):
+    """The environment a queued command runs in: this one, with ~/.local/bin (hc, team-evidence and the other office
+    tools), Homebrew's and the system's folders on PATH when they are missing, and the PATH of the owner's own shell
+    after it (teamlib user_path). A turn started from `hc run` gets Herdr's short PATH otherwise, and a script that
+    calls `hc` or `team-evidence` then fails with 'not found', often with nobody seeing it. TEAM_PERSON is passed on,
+    so a team-queue run inside the command is the same person's."""
+    env = dict(os.environ)
+    try: base = L.user_path() or env.get("PATH", "")
+    except Exception: base = env.get("PATH", "")
+    have = [d for d in base.split(":") if d]
+    front = [L.BIN] if L.BIN not in have else []
+    back = [d for d in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin") if d not in have and os.path.isdir(d)]
+    env["PATH"] = ":".join(front + have + back)
+    if who and not env.get("TEAM_PERSON"): env["TEAM_PERSON"] = who
+    return env
 
 # ---------------------------------------------------------------- run
 def run(i, q, cmd, label, light, wait_max):
     procs = L.processes(); roots = L.terminal_pids(); me = os.getpid()
     who = os.environ.get("TEAM_PERSON") or L.owner_of(me, roots, procs)
-    if not allowed(q, who):
-        sys.exit(_err(77, f"team-queue: {who} is not on queue {i} ({q.get('title', i)}). It is for: {', '.join(q.get('people') or ['*'])}. "
-                          f"If you really need it, ask your floor's lead: team-queue assign {i} {who}"))
+    if not allowed(q, who): sys.exit(_err(77, refusal(i, q, who)))
     line = " ".join(cmd)
     if re.search(q.get("forbid") or BUILD, line) and not q.get("allowCompile"):
         sys.exit(_err(77, f"team-queue: that command builds ({line[:80]}). Build first, outside the queue, then queue only the run: "
                           f"team-queue run {i} -- <the built binary or test run>"))
-    label = label or os.path.basename(cmd[0])
+    label = label or os.path.basename(cmd[0]); env = child_env(who)
     if q.get("layout") in ("metal-slot", "game-queue"):   # its own script keeps its own rules (light/heavy, game lock, measuring)
         r = q.get("runner")
         if not r or not os.path.exists(r): sys.exit(_err(70, f"team-queue: queue {i} has no runner script ({r})"))
         bump(i, who)
-        os.execv("/bin/zsh", ["/bin/zsh", r] + (["--light"] if light and q.get("layout") == "metal-slot" else []) + [label] + cmd)
+        os.execve("/bin/zsh", ["/bin/zsh", r] + (["--light"] if light and q.get("layout") == "metal-slot" else []) + [label] + cmd, env)
     d = qdir(i); os.makedirs(f"{d}/wait", exist_ok=True); os.makedirs(f"{d}/hold", exist_ok=True)
     # re-entrant: a command started under a holder of this queue runs at once (no waiting for yourself)
     holders = {int(f.split(".")[0]) for f in os.listdir(f"{d}/hold") if f.split(".")[0].isdigit()}
     p = me
     for _ in range(40):
-        if p in holders: return subprocess.call(cmd)
+        if p in holders: return subprocess.call(cmd, env=env)
         if p not in procs or procs[p][0] in (0, 1): break
         p = procs[p][0]
     entry = {"pid": me, "label": label, "who": who, "since": time.time(), "cmd": line[:300], "class": "light" if light else ""}
@@ -232,7 +307,7 @@ def run(i, q, cmd, label, light, wait_max):
                 log(i, f"{label} gave up waiting"); cleanup(); return 75
             time.sleep(1)
         log(i, f"{label} ({who or 'outside'}, {me}) holds it (waited {int(time.time() - t0)} s)"); bump(i, who)
-        c = state["child"] = subprocess.Popen(cmd, start_new_session=True)
+        c = state["child"] = subprocess.Popen(cmd, start_new_session=True, env=env)
         if not q.get("allowCompile"):
             def watch():
                 warned = False
@@ -298,7 +373,7 @@ def main(a):
             r = reg()
             if i in r["queues"]: return _err(1, f"team-queue: {i} already exists (team-queue set {i} ...)")
             ppl = [x for x in (opt("--people", "*") or "*").split(",") if x]
-            q = {"title": title, "why": why, "slots": int(opt("--slots", "1")), "people": ppl, "floor": opt("--floor"),
+            q = {"title": title, "why": why, "slots": int(opt("--slots", "1")), "people": ppl, "floor": opt("--floor"), "floors": _dirs(opt("--floors", "")),
                  "maxHold": int(opt("--max-hold", "0")) or None, "allowCompile": "--allow-compile" in rest,
                  "created": int(time.time()), "createdBy": opt("--by", os.environ.get("TEAM_PERSON", "")), "layout": "native"}
             if opts("--forbid"): q["forbid"] = "|".join(f"(?:{x})" for x in opts("--forbid"))
@@ -308,7 +383,7 @@ def main(a):
             r["queues"][i] = q; save_reg(r)
         done = "created" if c == "create" else "adopted"
         os.makedirs(qdir(i), exist_ok=True); log(i, f"{done} by {q['createdBy'] or 'someone'}: {why}")
-        print(f"queue {i} ({title}) {done}: {q['slots']} at a time, for {', '.join(ppl)}. Use it: team-queue run {i} -- COMMAND"); return 0
+        print(f"queue {i} ({title}) {done}: {q['slots']} at a time, for {_for(q)}. Use it: team-queue run {i} -- COMMAND"); return 0
     if c in ("assign", "unassign", "set", "remove"):
         if not rest: return _err(64, f"usage: team-queue {c} ID ...")
         i = rest[0]
@@ -330,9 +405,10 @@ def main(a):
                     k, _, v = kv.partition("=")
                     if k in ("slots", "maxHold"): q[k] = int(v) if v else None
                     elif k == "people": q[k] = [x for x in v.split(",") if x]
+                    elif k == "floors": q[k] = _dirs(v)
                     elif k in ("title", "why", "floor", "runner"): q[k] = v
                     elif k == "allowCompile": q[k] = v.lower() in ("1", "true", "yes")
-                    else: return _err(64, f"team-queue: cannot set {k} (title, why, slots, maxHold, people, floor, runner, allowCompile)")
+                    else: return _err(64, f"team-queue: cannot set {k} (title, why, slots, maxHold, people, floor, floors, runner, allowCompile)")
                 msg = f"{i}: " + ", ".join(rest[1:])
             save_reg(r); log(i, msg); print(msg); return 0
     if c == "doctor":
@@ -350,6 +426,6 @@ def _fmt(s):
     h = "; ".join(f"{x['who'] or '?'} ({x['label']}, {m(x['secs'])}{', OVER' if x.get('over') else ''})" for x in s["holders"]) or "free"
     w = "; ".join(f"{x['pos']}. {x['who'] or '?'} ({x['label']}, {m(x['secs'])})" for x in s["waiting"])
     p = f"\n  paused:  {s['paused']}" if s.get("paused") else ""
-    return f"{s['id']}  {s['title']} [{s['slots']} at a time, for {', '.join(s['people'])}]\n  holding: {h}{p}\n  waiting: {w or 'nobody'}"
+    return f"{s['id']}  {s['title']} [{s['slots']} at a time, for {_for(s)}]\n  holding: {h}{p}\n  waiting: {w or 'nobody'}"
 
 if __name__ == "__main__": sys.exit(main(sys.argv[1:]))

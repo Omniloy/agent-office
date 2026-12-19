@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """team-queue with a fake HOME: turns in order, N at a time, only for the people on it, never for a build, re-entrant,
-dead entries cleared, removal refused while in use, unused queues reported, and an adopted metal-slot queue read as is."""
-import json, os, subprocess, sys, tempfile, time, unittest, shutil, signal
+dead entries cleared, removal refused while in use, unused queues reported, an adopted metal-slot queue read as is, a
+turn kept by a job that is still open, a shared queue that names your floor and can let it in, and the office tools on
+the queued command's PATH."""
+import json, os, sqlite3, subprocess, sys, tempfile, time, unittest, shutil, signal
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 Q = [sys.executable, f"{ROOT}/bin/team-queue"]
 
@@ -10,7 +12,7 @@ class Queue(unittest.TestCase):
     def setUp(self):
         self.T = tempfile.mkdtemp(prefix="queue-"); self.H = self.T; os.makedirs(f"{self.H}/.local/bin"); os.makedirs(f"{self.H}/.omniloy-team")
         open(f"{self.H}/.local/bin/hc", "w").write('#!/bin/sh\necho \'{"terminals": []}\'\n'); os.chmod(f"{self.H}/.local/bin/hc", 0o755)
-        self.env = {**os.environ, "HOME": self.H}; self.bg = []; self.out = f"{self.T}/order"
+        self.env = {**os.environ, "HOME": self.H, "TEAM_USER_PATH": ""}; self.bg = []; self.out = f"{self.T}/order"
     def tearDown(self):
         for p in self.bg:
             try: os.killpg(p.pid, signal.SIGKILL)
@@ -26,6 +28,17 @@ class Queue(unittest.TestCase):
         env = {**self.env, **({"TEAM_PERSON": person} if person else {})}
         p = subprocess.Popen(Q + list(a), env=env, start_new_session=True, stderr=subprocess.DEVNULL); self.bg.append(p); return p
     def status(self, i): return json.loads(self.q("show", i, "--json").stdout)
+    def floors(self):
+        """Two floors in the fake HOME: Dev (ana) and Research Lab, whose board has job 5 open and job 6 done, and
+        whose temps.json is empty: the sessions of both workers have ended."""
+        json.dump([{"id": "team", "name": "Dev", "port": 4317, "dir": ".omniloy-team"}, {"id": "research", "name": "Research Lab", "port": 4321, "dir": ".omniloy-research", "kind": "research"}],
+                  open(f"{self.H}/.omniloy-team/floors.json", "w"))
+        json.dump({"name": "Dev", "personas": [{"herdrName": "ana"}]}, open(f"{self.H}/.omniloy-team/team.json", "w"))
+        R = f"{self.H}/.omniloy-research"; os.makedirs(R)
+        json.dump({"name": "Research Lab", "personas": [{"herdrName": "lab-lead"}]}, open(f"{R}/team.json", "w")); json.dump([], open(f"{R}/temps.json", "w"))
+        db = sqlite3.connect(f"{R}/jobs.db"); db.execute("CREATE TABLE jobs (id INTEGER PRIMARY KEY, state TEXT NOT NULL)")
+        db.executemany("INSERT INTO jobs VALUES (?, ?)", [(5, "waiting"), (6, "done")]); db.commit(); db.close()
+        return f"{self.H}/.omniloy-team", R
 
     def test_one_at_a_time_in_order(self):
         self.q("create", "gpu", "--title", "GPU", "--why", "one GPU")
@@ -111,6 +124,41 @@ class Queue(unittest.TestCase):
         self.assertEqual(m["holders"], []); self.assertIn("run-a", m["paused"], "free, but its rules hold the line while a timed game run measures")
         os.remove(f"{G}/.wineprefix-play.lock/info")
         self.assertIsNone(self.status("metal")["paused"])
+
+    def test_an_open_job_keeps_its_place_after_its_session(self):
+        _, R = self.floors()
+        self.q("create", "screen", "--title", "Screen", "--why", "one screen", "--floor", R)
+        r = self.q("run", "screen", "--", "true", person="j5-research", check=False)
+        self.assertEqual(r.returncode, 0, "job 5 is still open: its worker keeps its turn after its session left temps.json\n" + r.stderr)
+        self.assertEqual(self.q("run", "screen", "--", "true", person="j6-research", check=False).returncode, 77, "job 6 is done")
+        self.assertEqual(self.q("run", "screen", "--", "true", person="j5-team", check=False).returncode, 77, "a job number of another floor")
+
+    def test_a_shared_queue_names_your_floor_and_lets_it_in(self):
+        dev, R = self.floors()
+        self.q("create", "full", "--title", "Full suite", "--why", "one machine", "--floor", dev)
+        self.q("run", "full", "--", "true", person="ana")
+        r = self.q("run", "full", "--", "true", person="j5-research", check=False)
+        self.assertEqual(r.returncode, 77)
+        self.assertIn("j5-research (Research Lab floor", r.stderr, "the refusal says which floor the worker is on")
+        self.assertIn("everyone on Dev", r.stderr, "and which floor the queue is for, not just '*'")
+        self.assertIn(f"team-queue set full floors=~/.omniloy-research", r.stderr, "and the one command that lets that floor in")
+        self.q("set", "full", f"floors={R}")
+        self.q("run", "full", "--", "true", person="j5-research"); self.q("run", "full", "--", "true", person="ana")
+        self.assertEqual(self.status("full")["floors"], [R])
+        self.q("set", "full", "floors=*"); self.q("run", "full", "--", "true", person="carla")
+
+    def test_the_queued_command_finds_the_office_tools(self):
+        """Started from `hc run`, team-queue gets Herdr's short PATH: the queued script must still find hc and
+        team-evidence in ~/.local/bin, and a team-queue run inside it is the same person's."""
+        open(f"{self.H}/.local/bin/team-evidence", "w").write("#!/bin/sh\necho evidence\n"); os.chmod(f"{self.H}/.local/bin/team-evidence", 0o755)
+        self.q("create", "gpu", "--title", "GPU", "--why", "one GPU")
+        env = {**self.env, "PATH": "/usr/bin:/bin", "TEAM_PERSON": "ana"}
+        r = subprocess.run(Q + ["run", "gpu", "--", "/bin/sh", "-c", 'team-evidence && command -v hc && echo "who=$TEAM_PERSON"'], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual(r.stdout.split(), ["evidence", f"{self.H}/.local/bin/hc", "who=ana"])
+        env.pop("TEAM_PERSON")
+        r = subprocess.run(Q + ["run", "gpu", "--", "/bin/sh", "-c", "command -v team-evidence"], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.stdout.strip(), f"{self.H}/.local/bin/team-evidence", "the same outside any person's terminal")
 
 
 if __name__ == "__main__":
