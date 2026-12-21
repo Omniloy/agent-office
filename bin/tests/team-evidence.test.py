@@ -25,10 +25,10 @@ NOVID = [sys.executable, "-c", "import json;print(json.dumps({'assertions':{'run
 VIDONLY = [sys.executable, "-c", "import os;open(os.environ['EVIDENCE_OUT']+'/v.mp4','w').write('x')"]
 FAIL = [sys.executable, "-c", "import sys;sys.exit(1)"]
 n = [0]
-def card(tier="V1", new=False, author="gonzalo"):
+def card(tier="V1", new=False, author="gonzalo", repo="Omniloy/x"):
     n[0] += 1; k = f"MSC-{n[0]}"; c = f"{T}/claim-{k}.md"
     open(c, "w").write(f"| id | claim | tier | features |\n|---|---|---|---|\n| 1 | the count updates | {tier} | board.md |\n")
-    args = ["init", k, "--repo", "Omniloy/x", "--author", author, "--claims", c] + (["--new-feature", "no old behaviour"] if new else [])
+    args = ["init", k, "--repo", repo, "--author", author, "--claims", c] + (["--new-feature", "no old behaviour"] if new else [])
     r = te(*args); assert r.returncode == 0, r.stderr; return k
 def problems(k): r = te("check", k, "--json"); return r.returncode, json.loads(r.stdout)["problems"]
 def rules(k): return sorted({p["rule"] for p in problems(k)[1]})
@@ -139,6 +139,59 @@ class T4(unittest.TestCase):
         self.assertIn("kept locally", open(f"{TEAM}/evidence/{k}/page/index.html").read())
     def test_rerun_dry_run(self):
         k = card(); complete_v1(k); r = te("rerun", k, "--ref", "main", "--cwd", REPO, "--dry-run"); self.assertEqual(r.returncode, 0, r.stderr); self.assertIn("main-recheck", r.stdout)
+
+MAIN_LANE = f"{T}/repo-main"
+def main_lane():
+    if not os.path.isdir(MAIN_LANE): sh("git", "worktree", "add", "-q", "--detach", MAIN_LANE, "main")
+    return MAIN_LANE
+def headless(k, base_cmd=FAIL, base_cwd=None):
+    # a server or CLI: the check is a plain command, exit 0 at the head; the same command fails on main
+    te("run", k, "--kind", "baseline", "--claim", "1", "--tier", "V1", "--expect-fail", "--cwd", base_cwd or main_lane(), "--", *base_cmd)
+    te("run", k, "--kind", "treatment", "--claim", "1", "--tier", "V1", "--", "true")
+    te("verdict", k, "VERIFIED", "--by", "lorena", "--head", HEAD, "--note", "ok"); te("page", k, "--from", "lorena")
+
+class EvidenceGateFixes(unittest.TestCase):
+    def test_init_writes_a_claim_file_that_run_accepts(self):
+        n[0] += 1; k = f"MSC-{n[0]}"
+        self.assertEqual(te("init", k, "--repo", "Omniloy/x", "--author", "g").returncode, 0)
+        f = f"{TEAM}/evidence/{k}/claim.md"; self.assertTrue(os.path.exists(f), "init wrote no claim.md")
+        self.assertIn("| id | claim | tier | features |", open(f).read())
+        r = te("run", k, "--kind", "baseline", "--claim", "1", "--tier", "V1", "--", "true"); self.assertEqual(r.returncode, 0, r.stderr)
+        r = te("claim", k, "--text", "the count updates", "--tier", "V1", "--features", "board.md"); self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(te("claims", k).returncode, 0)
+        r = te("run", k, "--kind", "treatment", "--claim", "1", "--tier", "V1", "--", "true"); self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([c["id"] for c in json.loads(te("show", k, "--json").stdout)["claims"]], [1])
+    def test_claims_added_at_once_get_different_numbers(self):
+        k = card()   # claim 1 is already in the file
+        procs = [subprocess.Popen([sys.executable, TE, "claim", k, "--text", f"claim from job {i}", "--tier", "V1", "--features", "a.md"],
+                                  cwd=REPO, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(8)]
+        outs = [p.communicate() for p in procs]
+        self.assertTrue(all(p.returncode == 0 for p in procs), outs)
+        got = sorted(int(o.strip()) for o, _ in outs); self.assertEqual(got, list(range(2, 10)))
+        r = te("claims", k, "--json"); self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(sorted(c["id"] for c in json.loads(r.stdout)["claims"]), list(range(1, 10)))
+        self.assertEqual(te("run", k, "--kind", "baseline", "--claim", "9", "--tier", "V1", "--", "true").returncode, 0)
+    def test_repeated_ids_name_the_ids(self):
+        k = card(); open(f"{TEAM}/evidence/{k}/claim.md", "a").write("| 1 | again | V1 | a.md |\n")
+        r = te("run", k, "--kind", "baseline", "--claim", "1", "--tier", "V1", "--", "true")
+        self.assertEqual(r.returncode, 1); self.assertIn("claim ids repeat: 1", r.stderr)
+    def test_no_screen_no_kit_passes_on_exit_code_and_failing_baseline(self):
+        k = card(); r = te("no-screen", k, "--reason", "HTTP API, nothing on screen"); self.assertEqual(r.returncode, 0, r.stderr)
+        headless(k); code, P = problems(k); self.assertEqual(code, 0, P)
+    def test_no_screen_needs_a_baseline_that_failed_off_the_head(self):
+        k = card(); te("no-screen", k, "--reason", "a CLI"); headless(k, base_cmd=["true"])
+        self.assertTrue(any(p["rule"] == 4 and "baseline" in p["missing"] for p in problems(k)[1]), problems(k)[1])
+        k = card(); te("no-screen", k, "--reason", "a CLI"); headless(k, base_cwd=REPO)   # "baseline" run at the head
+        self.assertIn(4, rules(k))
+    def test_a_repo_with_a_kit_still_needs_video(self):
+        os.makedirs(f"{TEAM}/verify", exist_ok=True)
+        json.dump({"repos": {"Omniloy/withkit": {"kit": f"{T}/kit"}}}, open(f"{TEAM}/verify/registry.json", "w"))
+        k = card(repo="Omniloy/withkit"); r = te("no-screen", k, "--reason", "says it has no screen")
+        self.assertIn("still need video", r.stdout); headless(k)
+        P = problems(k)[1]; self.assertTrue(any(p["rule"] == 4 and ".mp4" in p["missing"] for p in P), P)
+    def test_without_no_screen_video_is_still_required_and_the_fix_names_no_screen(self):
+        k = card(); headless(k); P = [p for p in problems(k)[1] if p["rule"] == 4]
+        self.assertTrue(any(".mp4" in p["missing"] for p in P), P); self.assertIn("no-screen", P[0]["fix"])
 
 if __name__ == "__main__":
     try: unittest.main(verbosity=1)
