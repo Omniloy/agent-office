@@ -69,6 +69,27 @@ class Start(unittest.TestCase):
         return t
     def runs(self): return [json.loads(l) for l in open(f"{self.H}/hc.log") if l.startswith('["run"')]
 
+    def test_herdr_not_answering_is_opened_and_asked_again(self):
+        B = f"{self.H}/.local/bin"
+        open(f"{B}/herdr-app", "w").write(f'#!/bin/sh\n[ -e {self.H}/app-open ] || exit 1\n'
+            'echo \'{"spaces": [{"id": "sp-dev", "name": "Dev Team", "tabs": [{"id": "team-office"}]}]}\'\n')
+        open(f"{B}/open-herdr", "w").write(f"#!/bin/sh\ntouch {self.H}/app-open\n"); os.chmod(f"{B}/open-herdr", 0o755)
+        self.env["TEAM_HERDR_OPEN"] = f"{B}/open-herdr"
+        self.run_("daniel")
+        self.assertTrue(os.path.exists(f"{self.H}/app-open"), "the app was opened")
+        self.assertIn("herdr.space=sp-dev", self.runs()[-1], "and the terminal got the floor's space")
+
+    def test_herdr_that_never_answers_still_starts_and_warns(self):
+        B = f"{self.H}/.local/bin"
+        open(f"{B}/herdr-app", "w").write("#!/bin/sh\nexit 1\n")
+        open(f"{B}/open-herdr", "w").write("#!/bin/sh\n"); os.chmod(f"{B}/open-herdr", 0o755)
+        self.env.update(TEAM_HERDR_OPEN=f"{B}/open-herdr", TEAM_HERDR_WAIT="3")
+        r = self.run_("daniel")
+        self.assertIn("no tab", r.stderr); self.assertFalse(any(x.startswith("herdr.space=") for x in self.runs()[-1]))
+        self.assertIn("daniel", self.terms(), "the person is started anyway")
+        import time; t0 = time.time(); self.run_("lucia")
+        self.assertLess(time.time() - t0, 2.5, "a second start right after does not wait for the app again")
+
     def test_a_person_moves_to_codex(self):
         self.run_("daniel", "--runtime", "codex")
         argv = self.terms()["daniel"]["argv"]
