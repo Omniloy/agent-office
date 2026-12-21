@@ -383,10 +383,34 @@ def plan(d, t, p, temp, rtk, fresh, term, note=None):
     sid = str(uuid.uuid4())
     return argv + ["--session-id", sid, (note + "\n\n" + kick) if note else kick], "new conversation" + (" (--fresh)" if fresh else " (none of theirs on this account)"), sid, None
 
-def space_of(t):
-    prefix = t.get("tabPrefix", "team-")
-    try: ls = json.loads(sh(f"{L.BIN}/herdr-app", "ls", timeout=20).stdout or "{}")
+def herdr_ls():
+    """The Herdr app's spaces, or None when the app does not answer."""
+    r = sh(f"{L.BIN}/herdr-app", "ls", timeout=20)
+    try: ls = json.loads(r.stdout or "")
     except Exception: return None
+    return ls if r.returncode == 0 and isinstance(ls, dict) and "spaces" in ls else None
+
+def space_of(t, wait=None):
+    """The floor's space in the Herdr app. When the app does not answer (not open yet, just after a reboot), open it
+    and ask again for up to `wait` s: a terminal started without a space never gets a tab in the app."""
+    prefix = t.get("tabPrefix", "team-")
+    if not os.path.exists(f"{L.BIN}/herdr-app"): return None   # no Herdr app on this computer: nothing to place
+    ls = herdr_ls(); stamp = f"{L.SHARED}/.herdr-unanswered"
+    # opened and waited for less than 10 min ago and it did not answer: do not hold every start (the starter's too) again
+    recent = os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < 600
+    if ls is None and not recent:
+        sh(*(os.environ.get("TEAM_HERDR_OPEN") or "open -g -a Herdr").split(), timeout=20)
+        end = time.time() + (wait if wait is not None else int(os.environ.get("TEAM_HERDR_WAIT", "60")))
+        while ls is None and time.time() < end: time.sleep(2); ls = herdr_ls()
+        if ls is None:
+            try: os.makedirs(L.SHARED, exist_ok=True); open(stamp, "w").close()
+            except OSError: pass
+    if ls is not None and os.path.exists(stamp):
+        try: os.remove(stamp)
+        except OSError: pass
+    if ls is None:
+        print("warning: the Herdr app did not answer, so this terminal has no tab in it; once the app is open: "
+              "hc label <name> herdr.space=<space id from herdr-app ls>", file=sys.stderr); return None
     sp = [s for s in ls.get("spaces", []) if any(tb["id"].startswith(prefix) for tb in s.get("tabs", []))] or [s for s in ls.get("spaces", []) if s.get("name") == t.get("space")]
     return sp[0]["id"] if sp else None
 
