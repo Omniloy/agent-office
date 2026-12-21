@@ -18,7 +18,7 @@ sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realp
 import teamlib as L
 HOME = L.HOME; HC = L.HC
 TEAMS = [(f["port"], f["path"]) for f in L.floors()]   # every floor in the registry (office-floors)
-MODELS = ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "inherit"]
+MODELS = ["claude-fable-5-2", "claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5", "inherit"]
 PALETTE = ["#e11d48", "#2563eb", "#16a34a", "#f59e0b", "#8b5cf6", "#06b6d4", "#ec4899", "#84cc16", "#f97316", "#14b8a6", "#6366f1", "#eab308"]
 def sh(*a, **k):
     try: return subprocess.run(a, capture_output=True, text=True, **k)
