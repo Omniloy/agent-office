@@ -20,6 +20,8 @@ test('prices: model ids as each CLI writes them, long-context tier, unknown mode
   assert.equal(priceOf('claude-opus-5-5').input, 4);
   assert.equal(priceOf('claude-opus-5-5[1m]').id, 'claude-opus-5-5');
   assert.equal(priceOf('claude-opus-5').id, 'claude-opus-5', 'not opus-5-5');
+  assert.equal(priceOf('claude-opus-5-6').id, 'claude-opus-5-6', 'its own row, not claude-opus-5');
+  assert.equal(priceOf('claude-sonnet-5-6').id, 'claude-sonnet-5-6', 'its own row, not claude-sonnet-5');
   assert.equal(priceOf('gemini-4-neon-xhigh').id, 'gemini-4-neon', 'the agy level is not part of the model');
   assert.equal(priceOf('openrouter/moonshotai/kimi-k3.1-pro').id, 'moonshotai/kimi-k3.1-pro');
   assert.equal(priceOf('gpt-6.2-sol').output, 10);

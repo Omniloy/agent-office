@@ -32,9 +32,11 @@ import path from 'node:path';
 export const PRICES_AS_OF = '2026-12-04';
 export const PRICES = [
   ['claude-fable-5-2', 8, 40, 0.20, 10, 16, 'Claude list price'],
+  ['claude-opus-5-6', 4, 20, 0.20, 5, 8, 'Claude list price'],
   ['claude-opus-5-5', 4, 20, 0.20, 5, 8, 'Claude list price'],
   ['claude-opus-5', 5, 25, 0.50, 6.25, 10, 'Claude list price'],
   ['claude-opus-4-8', 5, 25, 0.50, 6.25, 10, 'Claude list price'],
+  ['claude-sonnet-5-6', 2, 10, 0.10, 2.5, 4, 'Claude list price'],
   ['claude-sonnet-5-5', 2, 10, 0.10, 2.5, 4, 'Claude list price'],
   ['claude-sonnet-5', 2, 10, 0.20, 2.5, 4, 'Claude list price'],
   ['claude-haiku-5-5', 0.10, 0.50, 0.01, 0.125, 0.20, 'Claude list price'],
