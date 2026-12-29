@@ -132,6 +132,9 @@ test('the model and reasoning level each session last used', async () => {
   assert.deepEqual(await harnessOf('claude', f), { model: 'claude-opus-5-5', effort: 'high', provider: '' });
   fs.appendFileSync(f, jl([{ type: 'api-request', querySource: 'repl_main_thread:x', params: { model: 'claude-fable-5-2', output_config: { effort: 'max' } } }]));
   assert.equal((await harnessOf('claude', f)).model, 'claude-fable-5-2', 'a /model since then shows');
+  const pad = { type: 'user', message: { content: 'y'.repeat(1_000_000) } }; // far more added than one tail: read the tail again, not everything since
+  fs.appendFileSync(f, jl([pad, pad, pad, pad, pad, pad, { type: 'api-request', querySource: 'repl_main_thread', params: { model: 'claude-sonnet-5-6', output_config: { effort: 'low' } } }]));
+  assert.deepEqual(await harnessOf('claude', f), { model: 'claude-sonnet-5-6', effort: 'low', provider: '' }, 'after a large growth');
   const x = path.join(H, 'codex.jsonl'), big = { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'x'.repeat(1_000_000) }] } };
   fs.writeFileSync(x, jl([{ type: 'turn_context', payload: { model: 'gpt-6.2-sol', collaboration_mode: { settings: { reasoning_effort: 'max' } } } }, big, big, big, big, big]));
   assert.deepEqual(await harnessOf('codex', x), { model: 'gpt-6.2-sol', effort: 'max', provider: '' }, 'named only at the turn start, megabytes back');

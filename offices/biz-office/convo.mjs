@@ -390,7 +390,7 @@ export async function harnessOf(kind, file) {
     if (!SEEN[kind]) return null;
     const st = await fs.stat(file).catch(() => null); if (!st) return null;
     let hit = harnessCache.get(file);
-    if (!hit || st.size < hit.pos) {
+    if (!hit || st.size < hit.pos || st.size - hit.pos > 4_000_000) { // much added since: read the tail again (one read over 2 GB aborts node)
       const h = {}, from = Math.max(0, st.size - 4_000_000);
       const pos = from + scan(kind, await readRange(file, from, st.size), h, from > 0);
       if (from && !(h.model && h.effort)) { // named only at a turn's start (Codex) or once (pi): what came before, up to 64 MB
